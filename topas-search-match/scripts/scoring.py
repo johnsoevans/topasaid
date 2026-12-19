@@ -1,0 +1,1184 @@
+#!/usr/bin/env python
+"""
+scoring.py -- the Python screen: rank library entries against one observed pattern.
+
+    scoring.py PATTERN [--lib DIR] [--elements Fe Ti O] [--require O]
+               [--out DIR] [--sample-t 293] [--shortlist 20] [--rounds 3]
+
+PATTERN is .xy, .xye or Bruker .raw (read by topas-inp-writer's
+peak_search.load_pattern, with a timeout; a .raw is copied into the work
+folder first, so nothing is written next to the data).
+
+Steps:
+  1. peaks: peak_search.search(), with Rachinger Ka2 stripping using the
+     instrument's own Ka2/Ka1 doublet (none for Ka1-only data); observed peaks
+     at the anode's Kb or W La position of a strong line are flagged as
+     satellites and take no part in scoring;
+  2. each entry's merged peaks are scored over a grid of specimen
+     displacement (shift proportional to cos theta) and cell scale (+-0.5%,
+     penalised): score_phase scores grid points in numpy arrays (grid_scores,
+     peak widths and detection limits read from tables), coarse first and then
+     the full grid around the best coarse points, and re-scores the best point
+     exactly with the scalar _score_one, which gives every number reported;
+     PARALLEL_MIN (1000) or more entries are scored in worker processes (Workers, same
+     results);
+  3. look-alikes are grouped by peak-list similarity (one slot, ranked
+     alternatives; representative = an entry the user flagged preferred,
+     else measured nearest the sample temperature
+     among the near-best);
+  4. iterative residual subtraction (best group's peaks explained, everything
+     re-scored on what is left), 3 rounds;
+  5. wide-cell pass: if more than WIDE_TRIGGER of the peak area is still
+     unexplained, up to 2 more rounds with the cell free over +-WIDE_CELL_RANGE
+     (a and c apart for tetragonal/hexagonal/trigonal cells); a match carries
+     its cell as cell_seed, which the TOPAS models start from;
+  6. main phase missing: if more than MAIN_MISSING_FRACTION is still
+     unexplained, a warning, a cubic indexing of the unexplained peaks, and up
+     to 5 structure-type analogues from other chemistries (suggestions only);
+  7. shortlist of groups; high-pressure entries and solids of one gaseous
+     element (O2, O3, N2, ...; --include-molecular keeps them) excluded and
+     logged, high-temperature flagged; satellites reported, not counted.
+
+The pattern's instrument (--instrument, --slits, --wavelength; SKILL.md "The instrument")
+sets the Ka2 stripping, satellite lines, wavelength and LP intensities; the library's
+merged peaks for it come from library.merged_for (stored for instrument.toml's entry, else
+computed in memory).
+
+Writes <out>/<stem>_screen.json (read by verify.py, which uses the same instrument) and
+prints a table. The
+weights and limits come from the Thresholds table of
+references/search-match-conventions.md.
+
+screen() is also called from rietveld_plotter (Score entries, Score search): there
+it takes the pattern as xy, only the listed entry_ids, sig_mult (the Find peaks
+threshold instead of the default), rounds, write=False and readonly=True (nothing
+written, the library opened read-only), and progress(stage, done, total), called
+while entries are scored (every 10, or every batch of the workers) and grouped;
+progress returning False stops the run (ScreenStopped).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+import smcommon as sm
+
+
+def _ps():
+    """topas-inp-writer's peak_search, imported when first needed: it loads scipy, which the
+    worker processes (scoring only) never use, so they start faster."""
+    import peak_search
+    return peak_search
+
+# Values from the Thresholds table of references/search-match-conventions.md
+W_ABSENT = sm.threshold("W_ABSENT")
+W_UNEXPLAINED = sm.threshold("W_UNEXPLAINED")
+CELL_RANGE = sm.threshold("CELL_RANGE")
+CELL_PENALTY = sm.threshold("CELL_PENALTY")
+DISP_RANGE = sm.threshold("DISP_RANGE")
+DETECT_MARGIN = sm.threshold("DETECT_MARGIN")
+GROUP_SIMILARITY = sm.threshold("GROUP_SIMILARITY")
+GROUP_SHIFT = sm.threshold("GROUP_SHIFT")
+EXPLAINED_FRACTION = sm.threshold("EXPLAINED_FRACTION")
+HIGH_PRESSURE_KPA = sm.threshold("HIGH_PRESSURE_KPA")
+HIGH_T_K = sm.threshold("HIGH_T_K")
+SIG_MULT = sm.threshold("SIG_MULT")
+WIDE_TRIGGER = sm.threshold("WIDE_TRIGGER")
+WIDE_CELL_RANGE = sm.threshold("WIDE_CELL_RANGE")
+WIDE_MIN_HITS = sm.threshold("WIDE_MIN_HITS")
+WIDE_MIN_SCORE = sm.threshold("WIDE_MIN_SCORE")
+MAIN_MISSING_FRACTION = sm.threshold("MAIN_MISSING_FRACTION")
+INDEX_TOL_DEG = sm.threshold("INDEX_TOL_DEG")
+INDEX_MIN_FRACTION = sm.threshold("INDEX_MIN_FRACTION")
+# elements that are gases at ambient: a library entry made of one of them alone (O2, O3, N2, ...)
+# is a low-temperature molecular solid and cannot be in an ambient powder (excluded, logged)
+GAS_ELEMENTS = {"H", "He", "N", "O", "F", "Ne", "Cl", "Ar", "Kr", "Xe", "Rn"}
+# Satellite lines of a lab tube: the anode's Kb (anode found from its Ka1, within 0.3%) and W La
+# from tube contamination, wavelengths in A (Ka1, Kb1)
+ANODES = {"Cr": (2.28970, 2.08487), "Mn": (2.10182, 1.91021), "Fe": (1.93604, 1.75661),
+          "Co": (1.78897, 1.62079), "Ni": (1.65791, 1.50014), "Cu": (1.540598, 1.39222),
+          "Mo": (0.709319, 0.632288), "Ag": (0.559421, 0.497082)}
+W_LA = 1.47642
+FULL_LINES = 3      # lines matched for a full score; fewer scale it by n / FULL_LINES (1 or 2 lines are weak evidence)
+FULL_LINES_WIDE = 5  # the same for a search with no chemistry over more than WIDE_SEARCH entries, where
+WIDE_SEARCH = 500    # 3-line coincidences are common (benchmark 17 Dec 2026: false picks at 0.95 gone)
+
+
+def satellite_lines(lam):
+    """{name: wavelength} of the satellites to flag for a primary wavelength lam (Ka1);
+    none when lam is not a lab anode's Ka1 (e.g. synchrotron)."""
+    out = {f"{a} Kb": kb for a, (ka1, kb) in ANODES.items() if abs(lam / ka1 - 1) < 0.003}
+    if out:
+        out["W La"] = W_LA
+    return out
+
+
+def ka2_doublet(lines):
+    """(lam_ratio, i_ratio) of the Ka2/Ka1 doublet from the instrument's emission lines
+    [(la, lo), ...], or None when there is no Ka2 to strip (Ka1-only data). Ka1 = lines
+    within 0.1% of the strongest; Ka2 = lines 0.1-1% longer, at least 5% of Ka1.
+    i_ratio is the usual Rachinger 0.5 for every anode (the emission files give
+    0.46-0.54, and the screen's calibration was made with 0.5)."""
+    la1, lo1 = max(lines)
+    k1 = [(a, o) for a, o in lines if abs(o / lo1 - 1) < 0.001]
+    k2 = [(a, o) for a, o in lines if 0.001 <= o / lo1 - 1 < 0.01]
+    i1, i2 = sum(a for a, _ in k1), sum(a for a, _ in k2)
+    if not k2 or i2 < 0.05 * i1:
+        return None
+    w1 = sum(a * o for a, o in k1) / i1
+    w2 = sum(a * o for a, o in k2) / i2
+    return w2 / w1, 0.5
+
+
+# --------------------------------------------------------------------------
+# Observed pattern
+# --------------------------------------------------------------------------
+def read_pattern(path: Path, work: Path, timeout=120):
+    path = Path(path).resolve()
+    if path.suffix.lower() == ".raw":
+        work.mkdir(parents=True, exist_ok=True)
+        local = work / path.name
+        if not local.exists():
+            shutil.copy2(path, local)
+        path = local
+    return _ps().load_pattern(str(path), timeout=timeout)
+
+
+class Observed:
+    def __init__(self, x, y, lam, mono_deg, lines=None, sig_mult=None):
+        self.sig = sig_mult or SIG_MULT
+        self.full_lines = FULL_LINES     # the screen raises it for a wide search with no chemistry
+        self.x, self.y = np.asarray(x, float), np.asarray(y, float)
+        self.step = float(np.median(np.diff(self.x)))
+        # Ka2 stripping with the instrument's own doublet; none for Ka1-only data
+        dbl = ka2_doublet(lines) if lines else None
+        if dbl:
+            cands, _, self.strip_from = _ps().search(self.x, self.y, rachinger=True, sig_mult=self.sig,
+                                                  lam_ratio=dbl[0], i_ratio=dbl[1])
+        else:
+            cands, _, self.strip_from = _ps().search(self.x, self.y, sig_mult=self.sig)
+        c = np.array(cands, dtype=float).reshape(-1, 4)
+        self.pos, self.height, self.lbkg, self.area = c.T if len(c) else (np.zeros(0),) * 4
+        self.net = np.maximum(self.height - self.lbkg, 1e-9)
+        self.area = np.maximum(self.area, 1e-9)
+        self.bkg = _ps().rolling_percentile_bkg(self.y, self.step, 2.0)
+        self.lam = lam
+        self.satellite = np.full(len(self.pos), "", dtype=object)
+        self._flag_satellites()
+
+    def __getstate__(self):
+        """Pickled for the worker processes without the table caches (rebuilt there)."""
+        return {k: v for k, v in self.__dict__.items() if k not in ("_near", "_tables")}
+
+    def detect_limit(self, tth):
+        return self.sig * np.sqrt(np.maximum(np.interp(tth, self.x, self.bkg), 1.0))
+
+    TABLE_STEP = 0.005      # deg
+
+    def width_limit(self, tth, tchz):
+        """Approximate (FWHM + 0.03, detect_limit) at tth, read from tables on a TABLE_STEP grid
+        over the pattern (nearest point): the grid search calls them on every line of every grid
+        point. The best point is then re-scored exactly (_score_one)."""
+        tab = getattr(self, "_tables", None)
+        if tab is None or tab[0] != tchz:
+            g = np.arange(self.x[0], self.x[-1] + self.TABLE_STEP, self.TABLE_STEP)
+            tab = self._tables = (dict(tchz), g[0], sm.tchz_fwhm(g, tchz) + 0.03, self.detect_limit(g))
+        _, g0, w, lim = tab
+        i = np.clip(np.rint((tth - g0) / self.TABLE_STEP).astype(np.intp), 0, len(w) - 1)
+        return w[i], lim[i], i
+
+    def near_table(self, peaks_sorted):
+        """On the width_limit grid: for each grid point, a lower bound on the distance from any
+        2-theta that width_limit maps to it to the nearest of peaks_sorted (inf when there are
+        none). A line farther than its tolerance by this bound cannot hit, so the exact nearest
+        peak is looked up only where it can (grid_scores; the results are unchanged). Cached
+        per peak set (one per residual round)."""
+        key = peaks_sorted.tobytes()
+        cache = self.__dict__.setdefault("_near", {})
+        if key not in cache:
+            g0, n = self._tables[1], len(self._tables[2])
+            g = g0 + self.TABLE_STEP * np.arange(n)
+            if len(peaks_sorted):
+                lb = _nearest(peaks_sorted, g)[1] - (0.5 * self.TABLE_STEP + 1e-6)
+                lb[0] = lb[-1] = -np.inf             # the end points also take clipped values
+            else:
+                lb = np.full(n, np.inf)
+            if len(cache) > 8:
+                cache.clear()
+            cache[key] = lb
+        return cache[key]
+
+    def _flag_satellites(self, tol=0.06, max_ratio=0.2):
+        """A weak peak at the Kb / W La position of a strong observed line."""
+        if not len(self.pos):
+            return
+        strong = self.net > 0.1 * self.net.max()
+        for name, lam_s in satellite_lines(self.lam).items():
+            r = lam_s / self.lam
+            for j in np.where(strong)[0]:
+                s = r * np.sin(np.radians(self.pos[j] / 2))
+                t = 2 * np.degrees(np.arcsin(s))
+                k = np.argmin(np.abs(self.pos - t))
+                if abs(self.pos[k] - t) <= tol and self.net[k] <= max_ratio * self.net[j] and k != j:
+                    self.satellite[k] = f"{name} of {self.pos[j]:.3f}"
+
+
+# --------------------------------------------------------------------------
+# Library candidates
+# --------------------------------------------------------------------------
+def load_candidates(conn, inst, elements=None, require=None, excluded=None, include_molecular=False,
+                    entry_ids=None):
+    """Entries whose chemistry fits. An entry with no formula has unknown
+    chemistry: it is searched only when the search names no elements at all
+    (every structure), and otherwise logged in `excluded`, never dropped silently.
+    A solid of one gaseous element (O2, O3, N2, ...) is excluded and logged unless
+    include_molecular. entry_ids: only these entries (the chemistry filters still apply).
+    The peaks are the merged peaks for inst (library.merged_for: stored, or computed when the
+    pattern's instrument is not the library's)."""
+    import library as L
+    rows = conn.execute("SELECT * FROM entries WHERE status = 'ok'").fetchall()
+    if entry_ids is not None:
+        keep = set(entry_ids)
+        rows = [r for r in rows if r["entry_id"] in keep]
+    keep_rows = []
+    for r in rows:
+        els = set(L.parse_formula(r["formula"] or ""))
+        if not els and (elements or require):
+            if excluded is not None:
+                excluded.append(dict(entry_id=r["entry_id"], formula=None,
+                                     reason="no formula: chemistry unknown (searched only "
+                                            "when no elements are given)"))
+            continue
+        if elements and not els <= set(elements):
+            continue
+        if require and not set(require) <= els:
+            continue
+        if len(els) == 1 and els <= GAS_ELEMENTS and not include_molecular:
+            if excluded is not None:
+                excluded.append(dict(entry_id=r["entry_id"], formula=r["formula"],
+                                     reason="solid of a gaseous element (low-temperature molecular "
+                                            "solid; --include-molecular keeps it)"))
+            continue
+        keep_rows.append(r)
+    mp = L.merged_for(conn, [r["entry_id"] for r in keep_rows], inst)
+    return [dict(row=dict(r), d=mp[r["entry_id"]][1], I=mp[r["entry_id"]][2])
+            for r in keep_rows if r["entry_id"] in mp]
+
+
+# --------------------------------------------------------------------------
+# Single-phase score
+# --------------------------------------------------------------------------
+def cand_d(cand, fa, fc):
+    """The entry's d-spacings with its cell scaled: a (and b) by 1+fa, c by 1+fc. Uniaxial
+    entries prepared by uniaxial_form() carry the 1/d^2 split into its in-plane and l^2/c^2
+    parts (A, C); every other entry scales isotropically by fa."""
+    if "A" in cand:
+        return 1.0 / np.sqrt(cand["A"] / (1 + fa) ** 2 + cand["C"] / (1 + fc) ** 2)
+    return cand["d"] * (1 + fa)
+
+
+def _score_one(cand, obs: Observed, inst, active, masked, grid, disps, cell_range=CELL_RANGE):
+    """The score and its details (score_phase's dict) at the best of the given grid points, one
+    point at a time. score_phase calls it for the point its array pass found best, so every
+    number reported is computed here."""
+    lo, hi = obs.x[0] + 0.3, obs.x[-1] - 0.3
+    P, A, N = obs.pos[active], obs.area[active], obs.net[active]
+    if not len(P):
+        return None
+    order = np.argsort(P)
+    P, A, N = P[order], A[order], N[order]
+    total_area = A.sum()
+    best = None
+    for fa, fc in grid:
+        base = sm.d_to_tth(cand_d(cand, fa, fc), obs.lam)
+        cos_t = np.cos(np.radians(base / 2))
+        pen = CELL_PENALTY * (max(abs(fa), abs(fc)) / cell_range) ** 2
+        for dlt in disps:
+            t = base + dlt * cos_t
+            ok = np.isfinite(t) & (t > lo) & (t < hi)
+            if ok.sum() == 0:
+                continue
+            t, I = t[ok], cand["I"][ok]
+            w = sm.tchz_fwhm(t, inst["tchz"]) + 0.03
+            tol = np.maximum(0.06, w)
+            j = np.clip(np.searchsorted(P, t), 1, len(P) - 1)
+            jl = np.where(np.abs(P[j - 1] - t) < np.abs(P[j] - t), j - 1, j)
+            dist = np.abs(P[jl] - t)
+            hit = dist <= tol
+            neutral = np.zeros(len(t), bool)
+            if len(masked):
+                neutral = (np.min(np.abs(masked[None, :] - t[:, None]), axis=1) <= tol) & ~hit
+            if hit.sum() == 0:
+                continue
+            k_h = np.median(N[jl[hit]] * w[hit] / I[hit])
+            pred_h = k_h * I / w
+            detectable = (pred_h > DETECT_MARGIN * obs.detect_limit(t)) & ~neutral
+            absent = detectable & ~hit
+            counted = (detectable | hit) & ~neutral
+            if I[counted].sum() <= 0:
+                continue
+            fk = I / I[counted].sum()
+            # observed peaks within 3 tol of each predicted line (P is sorted), at least 1
+            crowd = np.maximum(np.searchsorted(P, t + 3 * tol, "right") - np.searchsorted(P, t - 3 * tol, "left"), 1)
+            explained = float(np.sum((fk / crowd)[hit]))
+            absent_pen = float(np.sum(fk[absent]))
+            hit_obs = np.zeros(len(P), bool)
+            hit_obs[jl[hit]] = True
+            unexpl = float(A[~hit_obs].sum() / total_area)
+            n_hit = int(hit.sum())
+            s = (explained - W_ABSENT * absent_pen - W_UNEXPLAINED * unexpl - pen) * min(1.0, n_hit / obs.full_lines)
+            if best is None or s > best["score"]:
+                k_a = float(np.median(A[jl[hit]] / I[hit]))
+                best = dict(score=float(s), cell_scale=float(fa), cell_scale_c=float(fc),
+                            displacement=float(dlt),
+                            n_hit=n_hit, n_absent=int(absent.sum()), explained=explained,
+                            absent=absent_pen, unexplained=unexpl,
+                            _hits=[(float(P[jl[q]]), float(k_a * I[q])) for q in np.where(hit)[0]])
+    return best
+
+
+CHUNK = 512          # grid rows per array pass (bounds memory for the 441-cell uniaxial grid)
+COARSE = True        # score_phase searches an isotropic grid coarse, then fine around the best points
+COARSE_CELL = 2      # coarse steps, in grid points (cell, displacement)
+COARSE_DISP = 3
+COARSE_TOP = 8       # coarse points refined (CPD-1D, 600 entries: no score > 0 changed; 3 changed 7)
+
+
+def _nearest(sorted_vals, t):
+    """Index of the nearest value in sorted_vals to each t, and the distance."""
+    if len(sorted_vals) == 1:
+        return np.zeros(len(t), int), np.abs(sorted_vals[0] - t)
+    j = np.clip(np.searchsorted(sorted_vals, t), 1, len(sorted_vals) - 1)
+    jl = np.where(np.abs(sorted_vals[j - 1] - t) < np.abs(sorted_vals[j] - t), j - 1, j)
+    return jl, np.abs(sorted_vals[jl] - t)
+
+
+def _group_median(rows, vals, n_rows):
+    """np.median of vals within each row (NaN for a row with none). rows must be non-decreasing
+    (grid_scores' hits are in row order): the values are sorted per row in a padded matrix."""
+    out = np.full(n_rows, np.nan)
+    if not len(vals):
+        return out
+    cnt = np.bincount(rows, minlength=n_rows)
+    start = np.concatenate([[0], np.cumsum(cnt)[:-1]])
+    m = np.full((n_rows, int(cnt.max())), np.nan)   # NaN pads sort last, as lexsort put NaN
+    m[rows, np.arange(len(rows)) - start[rows]] = vals
+    m.sort(axis=1)
+    have = np.flatnonzero(cnt)
+    lo, hi = m[have, (cnt[have] - 1) // 2], m[have, cnt[have] // 2]
+    out[have] = np.where(cnt[have] % 2 == 1, lo, (lo + hi) / 2)
+    return out
+
+
+def grid_scores(cand, obs, inst, P, A, N, total_area, masked_sorted, lo, hi, cb, ccos, cell, dlts, pens):
+    """Scores of grid points (cell index, displacement, cell penalty per row), computed as
+    _score_one computes them but with the widths and detection limits from tables
+    (Observed.width_limit), over the lines in range only; -inf where _score_one would skip the
+    point (no line in range or hit, nothing counted). cb, ccos: each cell's line positions and
+    cos(theta) (score_phase computes them once per entry; the same values as per row)."""
+    R = len(cell)
+    with np.errstate(invalid="ignore"):
+        T = cb[cell] + dlts[:, None] * ccos[cell]
+        ok = (T > lo) & (T < hi)                    # NaN (no reflection) compares False
+    row, col = np.nonzero(ok)                       # the lines in range, row by row
+    t = T[row, col]
+    I = np.asarray(cand["I"], float)[col]
+    w, limit, gi = obs.width_limit(t, inst["tchz"])
+    tol = np.maximum(0.06, w)
+    # nearest active peak, looked up only where the table's distance bound allows a hit
+    near = np.flatnonzero(obs.near_table(P)[gi] <= tol)
+    jn, dn = _nearest(P, t[near])
+    ok_n = dn <= tol[near]
+    hit = np.zeros(len(t), bool)
+    hit[near[ok_n]] = True
+    jh = jn[ok_n]                                   # the peak each hit line hits, in line order
+    neutral = np.zeros(len(t), bool)
+    if len(masked_sorted):
+        near = np.flatnonzero(obs.near_table(masked_sorted)[gi] <= tol)
+        neutral[near[_nearest(masked_sorted, t[near])[1] <= tol[near]]] = True
+        neutral &= ~hit
+    rh, th, toh, Ih = row[hit], t[hit], tol[hit], I[hit]
+    nh = np.bincount(rh, minlength=R)
+    k_h = _group_median(rh, N[jh] * w[hit] / Ih, R)
+    with np.errstate(invalid="ignore"):
+        pred_h = k_h[row] * I / w
+        det = (pred_h > DETECT_MARGIN * limit) & ~neutral
+    absent = det & ~hit
+    counted = (det | hit) & ~neutral
+    isum = np.bincount(row[counted], weights=I[counted], minlength=R)
+    valid = (nh > 0) & (isum > 0)
+    # crowd (observed peaks within 3 tol of a line) only matters for the lines that hit
+    crowd = np.maximum(np.searchsorted(P, th + 3 * toh, "right") - np.searchsorted(P, th - 3 * toh, "left"), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        explained = np.bincount(rh, weights=Ih / isum[rh] / crowd, minlength=R)
+        ra = row[absent]
+        absent_pen = np.bincount(ra, weights=I[absent] / isum[ra], minlength=R)
+    hp = np.zeros((R, len(P)), bool)                # each observed peak hit, once per row
+    hp[rh, jh] = True
+    pr, pp = np.nonzero(hp)
+    hit_area = np.bincount(pr, weights=A[pp], minlength=R)
+    unexpl = (total_area - hit_area) / total_area
+    s = (explained - W_ABSENT * absent_pen - W_UNEXPLAINED * unexpl - pens) * np.minimum(1.0, nh / obs.full_lines)
+    return np.where(valid, s, -np.inf)
+
+
+def score_phase(cand, obs: Observed, inst, active, masked, grid=None, disps=None, cell_range=CELL_RANGE):
+    """Best score over the displacement x cell-scale grid, or None.
+
+    active: bool mask of observed peaks that can be matched (not satellites,
+    not already explained). masked: positions of explained peaks; predicted
+    peaks landing there are neutral (neither hit nor absent).
+    grid: (fa, fc) cell scales (default: isotropic, +-CELL_RANGE in 11 steps); disps: specimen
+    displacements (default +-DISP_RANGE in 0.025 deg steps). The cell penalty grows
+    quadratically to CELL_PENALTY at the edge of cell_range.
+    Grid points are scored in arrays (grid_scores, in chunks of CHUNK): an isotropic grid coarse
+    then fine around the best coarse points (COARSE...), any other grid whole. The best (the
+    first of equal scores, cell outer and displacement inner, as a loop would find it) is then
+    evaluated by _score_one, which gives the details."""
+    lo, hi = obs.x[0] + 0.3, obs.x[-1] - 0.3
+    P, A, N = obs.pos[active], obs.area[active], obs.net[active]
+    if not len(P):
+        return None
+    order = np.argsort(P)
+    P, A, N = P[order], A[order], N[order]
+    if grid is None:
+        grid = [(f, f) for f in np.linspace(-CELL_RANGE, CELL_RANGE, 11)]
+    if disps is None:
+        disps = np.arange(-DISP_RANGE, DISP_RANGE + 1e-9, 0.025)
+    fa, fc, dl, pen = _grid_points(grid, disps, cell_range)
+    ms, total = np.sort(np.asarray(masked, float)), A.sum()
+    nc, nd = len(grid), len(dl) // max(len(grid), 1)
+    g = np.asarray(grid, float).reshape(-1, 2)
+    with np.errstate(invalid="ignore"):
+        cb = sm.d_to_tth(cand_d(cand, g[:, :1], g[:, 1:]), obs.lam)     # each cell's line positions
+        ccos = np.cos(np.radians(cb / 2))
+
+    def scores(idx):
+        out = [grid_scores(cand, obs, inst, P, A, N, total, ms, lo, hi, cb, ccos, ix // nd, dl[ix], pen[ix])
+               for ix in (np.asarray(idx[c0:c0 + CHUNK], dtype=np.intp) for c0 in range(0, len(idx), CHUNK))]
+        return np.concatenate(out) if out else np.zeros(0)
+
+    if COARSE and nc * nd > 60 and all(fa == fc for fa, fc in grid):
+        # coarse to fine: every COARSE_CELL-th cell and COARSE_DISP-th displacement, then the full
+        # grid around the COARSE_TOP best coarse points (all the points between their neighbours)
+        cs = sorted(set(range(0, nc, COARSE_CELL)) | {nc - 1})
+        ds = sorted(set(range(0, nd, COARSE_DISP)) | {nd - 1})
+        idx = [c * nd + d for c in cs for d in ds]
+        s = scores(idx)
+        fine = set()
+        for k in np.argsort(-s, kind="stable")[:COARSE_TOP]:
+            if not np.isfinite(s[k]):
+                break
+            c, d = divmod(idx[k], nd)
+            fine.update(cc * nd + dd for cc in range(max(c - COARSE_CELL + 1, 0), min(c + COARSE_CELL, nc))
+                        for dd in range(max(d - COARSE_DISP + 1, 0), min(d + COARSE_DISP, nd)))
+        idx2 = sorted(fine - set(idx))
+        idx, s = idx + idx2, np.concatenate([s, scores(idx2)])
+    else:
+        idx = list(range(len(dl)))
+        s = scores(idx)
+    if not len(s) or not np.isfinite(s.max()):
+        return None
+    best_i = int(np.asarray(idx)[s == s.max()].min())     # the first of equal scores, in grid order
+    return _score_one(cand, obs, inst, active, masked, grid=[(fa[best_i], fc[best_i])], disps=[dl[best_i]],
+                      cell_range=cell_range)
+
+
+def _grid_points(grid, disps, cell_range):
+    """Arrays (fa, fc, displacement, cell penalty) of every grid point, cell outer and
+    displacement inner (the order a loop would take), for score_phase."""
+    g = np.asarray(grid, float).reshape(-1, 2)
+    d = np.asarray(disps, float)
+    fa, fc, dl = np.repeat(g[:, 0], len(d)), np.repeat(g[:, 1], len(d)), np.tile(d, len(g))
+    return fa, fc, dl, CELL_PENALTY * (np.maximum(np.abs(fa), np.abs(fc)) / cell_range) ** 2
+
+
+# --------------------------------------------------------------------------
+# Wide-cell pass, cubic indexing, analogues
+# --------------------------------------------------------------------------
+def is_uniaxial(row) -> bool:
+    """Tetragonal, hexagonal or trigonal (hexagonal axes): a = b, alpha = beta = 90,
+    gamma 90 or 120, and c not equal to a."""
+    a, b, c = row["a"], row["b"], row["c"]
+    al, be, ga = row["al"] or 90, row["be"] or 90, row["ga"] or 90
+    if not (a and b and c):
+        return False
+    return (abs(a - b) < 1e-3 * a and abs(al - 90) < 0.01 and abs(be - 90) < 0.01
+            and (abs(ga - 90) < 0.01 or abs(ga - 120) < 0.01) and abs(c - a) > 0.005 * a)
+
+
+def uniaxial_form(conn, cand, inst):
+    """A copy of a uniaxial candidate on its reflection list (not merged; relative intensity
+    above 0.5 for inst), with each 1/d^2 split into its in-plane part A and its l^2/c^2 part C,
+    so a and c can scale apart."""
+    import library as L
+    r = cand["row"]
+    rows = conn.execute("SELECT d, hkl, i_no_scale_pks, rel FROM peaks WHERE entry_id = ? ORDER BY rowid",
+                        (r["entry_id"],)).fetchall()
+    if not rows:
+        return cand
+    d = np.array([x["d"] for x in rows])
+    rel = np.array([x["rel"] for x in rows]) if L.stored_hash(conn) == inst["hash"] else \
+        L.derived_peaks(d, [x["i_no_scale_pks"] for x in rows], inst)[1]
+    keep = rel > 0.5
+    if not keep.any():
+        return cand
+    l = np.array([float(x["hkl"].split(";")[0].split()[2]) for x, k in zip(rows, keep) if k])
+    d = d[keep]
+    C = l ** 2 / r["c"] ** 2
+    return dict(cand, d=d, I=rel[keep], A=1 / d ** 2 - C, C=C)
+
+
+def wide_grid(uniaxial: bool):
+    fs = np.linspace(-WIDE_CELL_RANGE, WIDE_CELL_RANGE, 21)
+    return [(fa, fc) for fa in fs for fc in fs] if uniaxial else [(f, f) for f in fs]
+
+
+def score_wide(conn, cand, obs, inst, active, masked):
+    """Score over +-WIDE_CELL_RANGE: an isotropic cell over the whole displacement range
+    (0.05 deg steps), then, for uniaxial cells, a and c apart near the best displacement."""
+    uni = is_uniaxial(cand["row"])
+    c = uniaxial_form(conn, cand, inst) if uni else cand
+    s = score_phase(c, obs, inst, active, masked, grid=wide_grid(False),
+                    disps=np.arange(-DISP_RANGE, DISP_RANGE + 1e-9, 0.05), cell_range=WIDE_CELL_RANGE)
+    if s is not None and uni:
+        s2 = score_phase(c, obs, inst, active, masked, grid=wide_grid(True),
+                         disps=s["displacement"] + np.array([-0.025, 0.0, 0.025]), cell_range=WIDE_CELL_RANGE)
+        if s2 is not None and s2["score"] > s["score"]:
+            s = s2
+    # a free cell lets a few lines fit anything: at least WIDE_MIN_HITS lines, and the score
+    # weighted by the share of the unexplained area it explains
+    if s is None or s["n_hit"] < WIDE_MIN_HITS:
+        return None
+    s["score"] *= 1 - s["unexplained"]
+    s["wide"] = True
+    return s
+
+
+def unexplained_fraction(obs, active, area0):
+    """Share of the observed (non-satellite) peak area still unexplained."""
+    real = obs.satellite == ""
+    tot = float(area0[real].sum()) or 1.0
+    return float(area0[active & real].sum()) / tot
+
+
+def index_cubic(pos, height, lam):
+    """Cubic cell of the strongest unexplained peaks: the smallest a in 3-25 A whose allowed
+    reflections (N = h^2+k^2+l^2) fall within INDEX_TOL_DEG of at least INDEX_MIN_FRACTION of
+    them. Returns dict(a, n_indexed, n_peaks, lattice, N) or None."""
+    order = np.argsort(-np.asarray(height))[:20]
+    tth = np.sort(np.asarray(pos)[order])
+    if len(tth) < 6:
+        return None
+    d = lam / (2 * np.sin(np.radians(tth / 2)))
+    allowed = np.array([n for n in range(1, 400) if not _four_squares_only(n)])
+    need = int(np.ceil(INDEX_MIN_FRACTION * len(tth)))
+    for a in np.arange(3.0, 25.0, 0.0005):
+        N = np.round((a / d) ** 2)
+        ok = np.isin(N, allowed) & (N > 0)
+        s = np.where(ok, lam * np.sqrt(N) / (2 * a), np.nan)
+        t = 2 * np.degrees(np.arcsin(np.clip(s, -1, 1)))
+        hit = ok & (np.abs(t - tth) <= INDEX_TOL_DEG)
+        if hit.sum() >= need:
+            # refine a on the indexed lines, then name the lattice from the N that occur
+            a_fit = float(np.median(d[hit] * np.sqrt(N[hit])))
+            Ns = sorted(set(int(n) for n in N[hit]))
+            if all(n % 2 == 0 for n in Ns):
+                lat = "F" if all(n % 4 == 0 or n % 8 == 3 for n in Ns) else "I"
+            elif all(n % 4 == 0 or n % 8 == 3 for n in Ns):
+                lat = "F"
+            else:
+                lat = "P"
+            return dict(a=round(a_fit, 4), n_indexed=int(hit.sum()), n_peaks=len(tth), lattice=lat, N=Ns)
+    return None
+
+
+def _four_squares_only(n):
+    """True if n is not a sum of three squares (n = 4^a (8b + 7))."""
+    while n % 4 == 0 and n:
+        n //= 4
+    return n % 8 == 7
+
+
+# --------------------------------------------------------------------------
+# Grouping
+# --------------------------------------------------------------------------
+def smeared(cand, d_range, step=0.0005, sigma=0.002):
+    """Stick pattern smeared on a ln(d) grid: an isotropic cell scale is then a
+    plain shift, so look-alikes measured at other T or by other authors still match."""
+    u = np.arange(np.log(d_range[0]), np.log(d_range[1]), step)
+    d = np.asarray(cand["d"], dtype=float)
+    ok = (d > d_range[0]) & (d < d_range[1])
+    v = np.zeros_like(u)
+    ud, ii = np.log(d[ok]), np.asarray(cand["I"], dtype=float)[ok]
+    if len(ud) and len(u):
+        # each stick touches only the grid points within 4σ: index them directly, not the whole grid
+        w = int(np.ceil(4 * sigma / step)) + 1
+        j = np.floor((ud - u[0]) / step).astype(int)[:, None] + np.arange(-w, w + 2)
+        jc = np.clip(j, 0, len(u) - 1)
+        dist = u[jc] - ud[:, None]
+        sel = (j >= 0) & (j < len(u)) & (np.abs(dist) < 4 * sigma)
+        np.add.at(v, jc[sel], (ii[:, None] * np.exp(-0.5 * (dist / sigma) ** 2))[sel])
+    n = np.linalg.norm(v)
+    return v / n if n else v
+
+
+def _lags(step=0.0005):
+    return int(round(GROUP_SHIFT / step))
+
+
+def _shifted(a, k):
+    """Rows: a shifted by -k..k with zeros shifted in, so that rows @ b is a's overlap with b at each lag."""
+    return np.lib.stride_tricks.sliding_window_view(np.pad(a, k), len(a))
+
+
+def similarity(a, b, step=0.0005):
+    """Best normalised overlap of two smeared patterns over shifts within GROUP_SHIFT."""
+    return max(0.0, float((_shifted(a, _lags(step)) @ b).max()))
+
+
+def is_preferred(m):
+    r = m["cand"]["row"]
+    return "preferred" in r.keys() and bool(r["preferred"])
+
+
+def group(scored, obs, sample_t, tick=None, cache=None, best_only=False):
+    """Greedy grouping of entries whose stick patterns look alike: best score first, each joins
+    the first group whose leader (best member) it resembles, else leads a new one. An entry the
+    user flagged preferred (library.py prefer) is its group's representative; otherwise the
+    near-best member measured nearest the sample temperature. tick: called as tick(what, done,
+    total), what = 'patterns' (smearing the sticks) then 'look-alikes' (grouping); it may raise
+    to stop. cache: a dict kept by the caller for one pattern, holding each entry's smeared
+    pattern between calls. best_only: return only the best group (the first: its leader has the
+    top score, and every entry like that leader joins it, as in the full grouping), for the
+    residual rounds after the first, which use nothing else."""
+    tt = np.array([max(obs.x[0], 1.0), obs.x[-1]])      # data from 2θ = 0 would give d = ∞
+    d_hi, d_lo = (float(v) for v in obs.lam / (2 * np.sin(np.radians(tt) / 2)))
+    n = len(scored)
+    k = _lags()
+    cache = {} if cache is None else cache
+
+    # A cheap upper bound first: on blocks of k grid points, v shifted by at most k and seen from
+    # block B lies in blocks B-1..B+1, so (Cauchy-Schwarz) its overlap with a leader is at most
+    # sum over B of |v on B-1..B+1| |leader on B|. Leaders whose bound is below GROUP_SIMILARITY
+    # cannot match and are skipped; the rest get the exact comparison, so the groups are the same.
+    def block_sq(v):
+        return np.pad(v * v, (0, -len(v) % k)).reshape(-1, k).sum(axis=1)
+
+    vecs = {}
+    for i, c in enumerate(scored):
+        if tick:
+            tick("patterns", i, n)
+        if c["id"] not in cache:
+            v = smeared(c["cand"], (d_lo, d_hi))
+            sq = block_sq(v)
+            cols = np.flatnonzero(np.convolve(v != 0, np.ones(2 * k + 1), "same") > 0)
+            cache[c["id"]] = (v, sq, np.sqrt(sq + np.pad(sq[1:], (0, 1)) + np.pad(sq[:-1], (1, 0))), cols)
+        vecs[c["id"]] = cache[c["id"]]
+
+    def overlaps(v, cols, leaders):
+        """v's best overlap with each leader row, at every lag in one product, over the grid
+        points cols where some shift of v is non-zero (the rest add nothing)."""
+        return (_shifted(v, k)[:, cols] @ leaders[:, cols].T).max(axis=0)
+
+    ranked = sorted(scored, key=lambda c: -c["score"])
+    if best_only and ranked:
+        v0, sq0, _, _ = vecs[ranked[0]["id"]]
+        lead0, bn0 = v0[None, :], np.sqrt(sq0)[None, :]
+        members = [ranked[0]]
+        for i, c in enumerate(ranked[1:], 1):
+            if tick:
+                tick("look-alikes", i, n)
+            v, _, win, cols = vecs[c["id"]]
+            if (bn0 @ win)[0] >= GROUP_SIMILARITY * (1 - 1e-9) and overlaps(v, cols, lead0)[0] >= GROUP_SIMILARITY:
+                members.append(c)
+        if tick:
+            tick("look-alikes", n, n)
+        groups = [dict(members=members)]
+        _choose_reps(groups, sample_t)
+        return groups
+
+    groups, lead, lead_bn = [], None, None      # leaders' vectors and block norms, one row per group
+    for i, c in enumerate(ranked):
+        if tick:
+            tick("look-alikes", i, n)
+        v, sq, win, cols = vecs[c["id"]]
+        hit = None
+        if groups:
+            maybe = np.flatnonzero(lead_bn[:len(groups)] @ win >= GROUP_SIMILARITY * (1 - 1e-9))
+            if len(maybe):
+                ok = np.flatnonzero(overlaps(v, cols, lead[maybe]) >= GROUP_SIMILARITY)
+                hit = int(maybe[ok[0]]) if len(ok) else None
+        if hit is not None:
+            groups[hit]["members"].append(c)
+            continue
+        if lead is None or len(groups) == len(lead):
+            size = max(64, 2 * len(groups))
+            lead = np.vstack([lead, np.zeros((size - len(groups), len(v)))]) if lead is not None \
+                else np.zeros((size, len(v)))
+            lead_bn = np.vstack([lead_bn, np.zeros((size - len(groups), len(sq)))]) if lead_bn is not None \
+                else np.zeros((size, len(sq)))
+        lead[len(groups)] = v
+        lead_bn[len(groups)] = np.sqrt(sq)
+        groups.append(dict(members=[c]))
+    if tick:
+        tick("look-alikes", n, n)
+    _choose_reps(groups, sample_t)
+    return groups
+
+
+def _choose_reps(groups, sample_t):
+    """Each group's score (its leader's) and representative (see group)."""
+    for g in groups:
+        top = g["members"][0]["score"]
+        g["score"] = top
+        pref = [m for m in g["members"] if is_preferred(m)]
+        if pref:
+            g["rep"] = max(pref, key=lambda m: m["score"])
+            continue
+        near = [m for m in g["members"] if m["score"] >= top - 0.2 * abs(top)]
+        def tkey(m):
+            t = m["cand"]["row"]["temperature"]
+            return (abs((t if t is not None else 293.0) - sample_t), -m["score"])
+        g["rep"] = min(near, key=tkey)
+    return groups
+
+
+# --------------------------------------------------------------------------
+# Screen
+# --------------------------------------------------------------------------
+def high_pressure(r):
+    return r["pressure"] is not None and r["pressure"] > HIGH_PRESSURE_KPA
+
+
+def _connect_ro(lib):
+    import sqlite3
+    db = Path(lib) / sm.DB_NAME
+    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def open_readonly(lib, inst):
+    """The library read-only, for callers that must not change it (e.g. the plotter): refused
+    if its intensities were computed for another instrument (open_db would recompute them)."""
+    conn = _connect_ro(lib)
+    row = conn.execute("SELECT name, hash FROM instrument WHERE id = 1").fetchone()
+    if row is None or row["hash"] != inst["hash"]:
+        raise ValueError(f"the library's intensities are for {row['name'] if row else 'no instrument'}, "
+                         f"not {inst['name']}: run scoring.py once to recompute them")
+    return conn
+
+
+class ScreenStopped(Exception):
+    """Raised by screen() when its progress callback asks it to stop."""
+
+
+# --------------------------------------------------------------------------
+# Scoring many entries in worker processes
+# --------------------------------------------------------------------------
+N_WORKERS = max(1, (os.cpu_count() or 1) - 1)     # one core left for the caller (e.g. the plotter)
+PARALLEL_MIN = 1000     # fewer entries are scored in this process: starting the workers costs more than
+                        # they save (i7-1165G7, 18 Dec 2026: 333 entries 1.1 s here, 2.7 s in a new pool)
+BATCH = 25              # entries per task: progress and Stop act between batches
+_worker_conns = {}
+
+
+def _worker_init():
+    """Workers run below normal priority, so the machine (and the plotter) stays responsive."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x4000)    # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(5)
+    except Exception:                                # noqa: BLE001 - priority is a nicety
+        pass
+
+
+def _score_batch(kind, lib, cands, obs, inst, active, masked):
+    """In a worker: score_phase (kind 'normal') or score_wide ('wide', on the worker's own
+    read-only connection) of each entry, None where it has no score."""
+    if kind == "wide":
+        if lib not in _worker_conns:
+            _worker_conns[lib] = _connect_ro(lib)
+        conn = _worker_conns[lib]
+        return [score_wide(conn, c, obs, inst, active, masked) for c in cands]
+    return [score_phase(c, obs, inst, active, masked) for c in cands]
+
+
+class _main_not_reimported:
+    """While worker processes start: a spawned process normally imports the parent's main script
+    first (as __mp_main__), which for rietveld_plotter means dash and plotly, several seconds per
+    worker. The workers run only scoring._score_batch, so the main script's name is hidden while
+    they start and restored after (the parent's own code never reads it)."""
+
+    def __enter__(self):
+        import sys
+        self.main = sys.modules.get("__main__")
+        self.saved = {k: self.main.__dict__[k] for k in ("__file__", "__spec__")
+                      if self.main is not None and k in self.main.__dict__}
+        for k in self.saved:
+            if k == "__file__":
+                del self.main.__dict__[k]
+            else:
+                self.main.__dict__[k] = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.main is not None:
+            self.main.__dict__.update(self.saved)
+        return False
+
+
+class WorkersFailed(Exception):
+    """The worker processes could not be started or died: score in this process."""
+
+
+class Workers:
+    """The worker processes of one screen, started at its first large set of entries; scores
+    come back in the entries' order, so the screen's results are the same as scoring here."""
+
+    def __init__(self, lib):
+        self.lib, self.ex, self.failed = str(lib), None, False
+
+    def usable(self, n):
+        return n >= PARALLEL_MIN and N_WORKERS > 1 and not self.failed
+
+    def score(self, kind, cands, obs, inst, active, masked, report):
+        """Scores of cands (score dicts or None); report(done) after each finished batch (it
+        may raise ScreenStopped). Raises WorkersFailed if the processes cannot be used."""
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        try:
+            if self.ex is None:
+                import multiprocessing as mp
+                self.ex = ProcessPoolExecutor(N_WORKERS, mp_context=mp.get_context("spawn"),
+                                              initializer=_worker_init)
+            with _main_not_reimported():             # the workers start as the tasks are submitted
+                futs = {self.ex.submit(_score_batch, kind, self.lib, cands[i:i + BATCH], obs, inst, active,
+                                       masked): i
+                        for i in range(0, len(cands), BATCH)}
+        except Exception as e:                       # noqa: BLE001 - scored here instead
+            self.failed = True
+            raise WorkersFailed(str(e)) from e
+        out, done = [None] * len(cands), 0
+        report(0)
+        for f in as_completed(futs):
+            i = futs[f]
+            try:
+                part = f.result()
+            except Exception as e:                   # noqa: BLE001
+                from concurrent.futures.process import BrokenProcessPool
+                if isinstance(e, BrokenProcessPool):
+                    self.failed = True
+                    raise WorkersFailed(str(e)) from e
+                raise
+            out[i:i + len(part)] = part
+            done += len(part)
+            report(done)
+        return out
+
+    def close(self):
+        """Stop the workers; batches not started are cancelled (after Stop, say)."""
+        if self.ex is not None:
+            self.ex.shutdown(wait=False, cancel_futures=True)
+            self.ex = None
+
+
+def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
+           shortlist=20, rounds=3, echo=True, include_molecular=False,
+           xy=None, entry_ids=None, write=True, readonly=False, sig_mult=None, progress=None,
+           parallel=True, instrument=None, slits=None, wavelength=None):
+    """The screen. xy: (x, y) arrays instead of reading `pattern` (then only its name is used);
+    entry_ids: score only these entries (no analogue search outside them); write: write
+    <stem>_screen.json; readonly: open the library read-only (open_readonly); sig_mult: the peak
+    search threshold in sigma (default SIG_MULT); progress: called as progress(stage, done, total)
+    while entries are scored and grouped; when it returns False the screen raises ScreenStopped.
+    parallel: score PARALLEL_MIN or more entries at once in N_WORKERS processes (same results).
+    instrument, slits, wavelength: the pattern's instrument (sm.load_instrument): an entry of
+    topas-inp-writer's instrument_descriptions.toml, fixed / variable slits, and λ for an entry
+    that needs one; default the skill's instrument.toml."""
+    workers = Workers(lib) if parallel else None
+    try:
+        return _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
+                       include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers,
+                       sm.load_instrument(instrument, slits, wavelength))
+    finally:
+        if workers is not None:
+            workers.close()
+
+
+def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
+            include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst):
+    lib = Path(lib)
+    import library as L
+    # the library's stored intensities stay for the default instrument; another instrument's
+    # are computed in memory (load_candidates, uniaxial_form)
+    base = sm.load_instrument()
+    conn = open_readonly(lib, base) if readonly else L.open_db(lib, base)
+    if xy is not None:
+        x, y = (np.asarray(v, dtype=float) for v in xy)
+    else:
+        out = Path(out or Path.cwd()).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        x, y = read_pattern(pattern, out / "work")
+    obs = Observed(x, y, inst["wavelength"], inst["mono_deg"], inst["lam_lines"], sig_mult)
+    area0 = obs.area.copy()
+
+    cands, excluded = [], []
+    for c in load_candidates(conn, inst, elements, require, excluded, include_molecular, entry_ids):
+        r = c["row"]
+        if high_pressure(r):
+            excluded.append(dict(entry_id=r["entry_id"], formula=r["formula"],
+                                 reason=f"recorded at high pressure ({r['pressure']:g} kPa)"))
+            continue
+        cands.append(c)
+    if not elements and len(cands) > WIDE_SEARCH:      # no chemistry: few-line matches are often chance
+        obs.full_lines = FULL_LINES_WIDE
+
+    sat = obs.satellite != ""
+    active = ~sat
+    masked = np.zeros(0)
+    picked, all_first = [], None
+    smear_cache = {}                     # each entry's smeared stick pattern, for group()
+    remaining = {c["row"]["entry_id"]: c for c in cands}
+
+    def tick(stage, i, n, every=10):
+        if progress is not None and (i % every == 0 or i == n) and progress(stage, i, n) is False:
+            raise ScreenStopped(stage)
+
+    def score_all(kind, items, stage):
+        """[(id, cand, score dict)] of the (id, cand) items with a score, in their order:
+        score_phase (kind 'normal') or score_wide ('wide'), in the workers when there are many."""
+        n = len(items)
+        res = None
+        if workers is not None and workers.usable(n):
+            try:
+                res = workers.score(kind, [c for _, c in items], obs, inst, active, masked,
+                                    lambda done: tick(stage, done, n, every=1))
+            except WorkersFailed:
+                res = None
+        if res is None:
+            res = []
+            for i, (_, c) in enumerate(items):
+                tick(stage, i, n)
+                res.append(score_wide(conn, c, obs, inst, active, masked) if kind == "wide"
+                           else score_phase(c, obs, inst, active, masked))
+            tick(stage, n, n)
+        return [(eid, c, s) for (eid, c), s in zip(items, res) if s is not None]
+
+    def explain(best):
+        """Subtract the representative's predicted areas from its matched peaks."""
+        nonlocal active, masked
+        area_left = obs.area.copy()
+        for pos, a in best["rep"]["_hits"]:
+            k = np.argmin(np.abs(obs.pos - pos))
+            area_left[k] -= a
+        newly = active & (area_left < EXPLAINED_FRACTION * obs.area)
+        masked = np.concatenate([masked, obs.pos[newly]])
+        active = active & ~newly
+        obs.area = np.where(active, np.maximum(area_left, 1e-9), obs.area)
+        obs.net = np.where(active, obs.net * np.clip(area_left / np.maximum(obs.area, 1e-9), 0, 1), obs.net)
+
+    for rnd in range(rounds):
+        scored = [dict(id=eid, cand=c, **s)
+                  for eid, c, s in score_all("normal", list(remaining.items()), f"round {rnd + 1}")]
+        if not scored:
+            break
+        # after the first round only the best group is used (all_first keeps round 1's groups)
+        groups = group(scored, obs, sample_t, lambda w, i, n: tick(f"round {rnd + 1} {w}", i, n), smear_cache,
+                       best_only=all_first is not None)
+        if all_first is None:
+            all_first = groups
+        best = max(groups, key=lambda g: g["score"])
+        if best["score"] <= 0:
+            break
+        best["round"] = rnd + 1
+        picked.append(best)
+        for m in best["members"]:
+            remaining.pop(m["id"], None)
+        explain(best)
+
+    # Wide-cell pass: much of the pattern still unexplained -> the phase may be in the library
+    # with a cell further off (temperature, composition; a and c apart for uniaxial cells).
+    warnings = []
+    frac = unexplained_fraction(obs, active, area0)
+    wide_note = None
+    if frac > WIDE_TRIGGER and (remaining or picked):
+        wide_note = f"wide-cell pass run: {100 * frac:.0f}% of the peak area unexplained after {len(picked)} rounds"
+        for wr in range(2):
+            # the remaining entries, and the representatives already picked: a phase found with
+            # a few lines in a normal round may explain much more with its own cell
+            pool = dict(remaining)
+            pool.update({g["rep"]["id"]: g["rep"]["cand"] for g in picked if not g["rep"].get("wide")})
+            scored = [dict(id=eid, cand=c, **s)
+                      for eid, c, s in score_all("wide", list(pool.items()), f"wide-cell pass {wr + 1}")]
+            groups = group(scored, obs, sample_t, lambda w, i, n: tick(f"wide-cell pass {wr + 1} {w}", i, n),
+                           smear_cache, best_only=True) if scored else []
+            best = max(groups, key=lambda g: g["score"], default=None)
+            if best is None or best["score"] < WIDE_MIN_SCORE:
+                break
+            again = next((g for g in picked if g["rep"]["id"] in {m["id"] for m in best["members"]}), None)
+            if again is not None:        # an earlier pick, now with its wide-cell match
+                rep = next(m for m in best["members"] if m["id"] == again["rep"]["id"])
+                again["members"] = [rep if m["id"] == rep["id"] else m for m in again["members"]]
+                again["rep"], again["round"], again["score"] = rep, f"{again['round']}+w{wr + 1}", rep["score"]
+                explain(dict(rep=rep))
+            else:
+                best["round"] = f"w{wr + 1}"
+                picked.append(best)
+                explain(best)
+            for m in best["members"]:
+                remaining.pop(m["id"], None)
+            if unexplained_fraction(obs, active, area0) <= WIDE_TRIGGER:
+                break
+        frac = unexplained_fraction(obs, active, area0)
+
+    # Main phase missing? Say so, index the leftovers (cubic), and look for the same structure
+    # type in other chemistries (suggestions only: the chemistry is the user's).
+    index, analogues = None, []
+    if frac > MAIN_MISSING_FRACTION and entry_ids is None:
+        warnings.append(f"{100 * frac:.0f}% of the observed peak area is unexplained: a main phase is "
+                        "probably not in the library (import its CIF, or see the analogues and cell below)")
+        left = active & (obs.satellite == "")
+        index = index_cubic(obs.pos[left], area0[left], obs.lam)
+        searched = {k["row"]["entry_id"] for k in cands}
+        others = [c for c in load_candidates(conn, inst)
+                  if c["row"]["entry_id"] not in searched and not high_pressure(c["row"])]
+        scored = [dict(id=eid, cand=c, **s)
+                  for eid, c, s in score_all("wide", [(c["row"]["entry_id"], c) for c in others], "analogues")
+                  if s["score"] > 0]
+        found = group(scored, obs, sample_t, lambda w, i, n: tick(f"analogues {w}", i, n), smear_cache) \
+            if scored else []
+        for g in sorted(found, key=lambda g: -g["score"])[:5]:
+            analogues.append(g)
+
+    # shortlist: residual-round picks first, then the first round's best other groups
+    short, seen = list(picked), {m["id"] for g in picked for m in g["members"]}
+    for g in sorted(all_first or [], key=lambda g: -g["score"]):
+        if len(short) >= shortlist:
+            break
+        if g["score"] <= 0 or any(m["id"] in seen for m in g["members"]):
+            continue
+        short.append(g)
+        seen |= {m["id"] for m in g["members"]}
+
+    def entry(m):
+        r = m["cand"]["row"]
+        flags = ["preferred"] if is_preferred(m) else []
+        if r["temperature"] is not None and r["temperature"] > HIGH_T_K:
+            flags.append(f"measured at {r['temperature']:g} K")
+        e = dict(entry_id=r["entry_id"], stem=r["stem"], formula=r["formula"], sg=r["sg"],
+                 name=r["name"], cif_path=str((lib / r["cif_path"]).resolve()),
+                 temperature=r["temperature"], score=round(m["score"], 4),
+                 cell_scale=m["cell_scale"], displacement=m["displacement"],
+                 n_hit=m["n_hit"], n_absent=m["n_absent"], flags=flags,
+                 note=r["note"] if "note" in r.keys() else None)
+        if m.get("wide"):
+            # the TOPAS models start from this cell (models.phase_block)
+            e["cell_seed"] = dict(a=m["cell_scale"], c=m["cell_scale_c"])
+            flags.append(f"wide-cell match: a {100 * m['cell_scale']:+.1f}%"
+                         + (f", c {100 * m['cell_scale_c']:+.1f}%" if m["cell_scale_c"] != m["cell_scale"] else ""))
+        return e
+
+    slots = []
+    for i, g in enumerate(short, 1):
+        slots.append(dict(slot=i, score=round(g["score"], 4), round=g.get("round"),
+                          representative=entry(g["rep"]),
+                          alternatives=[entry(m) for m in g["members"] if m is not g["rep"]]))
+    unexpl = [dict(pos=float(p), net_height=float(n)) for p, n, a in
+              zip(obs.pos, obs.net, active) if a]
+    sats = [dict(pos=float(p), label=s) for p, s in zip(obs.pos, obs.satellite) if s]
+    report = dict(pattern=str(Path(pattern).resolve()), library=str(lib),
+                  instrument=inst["name"], wavelength=inst["wavelength"], slits=inst["slits"],
+                  emission=inst["emission"], mono_deg=inst["mono_deg"], instrument_file=inst["file"],
+                  elements=list(elements) if elements else None, require=list(require) if require else None,
+                  include_molecular=bool(include_molecular),
+                  x_range=[float(obs.x[0]), float(obs.x[-1])], n_observed=int(len(obs.pos)),
+                  n_candidates=len(cands), full_lines=obs.full_lines, sample_t=sample_t, shortlist=slots,
+                  unexplained_after_screen=unexpl, unexplained_area_fraction=round(frac, 4),
+                  satellites=sats, excluded=excluded,
+                  suggest_satellite_lines=len(sats) >= 3, wide_pass=wide_note, warnings=warnings,
+                  cubic_index=index, analogues=[entry(g["rep"]) for g in analogues])
+    if echo:
+        print_report(report)
+    if write:
+        out = Path(out or Path.cwd()).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{Path(pattern).stem.replace('.', 'p')}_screen.json"
+        path.write_text(json.dumps(report, indent=1))
+        if echo:
+            print(f"\nWritten {path}")
+    return report
+
+
+def print_report(rep):
+    print(f"{Path(rep['pattern']).name}: {rep['n_observed']} observed peaks, "
+          f"{rep['n_candidates']} library candidates, {len(rep['satellites'])} satellite lines")
+    print(f"{'slot':>4} {'score':>7} {'rnd':>3}  {'representative':<28} {'formula':<16} {'sg':<12} "
+          f"{'hit':>3} {'abs':>3} {'cell%':>6} {'disp':>6}  alternatives")
+    for s in rep["shortlist"]:
+        r = s["representative"]
+        alts = ", ".join(a["entry_id"] for a in s["alternatives"][:4])
+        more = f" +{len(s['alternatives']) - 4}" if len(s["alternatives"]) > 4 else ""
+        print(f"{s['slot']:>4} {s['score']:7.3f} {s['round'] or '':>3}  {r['entry_id']:<28} "
+              f"{(r['formula'] or '')[:16]:<16} {(r['sg'] or '')[:12]:<12} {r['n_hit']:>3} {r['n_absent']:>3} "
+              f"{100 * r['cell_scale']:6.2f} {r['displacement']:6.3f}  {alts}{more}"
+              + (f"  [{'; '.join(r['flags'])}]" if r["flags"] else "")
+              + (f"  note: {r['note']}" if r.get("note") else ""))
+    if rep["satellites"]:
+        print("Satellite lines (not counted): " + "; ".join(f"{s['pos']:.3f} {s['label']}" for s in rep["satellites"]))
+        if rep["suggest_satellite_lines"]:
+            print("Several satellite lines: consider adding the anode's Kb / W La to the instrument block.")
+    if rep["excluded"]:
+        print(f"Excluded: {len(rep['excluded'])} (" + "; ".join(
+            f"{e['entry_id']} {e['reason']}" for e in rep["excluded"][:5]) + ("..." if len(rep["excluded"]) > 5 else "") + ")")
+    print(f"Unexplained after the screen: {len(rep['unexplained_after_screen'])} peaks, "
+          f"{100 * rep['unexplained_area_fraction']:.0f}% of the peak area: "
+          + ", ".join(f"{u['pos']:.2f}" for u in rep["unexplained_after_screen"][:30]))
+    if rep.get("wide_pass"):
+        print(rep["wide_pass"].capitalize())
+    for w in rep.get("warnings") or []:
+        print("WARNING: " + w)
+    if rep.get("cubic_index"):
+        ci = rep["cubic_index"]
+        print(f"Unexplained peaks index as cubic {ci['lattice']}, a = {ci['a']:.4f} A "
+              f"({ci['n_indexed']}/{ci['n_peaks']} strongest peaks)")
+    elif rep.get("warnings"):
+        print("Unexplained peaks: no cubic cell found (index them with topas-inp-writer's indexing workflow)")
+    for a in rep.get("analogues") or []:
+        print(f"Analogue (other chemistry, suggestion only): {a['entry_id']} {a['formula']} {a['sg']} "
+              f"score {a['score']:.3f}" + (f" [{'; '.join(a['flags'])}]" if a["flags"] else ""))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("pattern")
+    ap.add_argument("--lib")
+    ap.add_argument("--elements", nargs="*")
+    ap.add_argument("--require", nargs="*")
+    ap.add_argument("--out", help="output folder (default: current folder)")
+    ap.add_argument("--sample-t", type=float, default=293.0)
+    ap.add_argument("--shortlist", type=int, default=20)
+    ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--include-molecular", action="store_true",
+                    help="keep solids of one gaseous element (O2, O3, N2, ...)")
+    ap.add_argument("--instrument", help="the pattern's instrument: an entry name of topas-inp-writer's "
+                    "instrument_descriptions.toml (radiation, monochromator); default instrument.toml's")
+    ap.add_argument("--slits", choices=("fixed", "variable"), help="divergence slits of the pattern")
+    ap.add_argument("--wavelength", type=float, help="λ in Å, for an instrument entry that needs one "
+                    "(Synchrotron)")
+    a = ap.parse_args(argv)
+    screen(a.pattern, sm.lib_dir(a.lib), a.elements, a.require, a.out, a.sample_t, a.shortlist, a.rounds,
+           include_molecular=a.include_molecular, instrument=a.instrument, slits=a.slits,
+           wavelength=a.wavelength)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,6 @@
-.git
-.github
-.gitignore
-/README.md
-CHANGELOG.md
-VERSION
+__pycache__/
+*.pyc
+wizard_defaults.local.json
+starter_library/str/
+starter_library/batches/
+starter_library/sticks/

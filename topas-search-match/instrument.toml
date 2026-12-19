@@ -1,0 +1,46 @@
+# instrument.toml -- the skill's default instrument and its general peak shape.
+#
+# Three things describe an instrument (SKILL.md "The instrument", rule SM10):
+#
+# 1. Radiation, monochromator (LP) angle, offset correction: an entry of
+#    topas-inp-writer's scripts/instrument_descriptions.toml, named by `entry`
+#    below. This is only the DEFAULT: each pattern's own entry is given to the
+#    screen with  scoring.py --instrument "NAME"  (ask the user; a Ka1-only
+#    pattern screened as Ka1+Ka2 gets invented or split peaks). An entry with
+#    {wavelength} in its emission (Synchrotron) needs --wavelength, or
+#    `wavelength = ...` here when it is the default entry.
+# 2. Divergence slits: scoring.py --slits fixed|variable; default the
+#    verification template's answer, else `slits_default` below.
+# 3. The peak shape (tchz, axial), merge fraction and simulation range: only
+#    here, for every pattern. The shape is a general high-resolution lab shape,
+#    not a measurement: real samples are broader and the Rietveld stage refines
+#    each phase's size on top of it; the screen uses it only as a tolerance.
+#    Keep it narrower than any real pattern (too broad cannot be corrected).
+#
+# The library's stored intensities and merged peaks are for the default
+# `entry` (and slits): changing anything below changes the instrument hash
+# and every entry is recomputed in Python (no TOPAS run). Another --instrument
+# is computed in memory for that run; the library is not changed.
+# $TOPAS_SEARCH_INSTRUMENT=FILE replaces this file with another laid out the same.
+
+entry = "BB_CuKa2_PSD Durham d7/d9"
+
+# The D8 example values of topas-inp-writer references/27 (peak-shape section,
+# fixed-instrument-resolution family): good for a high-resolution lab
+# diffractometer. peak_shape_source is written into every simulation, so
+# editing it also recomputes the library.
+peak_shape_source = "stand-in: Durham D8 example values from topas-inp-writer references/27 (peak-shape section), not measured on the d7/d9"
+axial = 5.653
+tchz = { u = 0.00027, v = -0.00053, w = -6.17e-05, z = 0.0, y = 0.0269, x = 0.0166 }
+
+# Slits when scoring.py is not given --slits and the verification template
+# does not say (Variable_Divergence present or not).
+slits_default = "fixed"
+
+# merged_peaks joins reflections closer than merge_fraction x FWHM.
+merge_fraction = 0.5
+
+# Simulation range (degrees 2-theta at the instrument wavelength) and step.
+sim_min = 5
+sim_max = 130
+sim_step = 0.02

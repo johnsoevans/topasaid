@@ -36,13 +36,21 @@ jobs:
             echo "Release v${{ steps.version.outputs.version }}" > /tmp/notes.md
           fi
 
-      - name: Build skill-only zip
+      # topasaid.zip holds topas-inp-writer/, topas-search-match/ and commands/ at its top
+      # level; topas-editor installs each skill folder into ~/.claude/skills and the
+      # commands into ~/.claude/commands. Each skill folder gets its own LICENSE and NOTICE.
+      - name: Build topasaid.zip
         if: steps.check.outputs.exists == 'false'
         run: |
-          mkdir /tmp/topas-inp-writer
-          rsync -a --exclude-from='.github/release-exclude.txt' ./ /tmp/topas-inp-writer/
-          cd /tmp
-          zip -r topas-inp-writer.zip topas-inp-writer
+          mkdir /tmp/topasaid
+          for d in topas-inp-writer topas-search-match commands; do
+            rsync -a --exclude-from='.github/release-exclude.txt' "$d/" "/tmp/topasaid/$d/"
+          done
+          for d in topas-inp-writer topas-search-match; do
+            cp LICENSE NOTICE "/tmp/topasaid/$d/"
+          done
+          cd /tmp/topasaid
+          zip -r /tmp/topasaid.zip .
 
       - name: Tag and release
         if: steps.check.outputs.exists == 'false'
@@ -54,4 +62,4 @@ jobs:
           gh release create "v${{ steps.version.outputs.version }}" \
             --title "v${{ steps.version.outputs.version }}" \
             --notes-file /tmp/notes.md \
-            /tmp/topas-inp-writer.zip
+            /tmp/topasaid.zip

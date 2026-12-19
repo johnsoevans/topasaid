@@ -1,0 +1,106 @@
+---
+name: topas-search-match
+description: Identify the crystalline phases in an X-ray powder pattern (lab, any anode, Ka1+Ka2 or Ka1 only; or synchrotron) from a list of possible chemistry: builds a COD + own-CIF structure library simulated by TOPAS, screens it in Python, and verifies candidate combinations by TOPAS Rietveld (quantitative-analysis rules of topas-inp-writer). Use when the user asks for search-match, phase identification, "what phases are in this pattern", or wants library sticks overlaid on a pattern or refinement. Needs topas-inp-writer installed alongside, TOPAS ($TOPAS_DIR) and $TOPAS_SEARCH_LIB.
+---
+
+# topas-search-match
+
+Phase identification for X-ray powder patterns: **library → screen → rank → verify → report**.
+Not for neutron, TOF or electron data (the library intensities are X-ray).
+
+**Read `references/search-match-conventions.md` first:** every rule (who decides what, when to
+stop and ask the user) and the Thresholds table. It builds on topas-inp-writer's
+`references/27-rietveld-workflow-conventions.md`. This file gives the commands only.
+
+Uses topas-inp-writer's scripts (`cif_to_str.py`, `peak_search.py`, `topas_install.py`,
+`run_variants.py`, `check_inp_syntax.py`, `read_riet.py`, `rietveld_plotter.py`).
+
+## Setup
+
+- `TOPAS_DIR`: the TOPAS install, with topas-inp-writer's `topasaid_macros.inc` installed.
+- `TOPAS_SEARCH_LIB`: the library folder (`pxrd_library.sqlite`, `cif/`; `str/`, `sticks/`,
+  `batches/` for work in progress). Every script also takes `--lib DIR`.
+- Python with numpy and scipy (plotly and dash for the plotter).
+- **The instrument is the user's** (see "The instrument" below): give each pattern's radiation
+  to the screen with `--instrument`.
+- `templates/verify_template.inp` is the verification template (provisional until the user
+  builds one with `/topasaid-build`, rules `quantitative`); `--template FILE` gives another.
+
+## The instrument
+
+Three things describe the instrument, from three places:
+
+| What | From | Per pattern? |
+|---|---|---|
+| Radiation (anode, Kα1 + Kα2 or Kα1 only, or λ), monochromator angle (LP), zero/offset correction | an entry of topas-inp-writer's `scripts/instrument_descriptions.toml`, named by `--instrument "NAME"` (default: `entry` in `instrument.toml`) | **yes: ask the user**, it is on the instrument and in the data file's header |
+| Divergence slits, fixed or variable | `--slits fixed\|variable` (default: the verification template's answer, else `slits_default` in `instrument.toml`) | yes |
+| Instrument peak shape (TCHZ, axial), merge fraction, simulation range | `instrument.toml` (or `$TOPAS_SEARCH_INSTRUMENT=FILE`, laid out the same way) | no |
+
+- **Radiation matters most:** the screen strips Kα2 with the entry's own doublet (none for a
+  Kα1-only entry) and puts every library line at its wavelength; the LP angle and slits set the
+  relative intensities. Screening a Kα1 pattern as Kα1 + Kα2 invents or splits peaks.
+  For λ-only entries (`Synchrotron`) also give `--wavelength Å`. If no entry fits the user's
+  instrument, add one to `instrument_descriptions.toml` (topas-inp-writer) rather than picking
+  a near one.
+- **The peak shape need not be measured.** The shipped one is a general high-resolution lab
+  shape; a real sample is broader, and the Rietveld stage refines each phase's own broadening
+  on top of it: a Lorentzian size (bounded below at 10 nm) and a Gaussian strain
+  (`gauss_fwhm = c Tan(Th)`, bounded above at `STRAIN_MAX`), both in the verification
+  template's placeholder str (SM16). A template from `/topasaid-build` needs both lines. The screen and the numpy steps only use it as a tolerance (they also try twice the width).
+  Keep it narrower than any real pattern: a shape broader than the data cannot be corrected.
+- **The library is not tied to an instrument.** It stores each reflection's d and
+  `I_no_scale_pks` (no LP); intensities and merged peaks for `instrument.toml`'s entry are
+  stored too. For any other instrument they are computed in memory for that run (a few seconds
+  for the whole library); the library is not changed.
+- `scoring.py` writes the instrument it used into `<stem>_screen.json` (`instrument`, `slits`,
+  `wavelength`, `emission`, `mono_deg`, `instrument_file`); `verify.py` uses the same one. The
+  verification template must describe the same instrument (its emission, LP and slits): give
+  each pattern's own template with `--template`; verify warns when they differ.
+- `--instrument` also takes a whole instrument file (`.toml`, laid out like `instrument.toml`),
+  for a pattern that needs its own peak shape, e.g. synchrotron data with lines far narrower
+  than the lab shape; it is used for that run only.
+
+## Commands (`scripts/`)
+
+```
+python library.py fetch --elements Fe Ti O [--require O] [--exclude ...] [--precursors Fe2O3 TiO2] [--dry-run]
+python library.py fetch --cod-ids 9000971 ...       # named COD entries
+python import_cifs.py FOLDER_OR_FILE ... [--source usr]
+python library.py list --elements Zn O | show ID | remove ID ... | prefer ID | note ID TEXT
+python library.py check-adp [--dry-run]           # reject entries with absurd ADPs (older libraries)
+
+python scoring.py PATTERN --elements Zn O Al Ca F --out RUNDIR [--instrument "NAME"] [--slits fixed|variable]
+                  [--wavelength Å] [--sample-t 293]
+
+python verify.py rank    RUNDIR/<stem>_screen.json
+python verify.py accept  SCREEN.json --start 1,2 [--keep ID] [--eliminate ID]
+python verify.py combos  SCREEN.json --combo 1,2,3 --combo 1,2 [--alt 3=ID] [--full-range] [--po "ID=0 0 1"]
+python verify.py po      SCREEN.json --model 1,2,3 --phase 2
+python verify.py report  SCREEN.json
+```
+
+- **Library:** preview every fetch with `--dry-run`. Each entry is converted, simulated by
+  TOPAS, mass- and ADP-checked and stored as a reflection list. Re-importing is safe: files and
+  structures already present are skipped.
+- **Screen** (`PATTERN` is `.raw`, `.xy` or `.xye`): writes `<stem>_screen.json` and prints the
+  shortlist, the unexplained peaks and the exclusions. A "main phase missing" warning means
+  stop and ask; never add another chemistry yourself.
+- **Verify:** `rank` refines all shortlisted phases at once (stop and ask if it warns); `accept`
+  adds phases by significance and line support, starting from the phase `rank` prints as
+  `Start accept from:`; `combos`
+  compares models on the same range; `po` tests preferred orientation, carried into `combos`
+  with `--po`. Every step takes `--template FILE` and `--alt SLOT=ID`, runs TOPAS serially,
+  and writes one `.riet` per run in `RUNDIR/<step>/`.
+- **Report** (written by `accept` and by `report`): `RUNDIR/<stem>_report.md`, and in
+  `RUNDIR/final/` the best `.inp`, its `.riet`, a `_rietveld_job.json` for `/topasaid-build`
+  and the plot settings `_best_rplot.json`.
+
+**Always open the final plot after the report**, in the background, and give the user its URL:
+
+```
+python rietveld_plotter.py RUNDIR/final/<stem>_best.riet
+```
+
+Don't pass `--lib` here: it replaces the preloaded entry list. The plotter (topas-inp-writer's
+`references/34-rietveld-plotting.md`) also draws library entries on any fit or pattern
+(`--lib ID ...`, `--lib-dir LIB`).

@@ -2,7 +2,12 @@
 instructions.txt
 
 # Per-user wizard settings, written by topasaid_wizard.py when a user saves defaults
-scripts/wizard_defaults.local.json
+topas-inp-writer/scripts/wizard_defaults.local.json
+
+# Work folders a run creates inside the starter library (smcommon.lib_dir)
+topas-search-match/starter_library/str/
+topas-search-match/starter_library/batches/
+topas-search-match/starter_library/sticks/
 
 # Python
 __pycache__/

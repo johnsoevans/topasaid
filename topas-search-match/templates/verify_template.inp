@@ -1,0 +1,59 @@
+' PROVISIONAL verify_template.inp for topas-search-match -- written by Claude to test
+' verify.py, following topas-inp-writer's quantitative-analysis conventions
+' (references/27-rietveld-workflow-conventions.md). Replace it with the .inp from one
+' /topasaid-build run with the "BB_CuKa2_PSD Durham d7/d9" instrument and
+' rules: quantitative (SKILL.md, Setup).
+'
+' Provisional answers that the real build asks the user for:
+'   ADP: "Fixed at each phase's own CIF value"   (the other choice is "One shared ADP
+'        across every site in every phase": declare prm NAME at xdd level and write
+'        beq = NAME; on the placeholder sites)
+'   slits: fixed (no Variable_Divergence_Intensity)
+'
+' verify.py reads this file as: everything before the first str = the pattern block
+' (data file, range and the Rietveld_Plot_ .riet file are replaced per run); the one str = the
+' placeholder phase (its structure lines are replaced by cif_to_str output, every
+' other line is copied per phase with its parameter names suffixed by the entry id);
+' everything after it = shared lines (the for strs peak type).
+'
+' ADP: fixed
+
+r_wp  0 r_exp  0 r_p  0 weighted_Durbin_Watson  0 gof  0 r_wp_dash 0 r_p_dash 0
+iters 1000
+chi2_convergence_criteria 0.001
+do_errors
+
+xdd "DATA"
+   x_calculation_step = Yobs_dx_at(Xo); convolution_step 4
+   start_X 10
+   finish_X 70
+   bkg @ 0 0 0 0 0 0
+   ' Bragg-Brentano, Cu Ka1/Ka2, no monochromator, PSD: instrument_descriptions.toml "BB_CuKa2_PSD Durham d7/d9"
+   LP_Factor(!th2_monochromator, 0)
+   CuKa2_analyt(0.0001)
+   ' Fixed instrument resolution: STAND-IN values, the Durham D8 example in
+   ' topas-inp-writer references/27 (peak-shape section); not measured on the d7/d9.
+   Simple_Axial_Model(!axial, 5.653)
+   Specimen_Displacement(height, 0)
+   Rietveld_Plot_Pattern("verify.riet")
+
+   str
+      phase_name "placeholder"
+      a 4.0
+      b = Get(a);
+      c = Get(a);
+      space_group "P_m_-3_m"
+      site X1 x 0 y 0 z 0 occ Si 1 beq 0.5
+      scale @ 0.0001
+      r_bragg 0
+      MVW(0, 0, 0)
+      ' Lorentzian crystallite size, bounded above ~10 nm (screening rule in references/27)
+      prm csl 200 min 10 max 10000
+      lor_fwhm = 0.1 Rad Lam / (Cos(Th) csl);
+      ' Gaussian strain broadening, gauss_fwhm = c Tan(Th) in degrees 2-theta, bounded above at
+      ' STRAIN_MAX (search-match-conventions.md): real samples are broader than the instrument shape
+      prm cgs 0.05 min 0.0001 max 1
+      gauss_fwhm = cgs Tan(Th);
+      Rietveld_Plot_Str("verify.riet")
+
+   for strs { TCHZ_Peak_Type(!pku, 0.00027, !pkv, -0.00053, !pkw, -6.17e-05, !pkz, 0.0000, !pky, 0.0269, !pkx, 0.0166) }
