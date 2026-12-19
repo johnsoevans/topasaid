@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.1 - 2026-12-13
+- new interactive/publication Rietveld plotter: scripts/plot_rietveld.py (Dash + Plotly) and references/34-rietveld-plotting.md
+- plots phase contributions, background, ticks and intensity sticks, wt% legend and pie, Δ/σ difference, cumulative χ², high-angle magnification; shaded phase contributions either indpendently or stacked; etc. PNG/SVG/PDF export with journal presets. Displays pxrd_library database entries. Needs dash
+- new scripts/topasaid_macros.inc holding the skill's TOPAS macros; the topas-editor TopasAId install copies it to the TOPAS folder and adds it to local.inc, so .inp files need no #include
+- RP_ output is now the default plot output form most refinements (27: plot-output rules); Out_X_* and Create_hklm_d_Th2_Ip_file are the fallback when the macros are not installed
+- plot_xy.py and plot_xy_matplotlib.py read .riet files (Yobs/Ycalc/diff, hkl ticks per phase, Rwp/Rp/GoF from the file); plot_xy.py stays the fast plotter for working stages, plot_rietveld.py for final, multiphase and search-match plots
+- topas-search-match skill added which works alongside topas-inp-writer
+- lets user build a pxrd_library.sqlite from existing cif files or the Crystallographic Open database for search match and subsequent verification in TOPAS
+
 ## 1.3.0 - 2026-12-02
 - added a 33-topas-editor.md summarising topas-editor
 - new neutron rules in 27-rietveld-workflow-conventions.md: GSAS log-binned TOF data, preferred orientation with neutrons, fixing difc

@@ -1,0 +1,71 @@
+' Three-phase quantitative Rietveld fit (Al2O3 / CaF2 / ZnO, lab Cu Ka) set up for plot_rietveld.py.
+' Shows where the RP_ plot macros go (references/34-rietveld-plotting.md):
+'   - the macros come from topasaid_macros.inc, installed into TOPAS by topas-editor (no #include here);
+'   - create the plot/ folder; RP_Pattern once per xdd, RP_Str once per str (RP_Cell for hkl_Is), all
+'     with the same literal file name: one standalone .riet per xdd.
+' Then: python plot_rietveld.py plot/quant.riet   (or give this .inp)
+' One shared beq (ADP_all); CS_L + Strain_G per phase; coordinates fixed at CIF values.
+
+r_wp  12.9990019 r_exp  9.6376302 r_p  9.7680868 gof  1.34877575
+iters 100000
+chi2_convergence_criteria 0.001
+do_errors                                 ' needed for the wt% esds in the plot legend
+
+xdd "CPD-1D.xy"
+   x_calculation_step = Yobs_dx_at(Xo); convolution_step 4
+   start_X 15
+   finish_X 150
+
+   bkg @  26.35 -2.315  5.111 -1.278  0.806 -1.551
+   Simple_Axial_Model(axial, 10.87)
+   LP_Factor(!th2_monochromator, 26.6)    ' graphite diffracted-beam monochromator
+   CuKa5(0.0001)
+   Specimen_Displacement(height, -0.0425)
+
+   prm ADP_all  0.574 min 0 max 4
+
+   RP_Pattern("plot/quant.riet")
+
+   str
+      phase_name "Corundum (Al2O3)"
+      a lp_al2o3_a  4.759181
+      b = Get(a);
+      c lp_al2o3_c  12.992439
+      ga 120.0
+      space_group "R_-3_c"
+      site Al1  num_posns 12  x 0        y 0  z 0.35223  occ Al+3 1  beq = ADP_all;
+      site O1   num_posns 18  x 0.69378  y 0  z = 1/4;   occ O-2 1   beq = ADP_all;
+      scale @  0.000144872
+      CS_L(csl_al2o3, 176.0)
+      Strain_G(sg_al2o3, 0.0923)
+      MVW(0, 0, 0)
+      RP_Str("plot/quant.riet")
+
+   str
+      phase_name "Fluorite (CaF2)"
+      a lp_caf2  5.464140
+      b = Get(a);
+      c = Get(a);
+      space_group "F_m_-3_m"
+      site Ca1  num_posns 4  x 0       y 0       z 0       occ Ca+2 1  beq = ADP_all;
+      site F1   num_posns 8  x = 1/4;  y = 1/4;  z = 1/4;  occ F-1 1   beq = ADP_all;
+      scale @  0.00148502
+      CS_L(csl_caf2, 243.5)
+      Strain_G(sg_caf2, 0.1217)
+      MVW(0, 0, 0)
+      RP_Str("plot/quant.riet")
+
+   str
+      phase_name "Zincite (ZnO)"
+      a lp_zno_a  3.249809
+      b = Get(a);
+      c lp_zno_c  5.206584
+      ga 120.0
+      space_group "P_63_m_c"
+      site Zn1  num_posns 2  x = 2/3;  y = 1/3;  z 0      occ Zn+2 1  beq = ADP_all;
+      site O1   num_posns 2  x = 2/3;  y = 1/3;  z 0.619  occ O-2 1   beq = ADP_all;
+      scale @  0.00605975
+      CS_L(csl_zno, 196.0)
+      Strain_G(sg_zno, 0.0775)
+      MVW(0, 0, 0)
+      RP_Str("plot/quant.riet")

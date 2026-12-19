@@ -55,6 +55,7 @@ under TOPAS_DIR) rather than inside this skill.
 """
 
 import os
+import re
 import sys
 import argparse
 
@@ -259,6 +260,33 @@ def get_keyword_tree_html():
     return NO_KEYWORD_TREE_HTML_PLACEHOLDER, False
 
 
+RP_MACROS_BASENAME = "topasaid_macros.inc"
+
+
+def get_rp_macros():
+    """
+    Returns (path, found). found is True only when the skill's RP_ plot macros
+    are installed the way topas-editor installs them: topasaid_macros.inc in the
+    .inc directory AND an active (uncommented) '#include topasaid_macros.inc' in
+    that directory's local.inc, which TOPAS loads on every run. Then an .inp may
+    use RP_Pattern/RP_Str; otherwise it must use Out_X_* and tick files instead
+    (references/34-rietveld-plotting.md).
+    """
+    inc_dir, ok = get_inc_dir()
+    path = os.path.join(inc_dir, RP_MACROS_BASENAME)
+    if not ok or not os.path.isfile(path):
+        return path, False
+    try:
+        with open(os.path.join(inc_dir, "local.inc"), encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                code = line.split("'")[0]
+                if re.search(r"#include\s+\"?" + re.escape(RP_MACROS_BASENAME), code, re.I):
+                    return path, True
+    except OSError:
+        pass
+    return path, False
+
+
 def resolve_example(rel_path):
     """
     rel_path is like "cf/alvo4a.inp" (as used throughout references/
@@ -310,6 +338,10 @@ def main():
                                     "Technical_Reference.pdf"),
         "keyword_tree_html": (get_keyword_tree_html, "Print the resolved topas_keyword_tree.html path.",
                               KEYWORD_TREE_HTML_BASENAME),
+        "rp_macros": (get_rp_macros,
+                      "Check that the RP_ plot macros are installed (topasaid_macros.inc in the .inc "
+                      "directory and #included by local.inc); exit status 1 if not.",
+                      f"{RP_MACROS_BASENAME} (installed and #included by local.inc)"),
     }
     parser = argparse.ArgumentParser(
         description="Resolve TOPAS install file paths via TOPAS_DIR (no bundled fallback -- set TOPAS_DIR)."
@@ -340,6 +372,10 @@ def main():
     else:
         print("(NOT FOUND -- TOPAS_DIR is not set; this skill has no bundled fallback copy. "
               "Set TOPAS_DIR to your TOPAS install root.)", file=sys.stderr)
+    if not found and getattr(args, "rp_macros", False):
+        print("(RP_ macros not installed: use Out_X_Yobs/Out_X_Ycalc/Out_X_Difference and "
+              "Create_hklm_d_Th2_Ip_file instead -- references/34-rietveld-plotting.md)", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

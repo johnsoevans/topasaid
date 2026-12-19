@@ -3635,6 +3635,46 @@ def check_bom(text, issues):
         )
 
 
+def local_include_texts(path, text, _seen=None):
+    """
+    Text of every `#include "file"` that resolves relative to the .inp's own
+    folder, followed recursively. Only their macro/fn definitions are used, so calls to
+    macros defined there are not flagged as unknown; the included files
+    themselves are checked only when passed to this script directly.
+    System includes (resolved from the install, not the .inp folder) are
+    already covered by the macro library harvest.
+    """
+    seen = _seen if _seen is not None else {os.path.abspath(path)}
+    out = []
+    base = os.path.dirname(os.path.abspath(path))
+    for m in re.finditer(r'(?m)^[ \t]*#include\s+"?([^"\s]+)"?', text):
+        inc = os.path.abspath(os.path.join(base, m.group(1)))
+        if inc in seen or not os.path.isfile(inc):
+            continue
+        seen.add(inc)
+        try:
+            with open(inc, encoding="utf-8", errors="ignore") as f:
+                inc_text = f.read()
+        except OSError:
+            continue
+        out.append(inc_text)
+        out.extend(local_include_texts(inc, inc_text, seen))
+    return out
+
+
+SKILL_MACROS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "topasaid_macros.inc")
+
+
+def skill_macro_texts():
+    """The skill's own macros (topasaid_macros.inc, installed into TOPAS via local.inc
+    by topas-editor), so their calls are known even where that install is missing."""
+    try:
+        with open(SKILL_MACROS, encoding="utf-8", errors="ignore") as f:
+            return [f.read()]
+    except OSError:
+        return []
+
+
 def check_file(path, keywords, library_arities, library_bodiless, single_arg_keywords, e_arg_keywords, zero_arg_keywords, extra_text=None):
     with open(path, encoding="utf-8", errors="ignore") as f:
         text = f.read()
@@ -3676,6 +3716,12 @@ def check_file(path, keywords, library_arities, library_bodiless, single_arg_key
 
     file_bodiless = harvest_bodiless_macro_names(clean)
     file_fn_names = harvest_fn_names(clean)
+    for inc_text in local_include_texts(path, text) + skill_macro_texts():
+        inc_clean = strip_comments_and_strings(inc_text)
+        for name, counts in harvest_macro_arities(inc_clean).items():
+            merged_arities.setdefault(name, set()).update(counts)
+        file_bodiless |= harvest_bodiless_macro_names(inc_clean)
+        file_fn_names |= harvest_fn_names(inc_clean)
     # DEFINER_KEYWORDS ("macro", "prm", "local", "for", "inp_text", "fn") plus
     # "load" are real, low-level TOPAS structural keywords that the
     # bracket-notation harvest from the reference chapters doesn't capture

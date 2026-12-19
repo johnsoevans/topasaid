@@ -24,6 +24,7 @@ PNG), confirmed against the user's own stacking convention.
 Usage: same flags as plot_xy.py's overlay/diff/phases/ticks/stats options,
 output is PNG (or .jpg by extension) instead of HTML.
 
+    python plot_xy_matplotlib.py fit.riet -o fit.png       # RP_ macro output: Yobs/Ycalc/diff, ticks, Rwp/Rp/GoF
     python plot_xy_matplotlib.py obs.xy calc.xy --labels "Yobs,Ycalc" --diff "Yobs,Ycalc" -o fit.png
     python plot_xy_matplotlib.py --phases "CeO2|obs.xy|calc.xy" --stats "Rwp=7.36%,GoF=2.40" -o fit.png
     python plot_xy_matplotlib.py obs.xy calc.xy --diff "Yobs,Ycalc" --ticks "CeO2|ticks.txt" -o fit.png --dpi 200
@@ -41,12 +42,13 @@ sys.path.insert(0, os.path.dirname(__file__))
 from plot_xy import (
     parse_xy_file, compute_diff_series,
     build_phase_series, build_tick_groups, parse_stats,
-    DEFAULT_PALETTE, DEFAULT_DIFF_COLOR,
+    DEFAULT_PALETTE, DEFAULT_DIFF_COLOR, is_riet, build_riet_plot,
 )
 
 
 OFFSET_FRACTION = 0.05  # each band (diff, then ticks) sits this fraction of the
                          # main-series Y-range below the band above it
+TICK_ROW_FRACTION = 0.045  # height of each tick row, fraction of the main Y-range
 
 
 def render(series, title, out_path, ticks=None, stats=None, dpi=150, xlabel="2θ (°)"):
@@ -72,7 +74,7 @@ def render(series, title, out_path, ticks=None, stats=None, dpi=150, xlabel="2θ
         diff_offset = (main_min - OFFSET_FRACTION * span) - diff_max_raw
         for s in diff_series:
             shifted = [y + diff_offset for y in s["y"]]
-            ax.plot(s["x"], shifted, "--", color=s["color"], label=s["name"], linewidth=1.1)
+            ax.plot(s["x"], shifted, "-", color=s["color"], label=s["name"], linewidth=1.1)
         diff_min = min(y + diff_offset for s in diff_series for y in s["y"])
 
     ax.set_ylabel("Intensity")
@@ -87,7 +89,9 @@ def render(series, title, out_path, ticks=None, stats=None, dpi=150, xlabel="2θ
     # the same OFFSET_FRACTION-of-main-span rule, each row occupying a small
     # fixed slice of that same fraction so multiple groups don't collide.
     if ticks:
-        row_h = (OFFSET_FRACTION * span) / max(len(ticks), 1)
+        # each row its own TICK_ROW_FRACTION of the span, so labels of several
+        # phases never overlap (the y-range extends a little per phase instead)
+        row_h = TICK_ROW_FRACTION * span
         row_top = diff_min - OFFSET_FRACTION * span
         for grp in ticks:
             row_bottom = row_top - row_h * 0.8
@@ -104,7 +108,9 @@ def render(series, title, out_path, ticks=None, stats=None, dpi=150, xlabel="2θ
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("xy_files", nargs="*", help="one or more XY(E) data files to overlay (not used with --phases)")
+    parser.add_argument("xy_files", nargs="*",
+                        help="one or more XY(E) data files to overlay (not used with --phases), or one or more "
+                        ".riet files written by the RP_ macros (not mixed with plain XY files)")
     parser.add_argument("-o", "--output", help="output image path, extension sets format (default: <first file>_xy_plot.png)")
     parser.add_argument("--title", help="plot title (default: the file name(s))")
     parser.add_argument("--labels", help="comma-separated series labels, parallel to xy_files")
@@ -122,6 +128,21 @@ def main():
 
     ticks = build_tick_groups(args.ticks) if args.ticks else None
     stats = parse_stats(args.stats) if args.stats else None
+
+    rfiles = [p for p in args.xy_files if is_riet(p)]
+    if rfiles:
+        if len(rfiles) != len(args.xy_files) or args.phases or args.labels or args.colors or args.diff:
+            print(".riet files cannot be combined with plain XY files, --phases, --labels, --colors or --diff",
+                  file=sys.stderr)
+            sys.exit(1)
+        series, riet_ticks, riet_stats = build_riet_plot(rfiles)
+        ticks = riet_ticks + (ticks or [])
+        stats = stats or riet_stats          # --stats overrides the files' own values
+        title = args.title or " / ".join(os.path.basename(p) for p in rfiles)
+        out_path = args.output or os.path.splitext(rfiles[0])[0] + "_xy_plot.png"
+        render(series, title, out_path, ticks=ticks, stats=stats, dpi=args.dpi, xlabel=args.xlabel)
+        print(f"Written to {out_path}", file=sys.stderr)
+        return
 
     if args.phases:
         if args.xy_files or args.labels or args.colors or args.diff:

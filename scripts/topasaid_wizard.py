@@ -82,12 +82,21 @@ DATA_FILETYPES = [
 DATA_SUFFIXES = {".xye", ".xy", ".raw", ".brml", ".xrdml"}
 
 # The analysis tabs, left to right. THE ORDER IS THE PIPELINE ORDER: a job runs
-# whichever stages are ticked, in this sequence. Future has no checkbox.
+# whichever stages are ticked, in this sequence (Search/Match runs alone -- see
+# SM_EXCLUDES). Future has no checkbox.
 ANALYSES = [("peak_fitting", "  Peak Fit/Index  "),
             ("solve",        "  Solve  "),
             ("rietveld",     "  Riet/Pawley/Quant  "),
             ("pdf",          "  PDF  "),
-            ("seq_para",     "  Seq/Para  ")]
+            ("seq_para",     "  Seq/Para  "),
+            ("search_match", "  Search/Match  ")]
+
+# Search/Match is STAND-ALONE: the topas-search-match skill runs its own
+# TOPAS Rietveld verification and ends with a ready-made rietveld job, so it
+# never combines with another analysis. That also makes its place in the
+# pipeline order moot -- it sits last only so its tab is the one before Future.
+SM_EXCLUDES = tuple(k for k, _ in ANALYSES if k != "search_match")
+SM_LIB_FILETYPES = [("PXRD library", "*.sqlite"), ("All files", "*.*")]
 
 # Seq/Para is a MODIFIER, not a stage: excluded from STAGES and emitted as its
 # own key. It needs a refinement to repeat -- hence SEQ_NEEDS.
@@ -1227,12 +1236,14 @@ class Wizard(tk.Tk):
         self.data_mode = tk.StringVar(value="file")
         modes = ttk.Frame(f)
         modes.grid(row=0, column=1, columnspan=3, sticky="w", padx=6)
+        self.data_mode_buttons: dict[str, ttk.Radiobutton] = {}
         for label, value in (("One dataset", "file"),
                              ("A folder of sequential datasets", "dir"),
                              ("A list of sequential datasets", "list")):
             rb = ttk.Radiobutton(modes, text=label, variable=self.data_mode,
                                  value=value, command=self._on_data_mode)
             rb.pack(side="left", padx=(0, 12))
+            self.data_mode_buttons[value] = rb
             if value == "list":
                 Tooltip(rb, "Typically a file containing filenames and metadata "
                             "with column headings and an optional "
@@ -1342,6 +1353,7 @@ class Wizard(tk.Tk):
         self._build_rietveld_tab()
         self._build_pdf_tab()
         self._build_seqpara_tab()
+        self._build_search_match_tab()
         self._build_future_tab()
 
     @staticmethod
@@ -1362,7 +1374,7 @@ class Wizard(tk.Tk):
         """Flag a ticked tab that validate() found something missing on.
         tab_problems carries only the tabs it actually checked, so anything
         else -- unticked, or PDF/Seq/Para/Future which have no required
-        fields of their own -- always clears."""
+        fields of their own -- always clears. Search/Match does have some."""
         if not hasattr(self, "tabs"):
             return
         for key, _ in ANALYSES:
@@ -1619,6 +1631,73 @@ class Wizard(tk.Tk):
                                   justify="left", text="")
         self.seq_note.pack(anchor="w", pady=(8, 0))
 
+    def _build_search_match_tab(self):
+        """Phase identification by the topas-search-match skill. Two fields:
+        the library database and the chemistry as free text, which Claude
+        turns into the skill's element arguments."""
+        tab = ttk.Frame(self.nb, padding=(14, 10))
+        self.nb.add(tab, text=dict(ANALYSES)["search_match"])
+        self.tabs["search_match"] = tab
+        tab.columnconfigure(1, weight=1)
+
+        intro = ttk.Label(tab, foreground="grey", justify="left",
+                          text="Search match against local database.  Missing chemistry "
+                               "will be added from the COD.  This may be slow first "
+                               "time you run.  Use COD considerately.")
+        intro.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        wrap_to_width(intro)
+
+        req(tab, "PXRD library").grid(row=1, column=0, sticky="w")
+        self.sm_lib = tk.StringVar()
+        self.sm_lib.trace_add("write", lambda *_: self.validate())
+        ttk.Entry(tab, textvariable=self.sm_lib).grid(row=1, column=1, sticky="ew",
+                                                      padx=6)
+        ttk.Button(tab, text="Browse…", command=self._browse_sm_lib).grid(
+            row=1, column=2)
+
+        req(tab, "Chemistry").grid(row=2, column=0, sticky="nw", pady=(8, 0))
+        self.sm_chem = tk.Text(tab, height=3, wrap="word", font=("Segoe UI", 9))
+        self.sm_chem.grid(row=2, column=1, columnspan=2, sticky="ew", padx=6,
+                          pady=(8, 0))
+        bind_text_revalidate(self.sm_chem, self.validate)
+        Tooltip(self.sm_chem, "Free text, read by TopasAId and turned into the "
+                              "elements to search.  It shows you how it read it "
+                              "before anything is downloaded.")
+        hint = ttk.Label(tab, foreground="grey", justify="left",
+                         text="e.g. \"Ti, W, Y oxides or mixed metal oxides with those "
+                              "elements\".  Mention precursors or elements to exclude "
+                              "if you know them.  Every extra element widens the COD "
+                              "search a lot, so name only plausible ones.")
+        hint.grid(row=3, column=1, columnspan=2, sticky="w", padx=6, pady=(2, 0))
+        wrap_to_width(hint)
+
+        # Off by default: the search/match ends at its own report and plot.
+        self.sm_then_riet = tk.BooleanVar(value=False)
+        ttk.Checkbutton(tab, text="Then run the full Rietveld analysis on the phases "
+                                  "found (/topasaid-build)",
+                        variable=self.sm_then_riet).grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        # The library path is a SETTING, kept between sessions: last one used,
+        # else the skill's own $TOPAS_SEARCH_LIB folder.
+        lib = self.cfg.get("search_match", {}).get("library", "")
+        if not lib:
+            env = os.environ.get("TOPAS_SEARCH_LIB", "").strip()
+            cand = Path(env) / "pxrd_library.sqlite" if env else None
+            if cand and cand.is_file():
+                lib = str(cand)
+        self.sm_lib.set(lib)
+
+    def _browse_sm_lib(self):
+        cur = self.sm_lib.get().strip()
+        start = str(Path(cur).parent) if cur and Path(cur).parent.is_dir() \
+            else self.last_dir()
+        path = filedialog.askopenfilename(title="Choose the PXRD library database",
+                                          initialdir=start,
+                                          filetypes=SM_LIB_FILETYPES)
+        if path:
+            self.sm_lib.set(path)
+
     def _build_future_tab(self):
         tab = ttk.Frame(self.nb, padding=(14, 12))
         self.nb.add(tab, text="  Future  ")
@@ -1724,6 +1803,16 @@ class Wizard(tk.Tk):
                     self.analysis[other].set(False)
             elif key in PDF_EXCLUDES:
                 self.analysis["pdf"].set(False)
+            # Search/Match is stand-alone: it clears every other box, and
+            # _sync_analyses greys them until it is unticked again.
+            if key == "search_match":
+                for other in SM_EXCLUDES:
+                    self.analysis[other].set(False)
+        elif key == "search_match" and self.data_mode.get() in ("dir", "list"):
+            # Leaving Search/Match with a folder or list still chosen: restore
+            # what _on_data_mode would have set for that data.
+            self.analysis["rietveld"].set(True)
+            self.analysis["seq_para"].set(True)
 
         # Riet coming back on is the RESET for the inferred-stage rule: it drops
         # the latches so Peak Fit and Solve can tick themselves grey again until
@@ -1733,6 +1822,9 @@ class Wizard(tk.Tk):
             self._sync_inferred_stages()
 
         self._sync_analyses()
+        # Show the tab just ticked, so its fields are in front of the user.
+        if self.on(key):
+            self.nb.select(self.tabs[key])
 
     def _sync_analyses(self):
         """Enable each tab from its checkbox, apply the PDF exclusion and the
@@ -1743,29 +1835,41 @@ class Wizard(tk.Tk):
         # The defensive net for the paths that set boxes WITHOUT a click:
         # prefill, the inferred-stage rule, the data-mode switch. A click is
         # resolved in _on_analysis_clicked. If both sides are on, the PATTERN
-        # stages yield.
+        # stages yield. Search/Match, when on, wins over everything.
+        sm_on = self.on("search_match")
+        if sm_on:
+            for key in SM_EXCLUDES:
+                self.analysis[key].set(False)
+        self._sync_search_match_mode(sm_on)
         pdf_on = self.on("pdf")
         if pdf_on:
             for key in PDF_EXCLUDES:
                 self.analysis[key].set(False)
+        # While Search/Match is on, every other box is greyed: untick it to
+        # choose anything else.
         for key, _ in ANALYSES:
-            self.analysis_boxes[key].configure(state="normal")
+            self.analysis_boxes[key].configure(
+                state="disabled" if sm_on and key != "search_match" else "normal")
 
         # A sequence only means something with a refinement to repeat.
         seq_ok = any(self.on(k) for k in SEQ_NEEDS)
-        self.analysis_boxes["seq_para"].configure(
-            state="normal" if seq_ok else "disabled")
         if not seq_ok:
+            self.analysis_boxes["seq_para"].configure(state="disabled")
             self.analysis["seq_para"].set(False)
 
+        # Note the selection BEFORE changing tab states: disabling the selected
+        # tab makes Tk jump to the next enabled one on its own, which can be
+        # Future while the tab about to be enabled is still disabled.
+        current = self.nb.select()
         for key, _ in ANALYSES:
             self.nb.tab(self.tabs[key],
                         state="normal" if self.on(key) else "disabled")
 
-        # Tk leaves a disabled tab selected; move to the leftmost live one.
+        # Keep that tab if it is still live; otherwise the leftmost live one.
         try:
-            current = self.nb.select()
-            if current and str(self.nb.tab(current, "state")) == "disabled":
+            if current and str(self.nb.tab(current, "state")) != "disabled":
+                self.nb.select(current)
+            elif current:
                 for key, _ in ANALYSES:
                     if self.on(key):
                         self.nb.select(self.tabs[key])
@@ -1776,20 +1880,44 @@ class Wizard(tk.Tk):
             pass
 
         notes = []
-        if pdf_on:
+        if sm_on:
+            notes.append("Search/Match runs on its own — the others have been "
+                         "switched off.  A folder or list is searched one "
+                         "pattern at a time.")
+        elif pdf_on:
             notes.append("PDF can only be combined with Seq/Para — the others "
                          "have been switched off.")
         elif self.on("rietveld"):
             notes.append("Can be combined with Peak Fit/Index, Solve and Seq/Para.")
         elif self.on("peak_fitting") or self.on("solve"):
             notes.append("Can be combined with Riet and Seq.")
-        if not seq_ok:
+        if not seq_ok and not sm_on:
             notes.append("Seq/Para needs Riet or PDF — it repeats a refinement.")
         self.analysis_note.configure(text="  ".join(notes))
 
         self._sync_solve()
         self._sync_output_name()
         self.validate()
+
+    def _sync_search_match_mode(self, sm_on: bool):
+        """What Search/Match changes outside its own tab: always
+        create-and-run, and section 4 names a run FOLDER, not an .inp. Every
+        data mode is allowed -- a folder or list is a series, each pattern
+        searched in turn. Sets variables directly -- calling _on_mode from here
+        would loop back into _sync_analyses."""
+        if sm_on and self.mode.get() != "create_and_run":
+            self.mode.set("create_and_run")
+        for value, rb in getattr(self, "mode_buttons", {}).items():
+            rb.configure(state="disabled" if sm_on and value != "create_and_run"
+                         else "normal")
+
+        if hasattr(self, "out_label"):
+            self.out_label.winfo_children()[0].configure(
+                text="Run folder" if sm_on else "Output .inp")
+            self.out_note.configure(
+                text="Every file from the search/match run is written inside this "
+                     "folder" if sm_on else
+                     "Most other files will be written to this same folder")
 
     def _sync_inferred_stages(self):
         """No structure on the Riet tab -> the job has to find one first, so
@@ -1951,25 +2079,30 @@ class Wizard(tk.Tk):
         modes = ttk.Frame(f)
         modes.grid(row=0, column=1, columnspan=3, sticky="w", padx=6)
         self.mode = tk.StringVar(value=self.cfg["general"]["mode"])
+        self.mode_buttons: dict[str, ttk.Radiobutton] = {}
         for value, label in (("create_and_run", "Create the .inp and run it"),
                              ("create_only", "Create the .inp only"),
                              ("continue", "Continue an existing refinement")):
-            ttk.Radiobutton(modes, text=label, variable=self.mode, value=value,
-                            command=self._on_mode).pack(side="left", padx=(0, 12))
+            rb = ttk.Radiobutton(modes, text=label, variable=self.mode, value=value,
+                                 command=self._on_mode)
+            rb.pack(side="left", padx=(0, 12))
+            self.mode_buttons[value] = rb
 
         # ONE path box, not two: the output path already carries a directory.
         # Whatever folder it points at is where the job file and everything
-        # else goes, and it is remembered between sessions.
-        req(f, "Output .inp").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        # else goes, and it is remembered between sessions. Search/Match
+        # relabels it "Run folder": there the path IS the folder.
+        self.out_label = req(f, "Output .inp")
+        self.out_label.grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.out_var = tk.StringVar()
         self.out_var.trace_add("write", lambda *_: self.validate())
         ttk.Entry(f, textvariable=self.out_var).grid(row=1, column=1, sticky="ew",
                                                      padx=6, pady=(6, 0))
         ttk.Button(f, text="Browse…", command=self._browse_out).grid(row=1, column=2,
                                                                      pady=(6, 0))
-        ttk.Label(f, text="Most other files will be written to this same folder",
-                  foreground="grey").grid(row=2, column=1, columnspan=3,
-                                          sticky="w", padx=6)
+        self.out_note = ttk.Label(f, text="Most other files will be written to "
+                                          "this same folder", foreground="grey")
+        self.out_note.grid(row=2, column=1, columnspan=3, sticky="w", padx=6)
 
     def _build_buttons(self):
         # Outside the scroller on purpose: the Go button must never scroll off
@@ -2033,7 +2166,9 @@ class Wizard(tk.Tk):
             text={"file": "Data file", "dir": "Data folder",
                   "list": "List file"}[mode])
         self.data_var.set("")
-        if mode in ("dir", "list"):
+        if self.on("search_match"):
+            pass                # a series is searched pattern by pattern
+        elif mode in ("dir", "list"):
             if not any(self.on(k) for k in SEQ_NEEDS):
                 self.analysis["rietveld"].set(True)
             self.analysis["seq_para"].set(True)
@@ -2057,6 +2192,18 @@ class Wizard(tk.Tk):
         return [p] if p.is_file() else []
 
     def _browse_out(self):
+        if self.on("search_match"):
+            # The run folder does not exist yet: pick where it goes, and it
+            # takes the next free <stem>_sm_NN name there.
+            folder = filedialog.askdirectory(title="Choose where the run folder goes",
+                                             initialdir=self.last_dir())
+            if folder:
+                self._out_dir, self._out_dir_pinned = folder, True
+                self._sync_output_name()
+                if not self.data_var.get().strip():     # nothing to name it from
+                    self.out_var.set(str(next_free_output(
+                        Path(folder), "search_match", self.active_stages())))
+            return
         if self.mode.get() == "continue":
             path = filedialog.askopenfilename(title="Choose the .inp to continue",
                                               initialdir=self.last_dir(),
@@ -2258,6 +2405,10 @@ class Wizard(tk.Tk):
     def _on_mode(self):
         """Continue describes an .inp that already exists, so every
         creation-time control is greyed -- including all the analysis tabs."""
+        # Search/Match always creates and runs; a prefilled mode must not
+        # override that (its other two radio buttons are greyed).
+        if self.on("search_match") and self.mode.get() != "create_and_run":
+            self.mode.set("create_and_run")
         cont = self.mode.get() == "continue"
         for w in (self.instr_box,):
             w.configure(state="disabled" if cont else "readonly")
@@ -2438,6 +2589,16 @@ class Wizard(tk.Tk):
                     rows_out.extend(row.problems())
                 row.refresh_summary()   # keeps each row's button label in step
             out["rietveld"] = rows_out
+        if self.on("search_match"):
+            sm = []
+            lib = self.sm_lib.get().strip()
+            if not lib:
+                sm.append("choose the PXRD library database")
+            elif not Path(lib).is_file():
+                sm.append("that library database does not exist")
+            if not self.sm_chem.get("1.0", "end").strip():
+                sm.append("describe the chemistry for Search/Match")
+            out["search_match"] = sm
         return out
 
     # -- config ------------------------------------------------------------
@@ -2690,6 +2851,15 @@ class Wizard(tk.Tk):
         # 6. Per-tab fields.
         self._load_peak_fitting(job)
         self._load_solve(job)
+        sm = g("search_match") or {}
+        if sm.get("library"):
+            self.sm_lib.set(sm["library"])
+            if not Path(sm["library"]).is_file():
+                notes.append(f"the PXRD library no longer exists: {sm['library']}")
+        self.sm_chem.delete("1.0", "end")
+        if sm.get("chemistry"):
+            self.sm_chem.insert("1.0", sm["chemistry"])
+        self.sm_then_riet.set(bool(sm.get("then_rietveld")))
 
         # 7. Phases: drop every existing row, then rebuild from the file.
         for row in list(self.phase_rows):
@@ -2804,6 +2974,21 @@ class Wizard(tk.Tk):
             wl = num_or_none(self.wl_var.get())
             if wl is not None and (instr is None or instr.get("needs_wavelength")):
                 job["wavelength"] = wl
+
+        # Search/Match takes its peak shape, range and refinement settings from
+        # the skill's own template, so none of the Riet panel's keys go in:
+        # only the instrument and slits, for a mismatch check.
+        if self.on("search_match"):
+            if self._slits_apply() and self.slits.value() is not None:
+                job["variable_slits"] = self.slits.value()
+            job["search_match"] = {
+                "library": as_posix(self.sm_lib.get().strip()),
+                "chemistry": self.sm_chem.get("1.0", "end").strip(),
+                "then_rietveld": self.sm_then_riet.get(),
+            }
+            if extra:
+                job["extra"] = extra
+            return job
 
         def put(key, value):
             if value is not None:
@@ -2924,13 +3109,25 @@ class Wizard(tk.Tk):
         if self.out_override:
             return Path(self.out_override)
         out = Path(job["out"])
+        if "search_match" in job.get("workflows", []):
+            return out / f"{out.name}_job.json"      # inside the run folder
         return out.parent / f"{out.stem}_job.json"
 
     # -- actions -----------------------------------------------------------
     def on_ok(self):
         if not self.validate():
             return
-        if self.mode.get() != "continue":
+        if self.on("search_match"):
+            out = Path(self.out_var.get().strip())
+            if out.exists():
+                if not messagebox.askyesno(
+                        "That run folder already exists",
+                        f"{out.name} already exists.\n\n"
+                        "Use the next free run number instead?"):
+                    return
+                self._out_dir, self._out_dir_pinned = str(out.parent), True
+                self._sync_output_name()
+        elif self.mode.get() != "continue":
             out = Path(self.out_var.get().strip())
             if out.exists() and not self._resolve_collision(out):
                 return
@@ -2939,9 +3136,12 @@ class Wizard(tk.Tk):
             path = self.job_file_path(job)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(job, indent=2), encoding="utf-8")
-            save_local({"last_job_path": str(path),
-                        "general": {"last_dir": self._last_dir,
-                                    "out_dir": str(Path(job["out"]).parent)}})
+            patch = {"last_job_path": str(path),
+                     "general": {"last_dir": self._last_dir,
+                                 "out_dir": str(Path(job["out"]).parent)}}
+            if "search_match" in job:
+                patch["search_match"] = {"library": job["search_match"]["library"]}
+            save_local(patch)
             self.job_path, self.exit_code = path, EXIT_OK
         except Exception:
             messagebox.showerror("TOPAS job wizard", traceback.format_exc())
@@ -3048,6 +3248,13 @@ def next_free_output(folder: Path, base: str, stages: list[str]) -> Path:
     """
     folder = folder if str(folder) else Path.cwd()
     base = (base or "refinement").replace(".", "p")
+    if "search_match" in stages:
+        # A run FOLDER, <base>_sm_NN, with no suffix: the job file and the
+        # whole search/match run go inside it.
+        n = 1
+        while (folder / f"{base}_sm_{n:02d}").exists():
+            n += 1
+        return folder / f"{base}_sm_{n:02d}"
     tag = "fit" if any(s in FIT_STAGES for s in stages) else "index"
     n = 1
     while (folder / f"{base}_{tag}_{n:02d}.inp").exists():

@@ -252,13 +252,16 @@ def search(x, y, *, bkg_window=2.0, sig_mult=5.0, smooth_pts=9, min_width_pts=3,
     return cands, smooth_pts, strip_from
 
 
-def load_pattern(path):
+def load_pattern(path, timeout=None):
     """Read a 2-column-or-more text pattern, or convert a binary one via TOPAS.
 
     Bruker .RAW is a binary container, not text. Rather than reimplement its
     several format generations, it is converted by the program that already
     reads all of them: a zero-iteration tc.exe run writing Out_X_Yobs. The
     converted .xy is cached next to the original, so the conversion happens once.
+
+    `timeout` (seconds, default None = no limit) bounds that tc.exe run; a run
+    still going after it is killed and reported as a failed conversion.
     """
     import os
     import subprocess
@@ -286,8 +289,11 @@ def load_pattern(path):
                 '\tOut_X_Yobs("' + xy + '")',
                 "",
             ]))
-        r = subprocess.run([tc, inp[:-4]], capture_output=True, text=True,
-                           env=topas_install.tc_env(tc))
+        try:
+            r = subprocess.run([tc, inp[:-4]], capture_output=True, text=True,
+                               env=topas_install.tc_env(tc), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"tc.exe timed out after {timeout} s converting {path}")
         if not os.path.exists(xy):
             raise SystemExit("tc.exe could not convert " + path + ":\n"
                              + r.stdout + r.stderr)

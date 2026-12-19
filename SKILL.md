@@ -73,6 +73,7 @@ python scripts/topas_install.py --kernel-schema-html        # the "Show Schema" 
 python scripts/topas_install.py --technical-reference-pdf   # the manual PDF
 python scripts/topas_install.py --macro-browser-html        # macro browser page
 python scripts/topas_install.py --keyword-tree-html         # keyword tree page
+python scripts/topas_install.py --rp-macros                 # RP_ plot macros installed? (exit 1 if not)
 ```
 The last three are found only if the install includes them.
 
@@ -102,6 +103,7 @@ Open only what's relevant.
 - `references/32-pdf-workflow-conventions.md` — **read before setting up or running any PDF fit**: draft how-to conventions (Qdamp/Qmax handling, low-r cutoff, refinement order, displacement models incl. PDFgui-style delta1/delta2/Qbroad, nanoparticles, false minima, closing warning). Syntax stays in `09`.
 - `10-stacking-faults.md` — `layer`, `stack`, `generate_stack_sequences`, transition matrices.
 - `11-quantitative-analysis.md` — QUANT, weight percents, `dummy_str`, elemental composition.
+- `references/34-rietveld-plotting.md` — `RP_Pattern`/`RP_Phase` output macros and the interactive/publication plotter `plot_rietveld.py`.
 - `12-magnetic-structure-refinement.md`, `13-rigid-bodies.md`, `14-indexing.md`
 - `15-energy-minimization.md`, `16-molecular-dynamics.md`
 - `17-amazon-ec2-cloud-computing.md` — TOPAS on AWS.
@@ -154,7 +156,8 @@ Open only what's relevant.
 | "Show Schema" | `topas_install.py --kernel-schema-html`; if not found, say so — no bundled fallback |
 | a 3D view of a `str` phase | `plot_str_3d.py` |
 | a spherical-harmonics series as a pole figure or 3D surface | `plot_sh_sphere.py` — **keep its "not extensively tested" banner** |
-| a plot of an XY(E) file | `plot_xy.py` (see "Run and plot" below) |
+| a plot of an XY(E) file, or a quick look at a fit's `.riet` while working | `plot_xy.py` (see "Run and plot" below) |
+| a final, multiphase or publication Rietveld plot, any search-match plot, phase contributions, stick (phase-ID) ticks or a wt% pie | `plot_rietveld.py` + the `RP_` macros in `topasaid_macros.inc` — setup in `references/34-rietveld-plotting.md` |
 | the final report as `.docx` | `build_report_docx.py` — don't hand-format a `.docx` or use `pandoc` |
 | "fix columns", or aligned `site` lines | `fix_columns.py` |
 | a `.inp` reindented "hierarchically" | `format_inp_hierarchy.py` |
@@ -166,7 +169,7 @@ Open only what's relevant.
 
 General rule: text reports open in VS Code, HTML in the browser.
 
-**"Run and plot [file]" is a standing workflow** for looking at a fit without changing it. A refinement session instead copies the `.out` back over the `.inp` after every run (the copy-back rule in `27`). (1) Run `tc.exe` on a scratch copy, never the original; (2) if `Out_X_Ycalc`/`Out_X_Yobs` are missing, warn and add them to the copy, and for Rietveld/Pawley also `Create_hklm_d_Th2_Ip_file(ticks.txt)` inside each `str`/`hkl_Is` (one tick file per phase; see the default-ticks rule in `27`); (3) plot Yobs, Ycalc and difference with `--stats` from the `.out`'s `r_wp`/`gof` (and `r_p` if relevant) and `--ticks`; (4) one plot per `xdd` by default, unless the user says **"fit show in one plot"** — then combine via `--phases`. Multi-phase reminders: one value per parameter name globally (reusing `CS_L(csl, ...)` at different values aborts with `Parameter csl is defined more than once...`); a relative data filename in `DAT`/`XDD`/`RAW` resolves against the `.inp`'s directory, so a scratch copy elsewhere needs its data alongside.
+**"Run and plot [file]" is a standing workflow** for looking at a fit without changing it. A refinement session instead copies the `.out` back over the `.inp` after every run (the copy-back rule in `27`). (1) Run `tc.exe` on a scratch copy, never the original; (2) if the file writes no plot output, warn and add it to the copy: by default `RP_Pattern("<base>.riet")` in each `xdd` and `RP_Str`/`RP_Cell`/`RP_Phase` in each phase (`python scripts/topas_install.py --rp-macros` confirms the macros are installed); only if they are not, `Out_X_Yobs`/`Out_X_Ycalc` plus `Create_hklm_d_Th2_Ip_file(ticks.txt)` inside each `str`/`hkl_Is` (see the plot-output rules in `27`); (3) plot with `plot_xy.py <base>.riet` (Yobs, Ycalc, difference, Rwp/Rp/GoF and hkl ticks all come from the file), or in the fallback with `--stats` from the `.out`'s `r_wp`/`gof` (and `r_p` if relevant) and `--ticks`; (4) one plot per `xdd` by default, unless the user says **"fit show in one plot"** — then give `plot_xy.py` every `.riet` together (fallback: `--phases`). Use `plot_rietveld.py` instead for final, multiphase or search-match plots. Multi-phase reminders: one value per parameter name globally (reusing `CS_L(csl, ...)` at different values aborts with `Parameter csl is defined more than once...`); a relative data filename in `DAT`/`XDD`/`RAW` resolves against the `.inp`'s directory, so a scratch copy elsewhere needs its data alongside.
 
 ## Core syntax cheat sheet
 
@@ -255,7 +258,7 @@ To debug, compare `iters 0` Rwp of an explicit all-atom `P1` version against the
 
 Writing independent `x @ / y @ / z @` for a special-position site is silently wrong — refinement breaks the symmetry.
 
-**Lattice:** angles forced to 90° are omitted; trigonal/hexagonal fixes `al`/`be` but writes `ga`; forced-equal lengths are tied (`b = Get(a); c = Get(a);` cubic; `b` only for tetragonal/hexagonal). Applied only if the CIF's values already agree. **Limitation:** verified for cubic and hexagonal-axes trigonal only; rhombohedral-axes settings get length ties but not yet the three oblique angles tied.
+**Lattice:** angles forced to 90° are omitted; trigonal/hexagonal fixes `al`/`be` but writes `ga`; forced-equal lengths are tied (`b = Get(a); c = Get(a);` cubic; `b` only for tetragonal/hexagonal). Applied only if the CIF's values already agree. Rhombohedral-axes settings (`:R`) get `b`, `c` tied to `a` and `be`, `ga` tied to `al`.
 
 **No operator loop in the CIF:** falls back to TOPAS's database (`sgcom6 SYMBOL -dir sg`, cwd = `TOPAS_DIR`; reuses an existing `sg/<symbol>.sg`). `/` becomes `o` in the filename (`p21/n` → `p21on.sg`). Needs the concise symbol (`fm-3m`, not `F_M_3_M`); best-effort, warns naming the `.sg` used, and degrades to a per-site "verify manually" warning.
 

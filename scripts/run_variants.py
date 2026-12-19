@@ -14,7 +14,14 @@ The original .inp is never modified. For every variant the runner:
     `Create_hklm_d_Th2_IScaled_file`, `Out_CIF_STR`), since the comparison
     needs only the numbers in the table -- pass `keep_outputs=True` to write
     them instead, under per-variant filenames
-  - writes `<workdir>/v_<name>.inp`, runs tc.exe, and scrapes the result
+  - always gives the RP_ macro calls (`RP_Pattern`, `RP_Phase`, `RP_Cell`,
+    `RP_Str`) per-variant absolute file names in the workdir, named like the
+    variant's .inp (`v_<basestem>_<name>.riet`; a second distinct file `_2`, ...),
+    applied after the transform (so a phase the transform adds writes there too):
+    variants never overwrite each other's .riet, and each opens in plot_rietveld.py
+  - writes `<workdir>/v_<basestem>_<name>.inp`, runs tc.exe, and scrapes the result.
+    With `timeout=` (seconds), a run that takes longer is killed and
+    reported as a failed row.
 
 An unmodified `base` row is always run first and every other row is reported
 as a delta against it.
@@ -68,6 +75,10 @@ OUTPUT_MACROS = ("Out_X_Yobs", "Out_X_Ycalc", "Out_X_Difference",
                  "Create_hklm_d_Th2_Ip_file", "Create_hklm_d_Th2_IScaled_file",
                  "Out_CIF_STR")
 
+# RP_ plot macros (topasaid_macros.inc): file name is a literal, usually quoted,
+# string that plot_rietveld.py reads back from the .inp.
+RP_RE = re.compile(r'\b(RP_Pattern|RP_Phase|RP_Cell|RP_Str)\(\s*("([^"]*)"|[^)\s]*)\s*\)')
+
 
 # --------------------------------------------------------------------------
 # text helpers -- deliberately literal string surgery, not an .inp parser
@@ -119,7 +130,7 @@ def comment_out(text, pattern):
 
 class VariantRunner:
     def __init__(self, base_inp, workdir=None, tc_path=None, data_dir=None,
-                 keep_outputs=False):
+                 keep_outputs=False, timeout=None):
         """`data_dir` is where the base file's relative `xdd` path resolves
         from; it defaults to the base file's own directory, matching TOPAS.
         Set it when the base .inp is itself a scratch copy sitting somewhere
@@ -131,7 +142,11 @@ class VariantRunner:
         write ~800 kB of Yobs/Ycalc, which buries the real deliverables in
         the working directory. Set True to keep them (written under
         per-variant filenames) when a variant's fit needs plotting; or just
-        re-run the one variant of interest afterwards."""
+        re-run the one variant of interest afterwards.
+
+        `timeout` (seconds, default None = no limit): a tc.exe run still
+        going after this long is killed and its row reported as failed."""
+        self.timeout = timeout
         self.base_inp = os.path.abspath(base_inp)
         self.base_dir = os.path.dirname(self.base_inp)
         self.stem = os.path.splitext(os.path.basename(self.base_inp))[0]
@@ -160,6 +175,22 @@ class VariantRunner:
         self.variants.append((name, transform))
         return self
 
+    def _rp_calls(self, text, name):
+        """RP_Pattern/RP_Phase calls with per-variant absolute file names, named like the
+        variant's .inp: the first distinct file v_<stem>_<name><ext>, later ones _2, _3, ...
+        Calls that shared a file still share one."""
+        files = []
+
+        def sub(m):
+            original = (m.group(3) if m.group(3) is not None else m.group(2)).strip()
+            if original not in files:
+                files.append(original)
+            k = files.index(original)
+            new = os.path.join(self.workdir, "v_%s_%s%s%s" % (
+                self.stem, name, "_%d" % (k + 1) if k else "", os.path.splitext(original)[1]))
+            return '%s("%s")' % (m.group(1), new.replace("\\", "/"))
+        return RP_RE.sub(sub, text)
+
     def _prepare(self, name, transform):
         text = XDD_RE.sub(
             lambda m: m.group(1) + '"' + os.path.join(
@@ -177,6 +208,9 @@ class VariantRunner:
                 # can share a line with something that must survive.
                 text = re.sub(re.escape(macro) + r"\([^)]*\)", "", text)
         text = transform(text)
+        # after the transform, so an RP_ call the transform adds (e.g. an appended phase's
+        # RP_Phase) writes to this variant's file too, not to the base's
+        text = self._rp_calls(text, name)
         # Scratch name carries the base file's stem, so two runners sharing one
         # workdir don't overwrite each other's variants (notably the 'base' row).
         path = os.path.join(self.workdir, "v_%s_%s.inp" % (self.stem, name))
@@ -186,10 +220,15 @@ class VariantRunner:
 
     def _run_one(self, name, transform):
         path = self._prepare(name, transform)
-        proc = subprocess.run([self.tc, path], capture_output=True, text=True,
-                              env=self.env)
-        npar = NPAR_RE.search(proc.stdout or "")
         out_path = path[:-4] + ".out"
+        if os.path.exists(out_path):
+            os.remove(out_path)        # a stale .out from an earlier run must not pass as this one's
+        try:
+            proc = subprocess.run([self.tc, path], capture_output=True, text=True,
+                                  env=self.env, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            return {"name": name, "error": "timed out after %g s" % self.timeout}
+        npar = NPAR_RE.search(proc.stdout or "")
         if not os.path.exists(out_path):
             tail = (proc.stdout or proc.stderr or "").strip().splitlines()[-4:]
             return {"name": name, "error": " | ".join(tail) or "tc.exe produced no .out"}

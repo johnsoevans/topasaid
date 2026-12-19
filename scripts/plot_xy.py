@@ -11,12 +11,18 @@ box attached to the cursor).
 
 No third-party dependencies -- rendering is a small hand-written vanilla-JS
 canvas line plot (no CDN, no charting library), so the output works
-offline or inside a strict-CSP viewer.
+offline or inside a strict-CSP viewer. (.riet files are parsed here too,
+without numpy, so this stays the fast plotter.)
 
 Usage:
     python plot_xy.py file.xy                        # -> file_xy_plot.html
     python plot_xy.py file.xy -o out.html
     python plot_xy.py file.xy --title "My pattern"
+
+    # a fit written by the RP_ macros: Yobs/Ycalc/diff, one hkl tick row per
+    # phase and Rwp/Rp/GoF, all from the one file (one .riet per xdd; several
+    # .riet files overlay, each pattern in its own Yobs colour):
+    python plot_xy.py fit.riet                       # -> fit_xy_plot.html
 
     # multiple series overlaid (e.g. observed vs. calculated):
     python plot_xy.py obs.xy calc.xy --labels "Yobs,Ycalc" --colors "blue,red" -o out.html
@@ -42,15 +48,11 @@ separated, not colon -- a colon collides with a Windows drive letter in
 an absolute path) is a convenience for the multi-xdd/"fit show in one
 plot" case: for each named phase it adds a "NAME Yobs"/"NAME Ycalc"
 series pair plus a "NAME Yobs - NAME Ycalc" diff series, with colors
-auto-assigned to the
-user's own standing scheme (confirmed directly, not guessed): every
-phase's Ycalc is the identical fixed color RGB(255, 64, 0); each phase's
-Yobs gets its own distinct hue at the same brightness/saturation as the
-first phase's exact RGB(0, 128, 255) (hues spread by the golden angle,
-137.508 degrees, so adding another phase never reshuffles earlier ones'
-colors); each phase's diff curve reuses that same phase's Yobs hue at 0.7x
-intensity ("multiply the RGB colours by 0.7", per the user's own words) --
-see `yobs_phase_color`/`YCALC_COLOR`/`diff_color_from_yobs` below. Cannot
+auto-assigned to the user's standing scheme: every phase's Ycalc is the
+identical fixed color RGB(255, 64, 0); each phase's Yobs takes the next
+color of YOBS_PALETTE (first RGB(0, 128, 255)); every difference curve is
+the default grey DEFAULT_DIFF_COLOR, drawn solid -- see
+`yobs_phase_color`/`YCALC_COLOR` below. .riet input uses the same scheme. Cannot
 be combined with plain positional `xy_files`/`--labels`/`--colors` in the
 same invocation (it builds the whole series list itself).
 
@@ -136,10 +138,10 @@ DEFAULT_TICK_COLOR = "#6b6459"
 # fixed, hand-picked 8-color palette (not a computed hue rotation -- an
 # earlier golden-angle-rotation version produced Yobs colors the user
 # reported as "all the same colour," so this was replaced with a small
-# explicit palette instead); each phase's diff reuses its own Yobs color
-# at 0.7x intensity ("multiply the RGB colours by 0.7").
+# explicit palette instead). Every difference curve is DEFAULT_DIFF_COLOR
+# grey, drawn solid (the user's choice, 13 Dec 2026; it replaced a diff
+# coloured as 0.7 x its own Yobs colour).
 YCALC_COLOR = (255, 64, 0)
-DIFF_INTENSITY = 0.7
 
 # 8 hand-picked, visually distinct colors, first exactly the user's own
 # RGB(0, 128, 255); cycles via modulo if more than 8 phases are plotted.
@@ -165,10 +167,6 @@ def rgb_to_hex(rgb):
 def yobs_phase_color(i):
     """The i-th phase's Yobs color (0-indexed), cycling through YOBS_PALETTE."""
     return YOBS_PALETTE[i % len(YOBS_PALETTE)]
-
-
-def diff_color_from_yobs(yobs_rgb):
-    return tuple(round(c * DIFF_INTENSITY) for c in yobs_rgb)
 
 
 def parse_xy_file(path):
@@ -839,7 +837,7 @@ def build_phase_series(phases_spec):
     """Parse '--phases NAME1:obs1.xy:calc1.xy,NAME2:obs2.xy:calc2.xy,...'
     into a full series list (Yobs/Ycalc pair + diff per phase), colors
     auto-assigned per the user's standing scheme -- see the module
-    docstring and yobs_phase_color/YCALC_COLOR/diff_color_from_yobs."""
+    docstring and yobs_phase_color/YCALC_COLOR/DEFAULT_DIFF_COLOR."""
     series = []
     diff_specs = []  # (name_a, name_b, label, color), applied after all phases are built
     for i, spec in enumerate(phases_spec.split(",")):
@@ -851,7 +849,7 @@ def build_phase_series(phases_spec):
         yobs_rgb = yobs_phase_color(i)
         yobs_hex = rgb_to_hex(yobs_rgb)
         ycalc_hex = rgb_to_hex(YCALC_COLOR)
-        diff_hex = rgb_to_hex(diff_color_from_yobs(yobs_rgb))
+        diff_hex = DEFAULT_DIFF_COLOR
 
         obs_xs, obs_ys = parse_xy_file(obs_path)
         if not obs_xs:
@@ -952,9 +950,118 @@ def build_tick_groups(ticks_spec):
     return groups
 
 
+def is_riet(path):
+    return path.lower().endswith(".riet")
+
+
+def _fmt_stat(v, pct=False):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f"{f:.2f}%" if pct else f"{f:.3f}"
+
+
+def read_riet(path):
+    """A .riet file -> [block] in file order, each {'kind', 'meta': {key: text},
+    'data' / 'profile' / 'reflections': [token rows]}.
+
+    The same text parse as read_riet.read_riet (whose docstring holds the
+    format), repeated here so this plotter imports no numpy: on Windows the
+    numpy import alone costs seconds, more than everything else here."""
+    blocks, cur, sec = [], None, None
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("#"):
+                body = s[1:].strip()
+                key = body.split(":")[0] if ":" in body else ""
+                if body.startswith(("RP_Pattern", "RP_Phase")):
+                    cur = {"kind": body.split()[0], "meta": {}}
+                    sec = "data"
+                    blocks.append(cur)
+                elif cur is not None and key in ("profile", "reflections"):
+                    sec = key
+                elif cur is not None:
+                    parts = body.split(None, 1)
+                    if len(parts) == 2:
+                        cur["meta"][parts[0]] = parts[1]
+                continue
+            if cur is not None:
+                cur.setdefault(sec, []).append(s.split())
+    if not blocks or blocks[0]["kind"] != "RP_Pattern":
+        raise ValueError("not a .riet file (no RP_Pattern block first)")
+    return blocks
+
+
+def build_riet_plot(riet_paths):
+    """'.riet' files (one per xdd, written by the RP_ macros) -> (series, ticks, stats).
+
+    Each file gives Yobs and Ycalc in the --phases colour scheme (one Yobs colour
+    per file) and Yobs - Ycalc in grey (DEFAULT_DIFF_COLOR), one tick row per phase from its reflection list
+    (hover shows h k l), and Rwp/Rp/GoF from the file's own header."""
+    series, diffs, ticks, stats = [], [], [], []
+    multi = len(riet_paths) > 1
+    for i, path in enumerate(riet_paths):
+        try:
+            blocks = read_riet(path)
+        except (OSError, ValueError) as e:
+            print(f"Cannot read {path}: {e}", file=sys.stderr)
+            sys.exit(1)
+        rows = [r for r in blocks[0].get("data", []) if len(r) >= 3]
+        if not rows:
+            print(f"No data rows in {path}", file=sys.stderr)
+            sys.exit(1)
+        xs = [float(r[0]) for r in rows]
+        stem = os.path.splitext(os.path.basename(path))[0]
+        pre = f"{stem} " if multi else ""
+        yobs_rgb = yobs_phase_color(i)
+        obs_label, calc_label = f"{pre}Yobs", f"{pre}Ycalc"
+        series.append({"name": obs_label, "color": rgb_to_hex(yobs_rgb), "x": xs,
+                       "y": [float(r[1]) for r in rows]})
+        series.append({"name": calc_label, "color": rgb_to_hex(YCALC_COLOR), "x": xs,
+                       "y": [float(r[2]) for r in rows]})
+        diffs.append((obs_label, calc_label, f"{pre}Yobs - Ycalc", DEFAULT_DIFF_COLOR))
+
+        meta = blocks[0]["meta"]
+        for key, label, pct in (("r_wp", "Rwp", True), ("r_p", "Rp", True), ("gof", "GoF", False)):
+            v = _fmt_stat(meta.get(key), pct)
+            if v is not None:
+                stats.append((f"{pre}{label}", v))
+
+        phases = [b for b in blocks[1:] if b["kind"] == "RP_Phase"]
+        for j, b in enumerate(phases):
+            pos, labels = [], []
+            for r in b.get("reflections", []):
+                if len(r) < 6:
+                    continue
+                try:
+                    h, k, l = (int(round(float(t))) for t in r[:3])
+                    pos.append(float(r[5]))
+                except ValueError:
+                    continue
+                labels.append(f"{h} {k} {l}")
+            if not pos:
+                continue
+            name = b["meta"].get("phase_name", f"phase {j + 1}").strip('"')
+            o = sorted(range(len(pos)), key=pos.__getitem__)
+            ticks.append({"name": f"{pre}{name}", "color": DEFAULT_PALETTE[(len(ticks)) % len(DEFAULT_PALETTE)],
+                          "x": [pos[k] for k in o], "labels": [labels[k] for k in o]})
+
+    by_name = {s["name"]: s for s in series}
+    for a, b, label, color in diffs:
+        series.append(compute_diff_series(by_name, a, b, label, color))
+    return series, ticks, stats
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("xy_files", nargs="*", help="one or more XY(E) data files to overlay (not used with --phases)")
+    parser.add_argument("xy_files", nargs="*",
+                        help="one or more XY(E) data files to overlay (not used with --phases), or one or more "
+                        ".riet files written by the RP_ macros (Yobs/Ycalc/diff, hkl ticks per phase and "
+                        "Rwp/Rp/GoF all come from the file; not mixed with plain XY files)")
     parser.add_argument("-o", "--output", help="output HTML path (default: <first file name>_xy_plot.html)")
     parser.add_argument("--title", help="plot title (default: the file name(s))")
     parser.add_argument("--labels", help="comma-separated series labels, parallel to xy_files")
@@ -993,6 +1100,22 @@ def main():
 
     ticks = build_tick_groups(args.ticks) if args.ticks else None
     stats = parse_stats(args.stats) if args.stats else None
+
+    rfiles = [p for p in args.xy_files if is_riet(p)]
+    if rfiles:
+        if len(rfiles) != len(args.xy_files) or args.phases or args.labels or args.colors or args.diff:
+            print(".riet files cannot be combined with plain XY files, --phases, --labels, --colors or --diff",
+                  file=sys.stderr)
+            sys.exit(1)
+        series, riet_ticks, riet_stats = build_riet_plot(rfiles)
+        ticks = riet_ticks + (ticks or [])
+        stats = stats or riet_stats          # --stats overrides the files' own values
+        title = args.title or " / ".join(os.path.basename(p) for p in rfiles)
+        out_path = args.output or os.path.splitext(rfiles[0])[0] + "_xy_plot.html"
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(build_html(series, title, ticks=ticks, stats=stats, xlabel=args.xlabel))
+        print(f"Written to {out_path}", file=sys.stderr)
+        return
 
     if args.phases:
         if args.xy_files or args.labels or args.colors or args.diff:

@@ -12,6 +12,16 @@ Read the JSON, then invoke the **topas-inp-writer** skill and follow its convent
 - `solve` — structure solution from the `solve` key (`method` is `simulated_annealing` or `charge_flipping`; `cell_from: "peak_fitting"` means the cell comes from the stage before it).
 - `rietveld` — `references/27-rietveld-workflow-conventions.md`; the `rules` key (`rietveld` | `quantitative`) says which subset.
 - `pdf` — G(r) refinement: `references/32-pdf-workflow-conventions.md`.
+- `search_match` — **always alone, and it replaces everything else in this file.** Invoke the **topas-search-match** skill and follow its `SKILL.md` and conventions on the pattern in `data`; build no `.inp` here, and skip sections 1–3 below (its own report replaces them). It always runs, whatever `mode` says.
+  - `out` is the run folder (`RUNDIR`); the job file is already inside it.
+  - `search_match.library` is the `pxrd_library.sqlite`. Pass **its folder** as `--lib` to `library.py`, `import_cifs.py` and `scoring.py`; `verify.py` takes the library from the screen file.
+  - `search_match.chemistry` is free text. Turn it into `--elements` (plus `--require`, `--exclude`, `--precursors` only where the text says so; "oxides" means `--require O`). State that reading before the fetch dry run, and ask if the text is unclear (the skill's chemistry rule).
+  - `instrument` and `variable_slits` are the wizard's. The skill uses its own `instrument.toml` and verification template; if the job's values disagree with them, say so in the report — do not change the skill's.
+  - `search_match.then_rietveld` false or absent: stop after `verify.py report` and opening the final plot. Do not go on to build the final `_rietveld_job.json`; tell the user where it is.
+  - `search_match.then_rietveld` true: once the report is written and every question is answered, follow this file again on the final `_rietveld_job.json` (in a series, on each pattern's). First set its `instrument` and `variable_slits` to this job's values where this job gives them, and say so in the report.
+  - **A series** (`data_mode` `dir` or `list`): the patterns are `data_files` in folder mode, or the files the list file in `data` names. Fetch the library **once** for the shared chemistry, with the dry run and any confirmation done up front. Then take each pattern in turn, serially (one TOPAS job at a time), in its own run folder `out/<pattern stem>/` with any dots in the stem changed to `p`.
+  - When the skill would stop and ask about a pattern in a series, do not stop the series. Write the question into that pattern's folder as `QUESTION.md`, leave that pattern where it stopped, and go on to the next. Ask every saved question together at the end, then finish those patterns.
+  - At the end of a series, write `out/<out folder name>_summary.md` with one row per pattern: phases found with wt% and confidence, Rwp, any open question, and the full Rietveld's Rwp when `then_rietveld` ran. Do not open a plot for each pattern. List each pattern's `plot_rietveld.py` command in the summary and open one only when the user asks.
 
 `sequential`, when present, is a **modifier, not a stage**: it wraps the refinement (`mode` is `list`, `per_dataset` or `parametric`) over the datasets. `data_files` is present in folder mode only; in list mode the file named by `data` is the record — parse it.
 
