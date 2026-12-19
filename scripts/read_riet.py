@@ -1,7 +1,9 @@
 #!/usr/bin/env python
-"""read_riet.py -- read the .riet files written by the RP_ macros of topasaid_macros.inc.
+"""read_riet.py -- read the .riet files written by the Rietveld_Plot_ macros of
+topasaid_macros.inc (older names RP_Pattern, RP_Phase, RP_Cell, RP_Str still accepted).
 
-A .riet file is plain text, one per xdd. RP_Pattern("x.riet") in the xdd starts it:
+A .riet file is plain text, one per xdd. Rietveld_Plot_Pattern("x.riet") in the xdd
+starts it (the '# RP_...' block markers are the file format, whatever the macro name):
 
     # riet 1
     # RP_Pattern profile
@@ -10,21 +12,22 @@ A .riet file is plain text, one per xdd. RP_Pattern("x.riet") in the xdd starts 
     # X Yobs Ycalc weighting
     x yobs ycalc weighting                              (one row per data point)
 
-then each phase appends a block. RP_Phase (any phase type) writes
+then each phase appends a block. Rietveld_Plot_Phase (any phase type) writes
 
     # RP_Phase phase
     # phase_name, weight_percent, weight_percent_esd, scale
     # profile: X phase_ycalc            then rows where the phase contributes
     # reflections: H K L M D Xo I_after_scale_pks I_no_scale_pks   then rows
 
-RP_Cell (hkl_Is) adds space_group, a .. ga with _esd, volume, volume_esd to the
-header; RP_Str (str) adds cell_mass, density and r_bragg as well.
+Rietveld_Plot_Str (str) and Rietveld_Plot_hkl (hkl_Is) add space_group, a .. ga with _esd, volume,
+volume_esd, cell_mass, density and r_bragg to the header (cell_mass and density are 0
+for hkl_Is). Files from the older RP_Cell have no cell_mass, density or r_bragg.
 
     read_riet(path)        -> the blocks, as text
     Pattern.from_riet(path) -> x, yobs, ycalc, weights, r_wp, gof, .info, .phases
     find_outputs(inp)      -> the .riet file each xdd of an .inp writes
 
-Used by plot_rietveld.py and by topas-search-match. Needs numpy only.
+Used by rietveld_plotter.py and by topas-search-match. Needs numpy only.
 """
 from __future__ import annotations
 
@@ -77,10 +80,13 @@ def strip_comments(text):
     return "".join(out)
 
 
+# The plot macros, new names and the older RP_ synonyms; group 'part' is Pattern/Phase/Cell/Str/hkl.
+PLOT_MACRO = r'(?:Rietveld_Plot|RP)_(?P<part>Pattern|Phase|Cell|Str|hkl)'
+
 _TOK = re.compile(
-    r'\bmacro\s+RP_\w+'
+    r'\bmacro\s+(?:Rietveld_Plot|RP)_\w+'
     r'|\bxdd\b[ \t]*(?P<xfile>"[^"]*"|[^\s{]+)?'
-    r'|\b(?P<kind>RP_Pattern|RP_Phase|RP_Cell|RP_Str)\s*\(\s*(?P<arg>"[^"]*"|[^)\s]*)\s*\)')
+    r'|\b(?P<kind>' + PLOT_MACRO + r')\s*\(\s*(?P<arg>"[^"]*"|[^)\s]*)\s*\)')
 
 
 def find_outputs(inp_path):
@@ -101,11 +107,12 @@ def find_outputs(inp_path):
             cur = {"name": "pattern 1", "file": None, "warnings": []}
             pats.append(cur)
         path = os.path.normpath(os.path.join(base, m.group("arg").strip('"')))
-        if m.group("kind") == "RP_Pattern":
+        if m.group("part") == "Pattern":
             cur["file"] = path
         elif path != cur["file"]:
-            cur["warnings"].append(f"{m.group('kind')}({os.path.basename(path)}) is not this xdd's RP_Pattern file: "
-                                   "give every RP_ call of one xdd the same .riet")
+            cur["warnings"].append(f"{m.group('kind')}({os.path.basename(path)}) is not this xdd's "
+                                   "Rietveld_Plot_Pattern file: give every plot-macro call of one xdd "
+                                   "the same .riet")
     return [p for p in pats if p["file"]]
 
 
@@ -177,7 +184,7 @@ class Phase:
 
     @classmethod
     def from_block(cls, b, x):
-        """A phase block (RP_Phase, RP_Cell or RP_Str), its profile (written only where the
+        """A phase block (Rietveld_Plot_Phase or _Str), its profile (written only where the
         phase contributes) interpolated onto x. Header values such as space_group, a .. ga
         with _esd, volume, cell_mass, density and r_bragg go to .info."""
         prof = _block_rows(b, "profile", 2)

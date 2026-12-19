@@ -15,7 +15,16 @@ that the CIF's data already obeys. This script derives those constraints
 directly from the CIF's own `_symmetry_equiv_pos_as_xyz` operator list (no
 external space-group table needed) and emits the correct TOPAS syntax:
 
-    site O1  x @ 0.1234  y = Get(x);  z 0  occ O-2 1  beq 0.5
+    site O1  x 0.1234  y = Get(x);  z 0  occ O-2 1  beq 0.5
+
+(with --refine-atoms: `x @ 0.1234`; a tied or fixed coordinate never gets `@`).
+
+By default no parameter carries a refine flag: refinements start with
+everything fixed and free the cell, then coordinates, then ADPs, in stages
+(references/27, R15 and R18-R28). --refine flags the lattice parameters the
+crystal system leaves free; --refine-atoms flags the free coordinates and
+ADPs (beq with wide limits, so a CIF value above TOPAS's default ceiling of
+20 is not clamped).
 
 confirmed directly by the user (TOPAS-Academic's author) that `Get(x)`
 inside a site's own y/z equation resolves to that SAME site's `x` value with
@@ -96,6 +105,8 @@ Usage:
     python cif_to_str.py input.cif                  # print to stdout
     python cif_to_str.py input.cif -o output.txt     # write to file
     python cif_to_str.py input.cif --tolerance 0.002  # coordinate-match tolerance (default 0.0015)
+    python cif_to_str.py input.cif --refine           # '@' on the free lattice parameters
+    python cif_to_str.py input.cif --refine-atoms     # '@' on the free coordinates and the ADPs
 """
 
 import sys
@@ -761,7 +772,7 @@ def topas_safe_identifier(label, used=None):
 # Main conversion
 # ---------------------------------------------------------------------------
 
-def convert(path, tol=0.0015, refine=False):
+def convert(path, tol=0.0015, refine=False, refine_atoms=False):
     """
     Convert the CIF at `path` into a TOPAS `str { }` block. Returns
     (str_block_text, warnings) -- `warnings` is a list of plain-English
@@ -780,6 +791,12 @@ def convert(path, tol=0.0015, refine=False):
     refine flag is a no-op. Symmetry-forced values are NEVER given '@'
     regardless of this flag -- an angle/length the crystal system fixes or
     ties is emitted as a bare value or a Get() equation either way.
+
+    `refine_atoms`: whether to emit '@' on the free (and complex) atomic
+    coordinates and on the ADPs (free anisotropic terms, or beq with
+    beq_bounds limits). Off by default: refinements free coordinates and
+    ADPs in stages, after the cell (references/27, R15, R18-R28). Tied and
+    symmetry-fixed values never get '@'.
 
     Order matters within this function and is not arbitrary: the space-group
     symbol is normalized (stray annotations, axes/origin colon suffixes)
@@ -1100,10 +1117,10 @@ def convert(path, tol=0.0015, refine=False):
     # the way a 90 angle is (fixed_angles only covers the omittable-at-90
     # case -- see determine_fixed_angles's own docstring). Anything NOT in
     # this set, and not tied to another length, is a genuinely free
-    # parameter and gets `@` so it can refine -- matches the same @-means-
-    # refinable convention already used for free atomic coordinates and
-    # anisotropic ADPs below; harmless for the iters-0 simulate-only batch
-    # (a refine flag with no refinement cycles is a no-op there).
+    # parameter and gets `@` when `refine` is set so it can refine -- the same
+    # @-means-refinable convention `refine_atoms` applies to free atomic
+    # coordinates and ADPs below; both are off by default (a refine flag with
+    # no refinement cycles is a no-op in the iters-0 simulate-only batch).
     angle_constraints = ANGLE_CONSTRAINTS_BY_SYSTEM.get(classify_crystal_system(symops), {}) if symops else {}
     # Rhombohedral-axes disambiguation (symmetry_utils.determine_angle_ties):
     # classify_crystal_system only reads the OPERATORS' rotation parts, so a
@@ -1124,6 +1141,12 @@ def convert(path, tol=0.0015, refine=False):
         angle_constraints = {}
 
     flag = "@ " if refine else ""
+    aflag = "@ " if refine_atoms else ""                 # coordinates and ADPs
+
+    def beq_text(beq):
+        if beq is None:
+            return ""
+        return f"  beq @ {beq} {beq_bounds(beq)}" if refine_atoms else f"  beq {beq}"
 
     out_lines = []
     out_lines.append("str")
@@ -1243,13 +1266,13 @@ def convert(path, tol=0.0015, refine=False):
                     if aniso_warning:
                         warnings.append(aniso_warning)
                 adp_part = "  " + "  ".join(
-                    f"{name} @ {(parse_cif_value(adp_row.get(ADP_CIF_TAGS[name], '0')) or 0.0):.10g}"
+                    f"{name} {aflag}{(parse_cif_value(adp_row.get(ADP_CIF_TAGS[name], '0')) or 0.0):.10g}"
                     for name in ADP_NAMES
                 )
             else:
-                adp_part = f"  beq @ {beq} {beq_bounds(beq)}" if beq is not None else ""
+                adp_part = beq_text(beq)
             out_lines.append(
-                f"   site {site_name}  num_posns 0  x @ {x}  y @ {y}  z @ {z}  occ {type_symbol} {occ}{adp_part}"
+                f"   site {site_name}  num_posns 0  x {aflag}{x}  y {aflag}{y}  z {aflag}{z}  occ {type_symbol} {occ}{adp_part}"
             )
             continue
 
@@ -1363,7 +1386,7 @@ def convert(path, tol=0.0015, refine=False):
                 # symmetry-constrained to any fraction, so its true value
                 # is whatever the CIF actually measured, not the nearest
                 # "nice" fraction the raw number happens to be close to.
-                coord_parts.append(f"{coord} @ {val:.10g}")
+                coord_parts.append(f"{coord} {aflag}{val:.10g}")
             elif kind[0] == "fixed":
                 snapped, exact = snap_to_fraction(val, tol)
                 if exact is not None and exact.numerator != 0:
@@ -1383,7 +1406,7 @@ def convert(path, tol=0.0015, refine=False):
                 )
             else:  # complex
                 has_complex = True
-                coord_parts.append(f"{coord} @ {val:.10g}  ' complex site-symmetry constraint, verify manually")
+                coord_parts.append(f"{coord} {aflag}{val:.10g}  ' complex site-symmetry constraint, verify manually")
 
         if has_complex:
             warnings.append(
@@ -1419,14 +1442,14 @@ def convert(path, tol=0.0015, refine=False):
                         warnings.append(aniso_warning)
                 kind = adp_constraint[name]
                 if kind[0] == "free":
-                    adp_parts.append(f"{name} @ {cif_val:.10g}")
+                    adp_parts.append(f"{name} {aflag}{cif_val:.10g}")
                 elif kind[0] == "fixed":
                     adp_parts.append(f"{name} 0")
                 else:
                     adp_parts.append(f"{name} = {format_adp_tie(kind[1])};")
             adp_part = "  " + "  ".join(adp_parts)
         else:
-            adp_part = f"  beq @ {beq} {beq_bounds(beq)}" if beq is not None else ""
+            adp_part = beq_text(beq)
         out_lines.append(f"   site {site_name}  num_posns {computed_mult}  {'  '.join(coord_parts)}  occ {type_symbol} {occ:.6g}{adp_part}")
 
     return "\n".join(out_lines), warnings
@@ -1438,9 +1461,14 @@ def main():
     parser.add_argument("-o", "--output", help="write to this file instead of stdout")
     parser.add_argument("--tolerance", type=float, default=0.0015,
                          help="coordinate-match tolerance for stabilizer/fraction detection (default 0.0015)")
+    parser.add_argument("--refine", action="store_true",
+                        help="'@' on the lattice parameters the crystal system leaves free")
+    parser.add_argument("--refine-atoms", action="store_true",
+                        help="'@' on the free atomic coordinates and the ADPs")
     args = parser.parse_args()
 
-    text, warnings = convert(args.cif_file, tol=args.tolerance)
+    text, warnings = convert(args.cif_file, tol=args.tolerance, refine=args.refine,
+                             refine_atoms=args.refine_atoms)
 
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:

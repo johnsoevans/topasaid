@@ -265,12 +265,13 @@ RP_MACROS_BASENAME = "topasaid_macros.inc"
 
 def get_rp_macros():
     """
-    Returns (path, found). found is True only when the skill's RP_ plot macros
+    Returns (path, found). found is True only when the skill's Rietveld_Plot_ macros
     are installed the way topas-editor installs them: topasaid_macros.inc in the
     .inc directory AND an active (uncommented) '#include topasaid_macros.inc' in
-    that directory's local.inc, which TOPAS loads on every run. Then an .inp may
-    use RP_Pattern/RP_Str; otherwise it must use Out_X_* and tick files instead
-    (references/34-rietveld-plotting.md).
+    that directory's local.inc, which TOPAS loads on every run, AND the file is
+    new enough to define Rietveld_Plot_Pattern (rp_macros_outdated). Then an .inp
+    may use Rietveld_Plot_Pattern/Rietveld_Plot_Str; otherwise it must use Out_X_*
+    and tick files instead (references/34-rietveld-plotting.md).
     """
     inc_dir, ok = get_inc_dir()
     path = os.path.join(inc_dir, RP_MACROS_BASENAME)
@@ -281,10 +282,20 @@ def get_rp_macros():
             for line in f:
                 code = line.split("'")[0]
                 if re.search(r"#include\s+\"?" + re.escape(RP_MACROS_BASENAME), code, re.I):
-                    return path, True
+                    return path, not rp_macros_outdated(path)
     except OSError:
         pass
     return path, False
+
+
+def rp_macros_outdated(path):
+    """True if the installed topasaid_macros.inc predates the Rietveld_Plot_ names
+    (it has only RP_Pattern etc.), so an .inp written with the new names would stop TOPAS."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return not re.search(r"^\s*macro\s+Rietveld_Plot_Pattern\b", f.read(), re.M)
+    except OSError:
+        return True
 
 
 def resolve_example(rel_path):
@@ -339,7 +350,7 @@ def main():
         "keyword_tree_html": (get_keyword_tree_html, "Print the resolved topas_keyword_tree.html path.",
                               KEYWORD_TREE_HTML_BASENAME),
         "rp_macros": (get_rp_macros,
-                      "Check that the RP_ plot macros are installed (topasaid_macros.inc in the .inc "
+                      "Check that the Rietveld_Plot_ macros are installed (topasaid_macros.inc in the .inc "
                       "directory and #included by local.inc); exit status 1 if not.",
                       f"{RP_MACROS_BASENAME} (installed and #included by local.inc)"),
     }
@@ -373,7 +384,12 @@ def main():
         print("(NOT FOUND -- TOPAS_DIR is not set; this skill has no bundled fallback copy. "
               "Set TOPAS_DIR to your TOPAS install root.)", file=sys.stderr)
     if not found and getattr(args, "rp_macros", False):
-        print("(RP_ macros not installed: use Out_X_Yobs/Out_X_Ycalc/Out_X_Difference and "
+        if os.path.isfile(path) and rp_macros_outdated(path):
+            print("(the installed topasaid_macros.inc is older and has only the RP_ names "
+                  "(RP_Pattern, RP_Str, RP_Cell, RP_Phase): update the TopasAId install, or write "
+                  "those names instead of Rietveld_Plot_*)", file=sys.stderr)
+            sys.exit(1)
+        print("(Rietveld_Plot_ macros not installed: use Out_X_Yobs/Out_X_Ycalc/Out_X_Difference and "
               "Create_hklm_d_Th2_Ip_file instead -- references/34-rietveld-plotting.md)", file=sys.stderr)
         sys.exit(1)
 

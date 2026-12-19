@@ -1,18 +1,19 @@
 #!/usr/bin/env python
 """Interactive multiphase Rietveld plotter for TOPAS (Dash + Plotly).
 
-TOPAS writes the data with the RP_ macros in topasaid_macros.inc (installed into
-TOPAS via local.inc): RP_Pattern("x.riet") in an xdd, and in each of its phases
-RP_Str("x.riet") (str), RP_Cell (hkl_Is) or RP_Phase (any other), write one plain-text
-file per xdd: R values, X Yobs Ycalc weighting, then each phase's wt%, cell, curve and
-reflections. read_riet.py (next to this script) reads it; the format is in its docstring.
-Give the .riet, or the .inp (its RP_Pattern calls name the .riet files, one per xdd).
+TOPAS writes the data with the Rietveld_Plot_ macros in topasaid_macros.inc (installed
+into TOPAS via local.inc): Rietveld_Plot_Pattern("x.riet") in an xdd, and in each of its
+phases Rietveld_Plot_Str("x.riet") (str), Rietveld_Plot_hkl (hkl_Is) or Rietveld_Plot_Phase (any other), write
+one plain-text file per xdd: R values, X Yobs Ycalc weighting, then each phase's wt%, cell,
+curve and reflections. The older names RP_Pattern, RP_Str, RP_Cell and RP_Phase still work.
+read_riet.py (next to this script) reads it; the format is in its docstring.
+Give the .riet, or the .inp (its Rietveld_Plot_Pattern calls name the .riet files, one per xdd).
 
-    python plot_rietveld.py file.riet                  # live app in the browser
-    python plot_rietveld.py file.inp                   # the same, via the .inp
-    python plot_rietveld.py file.riet --export fig.pdf # headless export, saved settings
-    python plot_rietveld.py file.riet --html fig.html  # static interactive HTML
-    python plot_rietveld.py file.riet --list           # show what was found
+    python rietveld_plotter.py file.riet                  # live app in the browser
+    python rietveld_plotter.py file.inp                   # the same, via the .inp
+    python rietveld_plotter.py file.riet --export fig.pdf # headless export, saved settings
+    python rietveld_plotter.py file.riet --html fig.html  # static interactive HTML
+    python rietveld_plotter.py file.riet --list           # show what was found
 
 In the app (Open / import): Open… (file dialog; several .riet files at once), Open folder…
 (every .riet in a folder, optionally its subfolders) or a typed file or folder path; the
@@ -23,23 +24,44 @@ PXRD library entries (topas-search-match entries or stick files; never part of Y
 the background or the wt% pie), drawn as sticks, hkl tick lanes or both (lib_mode), solid or
 dashed (lib_dash); their lanes follow tick_layout and never share one with a refined phase:
 
-    python plot_rietveld.py fit.inp --lib cod_1010942 usr_3fa9c2
-    python plot_rietveld.py data.xye --lib cod_1010942 --wavelength 1.5406
-    python plot_rietveld.py --lib cod_1010942 cod_9008460          # sticks only
-    python plot_rietveld.py --sticks a.txt b.txt                   # from stick files
+    python rietveld_plotter.py fit.inp --lib cod_1010942 usr_3fa9c2
+    python rietveld_plotter.py data.xye --lib cod_1010942 --wavelength 1.5406
+    python rietveld_plotter.py --lib cod_1010942 cod_9008460          # sticks only
+    python rietveld_plotter.py --sticks a.txt b.txt                   # from stick files
+    python rietveld_plotter.py fit.riet --peaks fit_peaks.txt         # peak lists
+
+Peak lists (peak_search.py's <stem>_peaks.txt, or 2θ / 2θ I / d I columns with a '# d' line)
+are entries of the same list, with no hkl and no LP: peaks found in the pattern shown (their
+heights match Yobs) are drawn at their observed heights; others are scaled like library entries.
+In the app, Read or find peaks adds files or every *_peaks.txt in a folder, and Find peaks
+runs peak_search.py on the pattern shown and writes <stem>_peaks.txt next to it. With
+topas-search-match installed, Score entries ranks the listed entries with its screen, and Score
+search finds peaks, then scores every match of the library search and adds the best (one entry
+per look-alike group, "list best" groups, default 50); both run in a thread (progress on the
+button, Stop beside it), reorder the list best first and tick the entries that explain the
+pattern. The list shows at most LIB_MAX_ROWS rows. Run Rietveld writes a /topasaid-build job for the ticked entries.
 
 The library folder (holding pxrd_library.sqlite) is --lib-dir, else $TOPAS_SEARCH_LIB. In the
-app the PXRD library block searches it (id, formula, name, element symbols 'Ca F', or a chemical
-system 'Ca-F'; non-ambient pressure or temperature is shown with an entry). The highlighted
+app, Search library (in the PXRD library or peaks block) searches it (id, formula, name, element
+symbols 'Ca F', or a chemical system 'Ca-F'; several searches separated by ';'; non-ambient
+pressure or temperature is shown with an entry). The highlighted
 entry, which ◀ ▶ (or Shift+←/→) move through the list, is drawn with its strongest stick in
 view lib_view_pct % (default 50) of the way up the view. Ticked entries stay drawn at their
 own scale (a linked refined phase's peaks, else the observed height at their strongest stick,
 at least 5% of the strongest peak) times the factor in the box beside them (lib_scale).
-Entries given with --lib/--sticks start ticked.
+Entries given with --lib/--sticks/--peaks start ticked.
 
-The app is RietApp: a sidebar (Open / import, Display, Phases, PXRD library, Style,
-Save / export; all closed at start) and callbacks grouped by what they serve (files and
-models, the view, the library list, save and export).
+Modules: read_riet.py reads the .riet; plot_library.py holds the library entries, stick files
+and peak lists (search, load, the entries list); plot_search_match.py the links to
+topas-search-match (scoring, ScoreJob) and topasaid (the Run Rietveld job); this file the
+figure (FigureBuilder), the settings and the app.
+
+The app is RietApp: a sidebar (Open / import, Display, Rietveld phases (hkl ticks / sticks at the top,
+then a tick box, colour box and picker per phase), PXRD library or peaks, Style, Save / export, Run Rietveld,
+Help (the user manual, docs/rietveld_plotter_manual.md, shown beside the plot); all closed at
+start) and callbacks grouped by what they serve: files and models, the view, the library
+list (library_callbacks), peaks (peaks_callbacks), scoring (scoring_callbacks), save and
+export, Run Rietveld (rietveld_callbacks).
 
 Settings (display + style) are saved to <stem>_rplot.json next to the file opened
 (.inp, .riet or pattern) and reloaded automatically; ~/.topas_rplot_defaults.json holds
@@ -66,11 +88,20 @@ try:
     from plotly.subplots import make_subplots
     import dash  # noqa: F401  (the app; checked here so a missing package fails at once)
 except ImportError as _e:
-    raise SystemExit(f"plot_rietveld.py needs plotly and dash ({_e.name} is missing): "
+    raise SystemExit(f"rietveld_plotter.py needs plotly and dash ({_e.name} is missing): "
                      "python -m pip install plotly dash")
 
-from read_riet import (FIT_EXT, Pattern, Phase, find_outputs, fnum, header_values,  # noqa: F401
-                       read_riet, riet_header, strip_comments)
+from read_riet import FIT_EXT, Pattern, Phase, find_outputs, fnum, read_riet, riet_header
+# The PXRD library entries and peak lists (plot_library) and the search-match links: Score
+# entries, Score search and Write Rietveld job (plot_search_match). Names marked "tests" are not used here
+# but are imported so tests can keep calling them as rietveld_plotter.<name>.
+from plot_library import (STICK_EXTS, ELEMENTS, LIB_ENV, LIB_MIN_FRAC, LibPhase, PeakPhase,
+                          PEAKS_SUFFIX, lib_dir_of, lib_specs, lib_pos_of, lib_current, lib_shown,
+                          is_tick_file, is_peak_spec, without, lib_wavelength, search_library,
+                          find_peaks_file, load_lib_file, peak_files,
+                          conditions_text, lib_catalog, _composition)  # noqa: F401  (tests)
+from plot_search_match import (ScoreJob, scorer_dir, instruments, search_match_instrument,
+                               data_file_of, write_rietveld_job, lib_cifs)
 
 # --------------------------------------------------------------------------
 # Colours (phase palette validated with the dataviz validator, light surface,
@@ -136,6 +167,7 @@ DEFAULTS = dict(
     pie_pos="auto",          # auto (under legend) | top-right | mid-right | top-left | mid-left
     pie_size=0.12,           # pie height as a fraction of the figure width
     title="", xlabel="", ylabel="",
+    title_file=["on"],       # ["on"]: a blank Title shows the name of the file plotted (no extension)
     lib_ids="",              # library entry ids or stick-file paths, one per line
     lib_min_rel=1.0,         # library sticks below this % of the strongest are not drawn/exported
     lib_dir="",              # library folder (blank = $TOPAS_SEARCH_LIB)
@@ -164,11 +196,25 @@ def is_on(v):
     return v is True or (isinstance(v, (list, tuple)) and "on" in v)
 
 
+def file_title(ds, st):
+    """The plotted file's name without extension (the pattern's .riet, else the file opened), or ''."""
+    if not ds.source:
+        return ""
+    f = getattr(ds.pattern(st), "file", None) or ds.source
+    return os.path.splitext(os.path.basename(f))[0]
+
+
+def with_title(ds, st):
+    """st with the title to draw: the Title box, else (title_file on) the plotted file's name."""
+    if st.get("title") or not is_on(st.get("title_file")):
+        return st
+    return dict(st, title=file_title(ds, st))
+
+
 # --------------------------------------------------------------------------
 # File kinds (the .riet reader, Phase and Pattern are in read_riet.py)
 # --------------------------------------------------------------------------
 KINDS = {".inp": "inp", FIT_EXT: "fit"}              # anything else is a plain pattern
-STICK_EXTS = (".txt", ".dat", ".hkl", ".tic")
 MAX_MODELS = 300
 
 
@@ -227,285 +273,6 @@ def find_models(path):
     return out if len(out) > 1 else []
 
 
-# --------------------------------------------------------------------------
-# Library sticks (topas-search-match library entries, or stick files)
-# --------------------------------------------------------------------------
-LIB_ENV = "TOPAS_SEARCH_LIB"
-LIB_DB = "pxrd_library.sqlite"
-NO_LP = dict(form="LP_Factor", mono_deg=0.0, slits="fixed")
-LIB_MIN_FRAC = 0.05     # a library entry's strongest stick is at least this fraction of the strongest
-                        # observed peak (above background), so an entry that does not match still shows
-
-
-def lp_factor(tth, form="LP_Factor", mono_deg=0.0, slits="fixed"):
-    """TOPAS LP_Factor(2θm): (1 + cos²2θm cos²2θ) / (sin²θ cosθ); × sin θ for variable
-    slits. form "none" gives 1. NaN where 2θ is NaN."""
-    tth = np.asarray(tth, dtype=float)
-    if str(form or "").lower() == "none":
-        return np.where(np.isfinite(tth), 1.0, np.nan)
-    th = np.radians(tth / 2)
-    c2m = math.cos(math.radians(float(mono_deg or 0.0))) ** 2
-    with np.errstate(divide="ignore", invalid="ignore"):
-        lp = (1 + c2m * np.cos(2 * th) ** 2) / (np.sin(th) ** 2 * np.cos(th))
-        if slits == "variable":
-            lp = lp * np.sin(th)
-    return lp
-
-
-def compact_formula(f):
-    """'Ca1 Cu1 O10 Si4' -> 'CaCuO10Si4'."""
-    return "".join(re.sub(r"(?<=[A-Za-z])1$", "", t) for t in (f or "").split())
-
-
-def lib_dir_of(st):
-    return (st.get("lib_dir") or "").strip() or os.environ.get(LIB_ENV, "")
-
-
-def lib_specs(st):
-    return [s.strip() for s in re.split(r"[\n,]", st.get("lib_ids") or "") if s.strip()]
-
-
-def is_tick_file(spec):
-    return os.path.isfile(spec) or spec.lower().endswith(STICK_EXTS)
-
-
-def lib_pos_of(st):
-    """lib_pos as an int: blank = 1; 0 or below = no highlighted entry."""
-    v = fnum(st.get("lib_pos"))
-    return 1 if v is None else int(v)
-
-
-def lib_current(st):
-    """The current library entry (number lib_pos, 1-based, wrapping), or None if the list is empty
-    or lib_pos is 0 (no highlighted entry: only ticked entries are drawn)."""
-    specs, pos = lib_specs(st), lib_pos_of(st)
-    return specs[(pos - 1) % len(specs)] if specs and pos >= 1 else None
-
-
-def lib_shown(libs, st):
-    """The library phases drawn: the ticked entries (lib_on) and the current one."""
-    on, cur = set(st.get("lib_on") or []), lib_current(st)
-    return [lp for lp in libs if lp.spec in on or lp.spec == cur]
-
-
-def _open_db(lib_dir):
-    import pathlib
-    import sqlite3
-    db = os.path.join(lib_dir, LIB_DB)
-    if not lib_dir or not os.path.exists(db):
-        raise ValueError(f"no {LIB_DB} in {lib_dir or '(no library folder: --lib-dir or $' + LIB_ENV + ')'}")
-    con = sqlite3.connect(pathlib.Path(db).resolve().as_uri() + "?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    return con
-
-
-def lib_wavelength(lib_dir):
-    """The library's simulation wavelength, or None."""
-    try:
-        con = _open_db(lib_dir)
-    except Exception:                       # noqa: BLE001 - no library is fine here
-        return None
-    try:
-        r = con.execute("SELECT wavelength FROM instrument WHERE id = 1").fetchone()
-        return float(r[0]) if r and r[0] else None
-    finally:
-        con.close()
-
-
-_CATALOG = {}
-AMBIENT_KPA = 200.0             # pressures above this are shown with the entry
-AMBIENT_K = (250.0, 350.0)      # temperatures outside this are shown with the entry
-
-
-def conditions_text(temperature=None, pressure=None):
-    """' (3.31 GPa)', ' (10 K)', ' (900 K, 2 GPa)' for a non-ambient entry, else ''
-    (pressure in kPa as COD gives it, temperature in K)."""
-    out = []
-    t, p = fnum(temperature), fnum(pressure)
-    if t is not None and not AMBIENT_K[0] <= t <= AMBIENT_K[1]:
-        out.append(f"{t:g} K")
-    if p is not None and p > AMBIENT_KPA:
-        out.append(f"{p / 1e6:.3g} GPa" if p >= 1e5 else f"{p / 1e3:.3g} MPa")
-    return f" ({', '.join(out)})" if out else ""
-
-
-def lib_catalog(lib_dir):
-    """[(entry_id, formula, sg, name, temperature, pressure)] of the usable library entries,
-    cached per database version."""
-    db = os.path.join(lib_dir or "", LIB_DB)
-    key = (db, os.path.getmtime(db) if os.path.exists(db) else None)
-    if key not in _CATALOG:
-        con = _open_db(lib_dir)
-        try:
-            _CATALOG[key] = [tuple(r) for r in con.execute(
-                "SELECT entry_id, formula, sg, name, temperature, pressure FROM entries "
-                "WHERE status = 'ok' ORDER BY entry_id")]
-        finally:
-            con.close()
-    return _CATALOG[key]
-
-
-def _composition(f):
-    """'ZnO', 'O1 Zn1', 'Al2O3' -> normalised {element: fraction}, or None if f is not a formula."""
-    parts = re.findall(r"([A-Z][a-z]?)(\d*\.?\d*)", f.replace(" ", ""))
-    if not parts or "".join(e + n for e, n in parts) != f.replace(" ", "") or \
-            any(e not in ELEMENTS for e, _ in parts):
-        return None
-    c = {}
-    for e, n in parts:
-        c[e] = c.get(e, 0.0) + (float(n) if n else 1.0)
-    tot = sum(c.values())
-    return {e: v / tot for e, v in c.items()}
-
-
-def search_library(lib_dir, query, limit=50):
-    """Library entries matching query:
-      'Ca F'   element symbols: contains all of them, other elements allowed (CaF2, Ca5(PO4)3F);
-      'Ca-F'   a chemical system: made only of these elements, any of them (Ca, F, CaF2, CaF3);
-      'CaF2'   a formula: the same composition;
-      else     text in the id, formula, space group or name."""
-    q = (query or "").strip()
-    if not q:
-        return []
-    toks, parts = q.split(), [t.strip() for t in q.split("-")]
-    system = set(parts) if len(parts) > 1 and all(t in ELEMENTS for t in parts) else None
-    els = set(toks) if system is None and all(t in ELEMENTS for t in toks) else None
-    comp = _composition(q) if els is None and system is None else None
-    out = []
-    for eid, formula, sg, name, temp, press in lib_catalog(lib_dir):
-        ec = _composition(formula or "") or {}
-        if system is not None:
-            hit = bool(ec) and set(ec) <= system
-        elif els is not None:
-            hit = els <= set(ec)
-        elif comp is not None:
-            hit = set(comp) == set(ec) and all(abs(comp[e] - ec[e]) < 0.01 for e in comp)
-        else:
-            hit = q.lower() in f"{eid} {compact_formula(formula)} {sg or ''} {name or ''}".lower()
-        if hit:
-            out.append((eid, f"{eid}  {compact_formula(formula)}  {sg or ''}  {(name or '')[:40]}".strip()
-                        + conditions_text(temp, press)))
-            if len(out) >= limit:
-                break
-    return out
-
-
-class LibPhase:
-    """A library pattern, drawn as sticks and/or a tick lane. Never part of Ycalc,
-    the background or the pie. Exposes what the drawing code reads from Phase:
-    .name .xo .I .d .h .k .l .m .y .wt (positions and heights are set by placed())."""
-    lib = True
-
-    def __init__(self, ident, formula, d, hkl, m, i0, lam=None, lp=None, stem=None, source="",
-                 temperature=None, pressure=None):
-        o = np.argsort(-np.asarray(d, dtype=float))
-        self.conditions = conditions_text(temperature, pressure)     # '' at ambient
-        self.id = self.name = self.spec = ident        # spec: the lib_ids line (set by Dataset.library)
-        self.formula = formula or ""
-        self.stem = stem or ident
-        self.source = source
-        self.d = np.asarray(d, dtype=float)[o]
-        self.hkl = [hkl[i] for i in o]                    # "h k l;h k l" (merged labels)
-        self.m = np.asarray(m, dtype=int)[o]
-        self.i0 = np.asarray(i0, dtype=float)[o]          # I_no_scale_pks
-        first = [s.split(";")[0].split() for s in self.hkl]
-        self.h, self.k, self.l = (np.array([int(float(f[i])) if len(f) == 3 else 0 for f in first], dtype=int)
-                                  for i in range(3))
-        self.lam = lam                                    # simulation wavelength, if known
-        self.lp = dict(lp or NO_LP)
-        self.wt = self.wt_esd = None
-        self.xo = np.full(len(self.d), np.nan)
-        self.I = np.zeros(len(self.d))
-        self.rel = np.zeros(len(self.d))
-        self.y = np.zeros(0)
-
-    @property
-    def label(self):
-        return f"{self.id} {compact_formula(self.formula)}".strip() + self.conditions
-
-    @classmethod
-    def from_db(cls, lib_dir, eid):
-        """Entry, its peaks rows and the instrument row, from library.sqlite (read-only)."""
-        con = _open_db(lib_dir)
-        try:
-            e = con.execute("SELECT entry_id, formula, stem, source, status, temperature, pressure FROM entries "
-                            "WHERE entry_id = ? OR stem = ?", (eid, eid)).fetchone()
-            if e is None:
-                raise ValueError(f"{eid}: not in the library {lib_dir}")
-            if e["status"] != "ok":
-                raise ValueError(f"{eid}: library status {e['status']}, no simulated peaks")
-            rows = con.execute("SELECT d, hkl, m, i_no_scale_pks FROM peaks WHERE entry_id = ?",
-                               (e["entry_id"],)).fetchall()
-            ins = con.execute("SELECT wavelength, lp_form, mono_deg, slits FROM instrument WHERE id = 1").fetchone()
-        finally:
-            con.close()
-        if not rows:
-            raise ValueError(f"{eid}: no peaks in the library")
-        lp = dict(form=ins["lp_form"], mono_deg=ins["mono_deg"], slits=ins["slits"]) if ins else None
-        return cls(e["entry_id"], e["formula"], [r["d"] for r in rows], [r["hkl"] for r in rows],
-                   [r["m"] for r in rows], [r["i_no_scale_pks"] for r in rows],
-                   lam=ins["wavelength"] if ins else None, lp=lp, stem=e["stem"], source=e["source"] or "",
-                   temperature=e["temperature"], pressure=e["pressure"])
-
-    @classmethod
-    def from_tick_file(cls, path):
-        """h k l m d 2Th I rows (Create_hklm_d_Th2_Ip_file layout), with optional '# key value'
-        headers: entry_id, formula, wavelength, lp_form, mono_deg, slits, temperature (K),
-        pressure (kPa)."""
-        meta, rows = {}, []
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                s = line.strip()
-                if s.startswith("#"):
-                    parts = s[1:].split(None, 1)
-                    if len(parts) == 2:
-                        meta[parts[0]] = parts[1].strip()
-                    continue
-                f = s.split()
-                if len(f) >= 7:
-                    try:
-                        rows.append([float(v) for v in f[:7]])
-                    except ValueError:
-                        continue
-        if not rows:
-            raise ValueError(f"{path}: no 'h k l m d 2Th I' rows")
-        a = np.array(rows)
-        lam = fnum(meta.get("wavelength"))
-        if lam is None:                                    # from d and 2Th
-            ok = (a[:, 4] > 0) & (a[:, 5] > 0) & (a[:, 5] < 180)
-            lam = float(np.median(2 * a[ok, 4] * np.sin(np.radians(a[ok, 5]) / 2))) if ok.any() else None
-        lp = dict(form=meta.get("lp_form", NO_LP["form"]), mono_deg=fnum(meta.get("mono_deg")) or 0.0,
-                  slits=meta.get("slits", "fixed"))
-        stem = os.path.splitext(os.path.basename(path))[0]
-        hkl = [f"{int(r[0])} {int(r[1])} {int(r[2])}" for r in a]
-        return cls(meta.get("entry_id", stem), meta.get("formula", ""), a[:, 4], hkl, a[:, 3], a[:, 6],
-                   lam=lam, lp=lp, stem=stem, source=os.path.abspath(path),
-                   temperature=meta.get("temperature"), pressure=meta.get("pressure"))
-
-    def placed(self, pat):
-        """A copy with positions on pat's x axis and heights I_no_scale_pks × LP at pat's
-        wavelength (lab 2θ: Kα1 only). rel = % of the strongest placed stick."""
-        q = copy.copy(self)
-        q.xo = np.full(len(self.d), np.nan)
-        if pat.axis == "2theta" and pat.lam:
-            s = pat.lam / (2 * self.d)
-            ok = s < 1
-            q.xo[ok] = np.degrees(2 * np.arcsin(s[ok]))
-            fac = lp_factor(q.xo, **self.lp)
-        elif pat.axis == "tof":
-            z, a, b = pat.tof
-            q.xo = z + a * self.d + b * self.d ** 2
-            fac = np.ones(len(self.d))
-        else:
-            fac = np.full(len(self.d), np.nan)
-        inside = np.isfinite(q.xo) & (q.xo >= pat.x[0]) & (q.xo <= pat.x[-1])
-        q.I = np.where(inside & np.isfinite(fac), self.i0 * np.nan_to_num(fac), 0.0)
-        mx = q.I.max() if q.I.size else 0.0
-        q.rel = 100 * q.I / mx if mx > 0 else np.zeros_like(q.I)
-        q.y = np.zeros_like(pat.x)
-        return q
-
-
 def link_phase(lp, phases):
     """The refined phase whose phase_name contains the library id (whole word), or None."""
     pat_ = re.compile(rf"(?<![A-Za-z0-9]){re.escape(lp.id)}(?![A-Za-z0-9])", re.I)
@@ -553,8 +320,9 @@ class Dataset:
         if self.kind == "inp":
             specs = find_outputs(self.source)
             if not specs:
-                raise ValueError("no RP_Pattern(...) call found in the .inp "
-                                 "(add RP_Pattern in the xdd and RP_Str / RP_Cell / RP_Phase in each phase; "
+                raise ValueError("no Rietveld_Plot_Pattern(...) call found in the .inp "
+                                 "(add Rietveld_Plot_Pattern in the xdd and Rietveld_Plot_Str / Rietveld_Plot_hkl / "
+                                 "Rietveld_Plot_Phase in each phase; "
                                  "the macros are in topasaid_macros.inc)")
             self.patterns = []
             for s in specs:
@@ -605,14 +373,19 @@ class Dataset:
             return False
 
     def library(self, st):
-        """LibPhase objects for the ids/stick files in st['lib_ids'] (cached; errors in lib_errors)."""
+        """LibPhase/PeakPhase objects for the ids, stick files and peak lists in st['lib_ids']
+        (cached; a file is re-read when it changes; errors in lib_errors)."""
         ldir = lib_dir_of(st) or self.lib_dir
-        out, errs = [], []
+        out, errs, names = [], [], set()
         for spec in lib_specs(st):
-            key = (ldir, spec)
+            try:
+                mtime = os.path.getmtime(spec) if os.path.isfile(spec) else None
+            except OSError:
+                mtime = None
+            key = (ldir, spec, mtime)
             if key not in self._lib_cache:
                 try:
-                    self._lib_cache[key] = (LibPhase.from_tick_file(spec) if is_tick_file(spec)
+                    self._lib_cache[key] = (load_lib_file(spec) if is_tick_file(spec)
                                             else LibPhase.from_db(ldir, spec))
                 except (OSError, ValueError) as e:
                     self._lib_cache[key] = str(e)
@@ -621,9 +394,10 @@ class Dataset:
             v = self._lib_cache[key]
             if isinstance(v, str):
                 errs.append(v)
-            elif v.name not in [p.name for p in out]:
+            elif v.name not in names:
                 v.spec = spec                               # the line in lib_ids it came from
                 out.append(v)
+                names.add(v.name)
         self.lib_errors = errs
         return out
 
@@ -631,10 +405,6 @@ class Dataset:
 # --------------------------------------------------------------------------
 # Figure
 # --------------------------------------------------------------------------
-ELEMENTS = set("""H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn
-Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd
-Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf
-Es Fm D""".split())
 _FTOK = re.compile(r"[A-Z][a-z]?|\d+(?:\.\d+)?|[()\[\]{}·]")
 
 
@@ -674,7 +444,7 @@ def format_formula(name):
 
 
 def cell_text(ph):
-    """'R_-3_c  a 4.7592(1) c 12.9924(5)  V 254.85(1)  R_Bragg 3.21' from an RP_Cell/RP_Str block,
+    """'R_-3_c  a 4.7592(1) c 12.9924(5)  V 254.85(1)  R_Bragg 3.21' from a Rietveld_Plot_Str block,
     listing only the lengths and angles that differ; '' for a phase without a cell."""
     i = getattr(ph, "info", {})
     if "a" not in i:
@@ -936,6 +706,17 @@ class FigureBuilder:
         for lp in self.lib:
             lp.linked = link_phase(lp, pat.phases) if pat.has_calc else None
             lp.scale = None
+            if getattr(lp, "peaks", False) and lp.match_own(pat):
+                # peaks found in this pattern: each stick reaches its observed height
+                lp.own, lp.browse, lp.linked = True, False, None
+                lp.I = np.where(lp.I > 0, np.clip(lp.height - np.interp(lp.xo, pat.x, pat.bkg), 0.0, None), 0.0)
+                mx = lp.I.max() if lp.I.size else 0.0
+                lp.rel = 100 * lp.I / mx if mx > 0 else np.zeros_like(lp.I)
+                lp.scale = 1.0 if mx > 0 else None
+                f = fnum(factors.get(lp.spec)) if isinstance(factors, dict) else None
+                if lp.scale is not None and lp.ticked and f is not None and f > 0:
+                    lp.scale *= f
+                continue
             pm = self._peak_max(lp.linked) if lp.linked is not None else None
             if pm is not None and lp.I.max() > 0:
                 lp.scale = pm / lp.I.max()
@@ -1089,6 +870,12 @@ class FigureBuilder:
 
     def refl_text(self, ph, idx):
         xname = "2θ" if self.pat.axis == "2theta" else "TOF"
+        if getattr(ph, "peaks", False):
+            src = "peak search of this pattern" if ph.own else "peak list"
+            return [f"{self.pname(ph)} ({src})<br>{xname} = {ph.xo[j]:.4f}"
+                    + (f"<br>d = {ph.d[j]:.4f} Å" if np.isfinite(ph.d[j]) else "")
+                    + (f"<br>height = {ph.height[j]:.4g}" if ph.height is not None else
+                       f"<br>I = {ph.i0[j]:.4g}") + f" ({ph.rel[j]:.1f}%)" for j in idx]
         if getattr(ph, "lib", False):
             return [f"{self.pname(ph)} (PXRD library)<br>({') ('.join(ph.hkl[j].split(';'))})  M={ph.m[j]}"
                     f"<br>d = {ph.d[j]:.4f} Å<br>{xname} = {ph.xo[j]:.4f}<br>I = {ph.rel[j]:.1f}%" for j in idx]
@@ -1369,7 +1156,8 @@ class FigureBuilder:
             self.annotations.append(dict(xref="paper", yref="paper", x=0.01, y=0.99, xanchor="left",
                                          yanchor="top", showarrow=False, text=s, font=self.lfont, align="left"))
         if pat.axis == "2theta" and pat.lam:        # library simulated at another wavelength
-            far = sorted({f"{lp.lam:.4f}" for lp in self.lib if lp.lam and abs(lp.lam / pat.lam - 1) > 0.01})
+            far = sorted({f"{lp.lam:.4f}" for lp in self.lib if lp.lam and not getattr(lp, "peaks", False)
+                          and abs(lp.lam / pat.lam - 1) > 0.01})
             if far:
                 self.annotations.append(dict(
                     xref="paper", yref="paper", x=0.01, y=0.92 if "stats" in self.show else 0.99,
@@ -1444,7 +1232,7 @@ class FigureBuilder:
 
 
 def build_figure(ds, st):
-    return FigureBuilder(ds, st).build()
+    return FigureBuilder(ds, with_title(ds, st)).build()
 
 
 # --------------------------------------------------------------------------
@@ -1780,30 +1568,55 @@ def parse_set(items, st):
 # --------------------------------------------------------------------------
 # Dash app
 # --------------------------------------------------------------------------
+PHASE_SHOW = ("ticks", "sticks")                   # 'show' values set in the Rietveld phases section
+HITS_LISTED = 50                                   # search matches in the drop-down (and Add all)
+LIB_MAX_ROWS = 200                                 # entry rows shown (the page slows with thousands)
 LIB_SEL_KEYS = ("lib_on", "lib_scale")              # set by the per-entry tick and scale boxes
 CONTROLS = [k for k in DEFAULTS if k != "zoom" and k not in LIB_SEL_KEYS]   # one sidebar control each
 STYLE_KEYS = list(PRESETS["screen"].keys())
 FONTS = ["Arial", "Helvetica", "Calibri", "Segoe UI", "Times New Roman", "Georgia",
          "Courier New", "DejaVu Sans"]
 OPEN_TYPES = [("Fits and patterns", "*.inp *" + FIT_EXT + " *.xy *.xye *.raw"),
+              ("Peak lists", "*" + PEAKS_SUFFIX),
               ("Stick files", " ".join("*" + e for e in STICK_EXTS)), ("All files", "*.*")]
+PEAK_TYPES = [("Peak lists", "*" + PEAKS_SUFFIX), ("Text files", "*.txt *.dat *.pks"), ("All files", "*.*")]
 _DIALOG = threading.Lock()
 HITS_HINT = "type a search above, then pick a match here to add it"
 CURRENT_STYLE = {"background": "#ffe8a3", "fontWeight": 600}    # the current library entry in the list
 
-# ←/→ step through the models, Shift+←/→ through the library entries (not while typing)
+# ←/→ step through the models, Shift+←/→ through the library entries (not while typing). With
+# only one model (its arrows hidden) plain ←/→ step the entries too. A focused tick box or button
+# does not block the keys; text boxes and radio buttons (which use the arrows themselves) do.
 KEYS_JS = """<script>
 document.addEventListener('keydown', function (e) {
-  var t = e.target, tag = ((t && t.tagName) || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) { return; }
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') { return; }
-  var b = document.getElementById((e.shiftKey ? 'lib_' : 'model_') + (e.key === 'ArrowLeft' ? 'prev' : 'next'));
-  if (b && b.offsetParent !== null) { b.click(); e.preventDefault(); }
+  if (e.ctrlKey || e.altKey || e.metaKey) { return; }
+  var t = e.target, tag = ((t && t.tagName) || '').toLowerCase();
+  var typ = ((t && t.type) || '').toLowerCase();
+  if (tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) { return; }
+  if (tag === 'input' && typ !== 'checkbox' && typ !== 'button' && typ !== 'submit') { return; }
+  var dir = (e.key === 'ArrowLeft' ? 'prev' : 'next');
+  var shown = function (id) { var b = document.getElementById(id); return (b && b.offsetParent !== null) ? b : null; };
+  var b = e.shiftKey ? shown('lib_' + dir) : (shown('model_' + dir) || shown('lib_' + dir));
+  if (b) { b.click(); e.preventDefault(); }
 });
 </script>"""
 
 
-def ask_open_paths(initial_dir, folder=False):
+# Dash 4 makes text and number boxes and closed drop-downs 34 px high; match the browser's
+# buttons (about 24 px). The open drop-down lists keep Dash's own option heights.
+INPUT_CSS = """<style>
+.dash-input-container { height: 24px; vertical-align: middle; }
+.dash-input-element { padding-top: 0; padding-bottom: 0; }
+.dash-dropdown-trigger { min-height: 22px; padding: 0 8px; }
+#help_panel table { border-collapse: collapse; margin: 6px 0; }
+#help_panel th, #help_panel td { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left;
+                                 vertical-align: top; }
+#help_panel pre { overflow-x: auto; }
+</style>"""
+
+
+def ask_open_paths(initial_dir, folder=False, title=None, filetypes=None):
     """The system's file-open dialog (the app runs on this machine): a list of the files picked
     (several allowed), or with folder=True [the folder picked]; [] if cancelled."""
     import tkinter
@@ -1815,13 +1628,13 @@ def ask_open_paths(initial_dir, folder=False):
         try:
             if folder:
                 got = filedialog.askdirectory(parent=root, initialdir=initial_dir, mustexist=True,
-                                              title="Open every " + FIT_EXT + " file in a folder")
+                                              title=title or "Open every " + FIT_EXT + " file in a folder")
                 got = [got] if got else []
             else:
                 got = filedialog.askopenfilenames(
-                    parent=root, initialdir=initial_dir, filetypes=OPEN_TYPES,
-                    title="Open a refinement (.inp or " + FIT_EXT + "), pattern or stick files "
-                          "(several " + FIT_EXT + " or stick files at once)")
+                    parent=root, initialdir=initial_dir, filetypes=filetypes or OPEN_TYPES,
+                    title=title or "Open a refinement (.inp or " + FIT_EXT + "), pattern, stick files or "
+                                   "peak lists (several " + FIT_EXT + ", stick or peak files at once)")
         finally:
             root.destroy()
     return list(got or [])
@@ -1928,6 +1741,24 @@ def _fac_style(on):
     return {"width": "52px", "display": "inline-block" if on else "none"}
 
 
+MANUAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "docs",
+                      "rietveld_plotter_manual.md")
+HELP_STYLE = {"display": "block", "width": "460px", "minWidth": "460px", "padding": "10px 14px",
+              "overflowY": "auto", "height": "96vh", "borderLeft": "1px solid #ddd",
+              "fontFamily": "Segoe UI, Arial", "fontSize": "13px"}
+HELP_STYLE_HIDDEN = dict(HELP_STYLE, display="none")
+
+
+def manual_text():
+    """The user manual (docs/rietveld_plotter_manual.md in the skill), or a note if it is missing."""
+    try:
+        with open(MANUAL, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return (f"The manual was not found ({os.path.normpath(MANUAL)}). It is part of the "
+                "topas-inp-writer skill; reinstall the skill, or ask Claude about the Rietveld plotter.")
+
+
 class RietApp:
     """The live plot: a sidebar of controls and the figure, for one Dataset (which a Model
     switch or an Open replaces in place)."""
@@ -1942,28 +1773,41 @@ class RietApp:
         # ticks and scale factors of the library entries, by entry; the rows are rebuilt from this
         self.lib_mem = {"on": set(st.get("lib_on") or []), "scale": dict(st.get("lib_scale") or {})}
         self.lib_keys = {}                          # component key -> entry (ids or paths as given)
+        self.lib_scores = {}                        # entry -> (score text, hover text) from Score
+        self.lib_alts = set()                       # look-alikes (slot alternatives) from Score
+        self.job = None                             # the scoring thread and its progress
         if not st.get("colors"):
             st["colors"] = colors_text(phase_color_map(ds, st))
         self.app = app = Dash(__name__, title="Rietveld plot")
-        app.index_string = app.index_string.replace("</body>", KEYS_JS + "</body>")
+        app.index_string = (app.index_string.replace("</body>", KEYS_JS + "</body>")
+                            .replace("</head>", INPUT_CSS + "</head>"))
         app.layout = html.Div(style={"display": "flex"}, children=[
             self.sidebar(),
             html.Div(style={"padding": "10px", "overflow": "auto", "flex": "1"}, children=[
                 dcc.Graph(id="graph", config={"displaylogo": False, "responsive": False,
                                               "toImageButtonOptions": {"format": "svg"}})]),
+            self.help_panel(),
             dcc.Store(id="version", data=0),
             dcc.Store(id="zoom", data=st.get("zoom")),
             dcc.Store(id="lib_add"),
+            dcc.Store(id="lib_scored"),
+            dcc.Interval(id="lib_job_tick", interval=1000, disabled=True),
             dcc.Store(id="open_req"),
             dcc.Store(id="reload_req"),
             dcc.Store(id="export_req"),
             dcc.Store(id="export_img"),
+            dcc.Store(id="export_all_req"),
+            dcc.Store(id="export_all_img"),
             dcc.Interval(id="tick", interval=2000),
         ])
         self.files_callbacks()
         self.view_callbacks()
         self.library_callbacks()
+        self.peaks_callbacks()
+        self.scoring_callbacks()
         self.save_callbacks()
+        self.rietveld_callbacks()
+        self.help_callbacks()
 
     def run(self, port, open_browser):
         url = f"http://127.0.0.1:{port}/"
@@ -2007,12 +1851,15 @@ class RietApp:
         self.lib_keys[k] = spec
         return k
 
-    def lib_sel(self, ticks, facs):
-        """The tick and scale boxes ([{'id', 'value'}] from a wildcard Input/State) -> lib_on, lib_scale."""
+    def lib_sel(self, ticks, facs, changed=()):
+        """The tick and scale boxes ([{'id', 'value'}] from a wildcard Input/State) -> lib_on, lib_scale.
+        lib_mem['on'] is the record of the ticked entries: a tick box changes it only when it is one
+        of `changed` (the boxes that triggered the callback), so boxes the page has not redrawn yet
+        (a long list, a slow browser) cannot untick what scoring or Tick all just ticked."""
         mem = self.lib_mem
         for d in ticks or []:
             sp = self.lib_keys.get(d["id"]["key"])
-            if sp is not None:
+            if sp is not None and d["id"]["key"] in changed:
                 (mem["on"].add if d.get("value") else mem["on"].discard)(sp)
         for d in facs or []:
             sp, f = self.lib_keys.get(d["id"]["key"]), fnum(d.get("value"))
@@ -2024,11 +1871,14 @@ class RietApp:
                 mem["scale"][sp] = f
         return sorted(mem["on"]), dict(mem["scale"])
 
-    def gather(self, vals, zoom, ticks=None, facs=None):
+    def gather(self, vals, zoom, ticks=None, facs=None, changed=(), show_ph=None):
         """Control values -> settings; a cleared box falls back to the starting value,
-        except for keys whose default is blank (ranges, magnify, title, ...)."""
+        except for keys whose default is blank (ranges, magnify, title, ...). changed: the
+        tick boxes that triggered the callback (lib_sel). show_ph: the Rietveld phases section's
+        hkl ticks / sticks boxes, part of the 'show' setting."""
         s = dict(zip(CONTROLS, vals), zoom=zoom)
-        s["lib_on"], s["lib_scale"] = self.lib_sel(ticks, facs)
+        s["show"] = [v for v in (s.get("show") or []) if v not in PHASE_SHOW] + list(show_ph or [])
+        s["lib_on"], s["lib_scale"] = self.lib_sel(ticks, facs, changed)
         for k, v in s.items():
             if v in (None, "") and DEFAULTS.get(k) not in (None, ""):
                 s[k] = self.st.get(k, DEFAULTS[k])
@@ -2042,7 +1892,8 @@ class RietApp:
                                "borderRight": "1px solid #ddd"},
                         children=self.top() + [self.open_section(), self.display_section(),
                                                self.phases_section(), self.library_section(),
-                                               self.style_section(), self.save_section()])
+                                               self.style_section(), self.save_section(),
+                                               self.rietveld_section(), self.help_section()])
 
     def top(self):
         """File name and status line, Model list, Pattern."""
@@ -2082,19 +1933,17 @@ class RietApp:
                                     options=[{"label": " include subfolders", "value": "on"}])],
                      style={"marginTop": "4px"}),
             html.Div(html.Button("Clear all models", id="model_clear",
-                                 title="empty the Model list (the files are not changed); the next "
-                                       "Open fills it again"), style={"marginTop": "4px"}),
+                                 title="empty the Model list and the plot (the files are not changed); "
+                                       "the next Open fills them again"), style={"marginTop": "4px"}),
             html.Div([html.Button("Refresh", id="refresh", style={"marginRight": "6px"}),
                       dcc.Checklist(id="watch", options=[{"label": " auto-reload on change", "value": "on"}],
                                     value=["on"], style=inline)], style={"marginTop": "4px"}),
-            _note("Several " + FIT_EXT + " files (Open… with Ctrl/Shift-click, Open folder…, or a pasted "
-                  "folder path) are listed under Model; step through them with ◀ ▶."),
         ])
 
     def display_section(self):
         from dash import dcc, html
         st = self.st
-        show = [("calc", "calc"), ("diff", "diff"), ("bkg", "bkg"), ("ticks", "hkl ticks"), ("sticks", "sticks"),
+        show = [("calc", "calc"), ("diff", "diff"), ("bkg", "bkg"),    # hkl ticks, sticks: Rietveld phases
                 ("legend", "legend"), ("legend_ocd", "ob/ca/di in legend"), ("pie", "pie"), ("stats", "Rwp"),
                 ("subs", "formula subscripts"), ("cumchi2", "cumulative χ²")]
         pair = lambda a, b, step: html.Div([_num(a, st[a], step, NARROW), html.Span(" to "),   # noqa: E731
@@ -2109,7 +1958,7 @@ class RietApp:
             _row("Background", _radio("bkg_mode", [("include", "include"), ("subtract", "subtract")],
                                       st["bkg_mode"])),
             html.Div("Plot options", style={"margin": "3px 0 0"}),
-            dcc.Checklist(id="show", value=st["show"], inline=True,
+            dcc.Checklist(id="show", value=[v for v in st["show"] if v not in PHASE_SHOW], inline=True,
                           inputStyle={"marginRight": "3px", "marginLeft": "8px"},
                           options=[{"label": l, "value": v} for v, l in show]),
             _row("Difference", _radio("diff_mode", [("raw", "Yobs−Ycalc"), ("sigma", "Δ/σ")], st["diff_mode"])),
@@ -2128,41 +1977,128 @@ class RietApp:
         st = self.st
         modes = [("none", "none"), ("lines", "lines"), ("shaded", "lines + shading"), ("fill", "shading only"),
                  ("stacked", "stacked (by wt%)"), ("stacked_fill", "stacked, shading only")]
-        return _section("Phases", [
+        return _section("Rietveld phases", [
+            _row("Show", dcc.Checklist(id="show_ph", value=[v for v in st["show"] if v in PHASE_SHOW], inline=True,
+                                       inputStyle={"marginRight": "3px", "marginLeft": "8px"},
+                                       options=[{"label": "hkl ticks", "value": "ticks"},
+                                                {"label": "sticks", "value": "sticks"}])),
             _row("Contribution", _dropdown("phase_mode", st["phase_mode"],
                                            [{"label": l, "value": v} for v, l in modes])),
-            html.Span("Include", style=HEAD),
-            dcc.Checklist(id="phases", options=[], value=[], labelStyle={"display": "block"}),
-            html.Span("Colours (name = #hex)", style=HEAD),
-            dcc.Textarea(id="colors", value=st["colors"], style={"width": "100%", "height": "80px", **SMALL}),
+            html.Span("Include and colour", style=HEAD),
+            html.Div(id="phase_rows"),
+            # the settings themselves, filled from the rows above
+            dcc.Checklist(id="phases", options=[], value=[], style={"display": "none"}),
+            dcc.Textarea(id="colors", value=st["colors"], style={"display": "none"}),
         ])
+
+    @staticmethod
+    def phase_rows(pat, val, cmap):
+        """One row per phase: Include tick box and name, then its colour box and picker (wrapping
+        onto a second line when the name is long)."""
+        from dash import dcc, html
+        rows = []
+        for p in pat.phases:
+            col = cmap.get(p.name, "#000000")
+            label = f"{p.name}  ({fmt_esd(p.wt, p.wt_esd)} wt%)" if p.wt is not None else p.name
+            rows.append(html.Div(style={"display": "flex", "flexWrap": "wrap", "alignItems": "center",
+                                        "gap": "1px 6px", "margin": "2px 0"}, children=[
+                dcc.Checklist(id={"type": "ph_tick", "key": p.name}, value=["on"] if p.name in val else [],
+                              options=[{"label": label, "value": "on"}], inputStyle={"marginRight": "4px"},
+                              style={"flex": "1 1 150px"}),
+                html.Div(style={"display": "flex", "gap": "3px", "marginLeft": "auto"}, children=[
+                    dcc.Input(id={"type": "ph_hex", "key": p.name}, value=col, debounce=True,
+                              style={"width": "70px", **SMALL}),
+                    dcc.Input(id={"type": "ph_pick", "key": p.name}, type="color", value=to_hex(col, "#000000"),
+                              debounce=0.4, style={"width": "30px", "height": "20px", "padding": "0",
+                                                   "border": "none"})])]))
+        return rows or _note("No refined phases.")
 
     def library_section(self):
         from dash import dcc, html
         st = self.st
-        return _section("PXRD library", [
-            html.Span("Search", style=HEAD),
-            html.Div([dcc.Input(id="lib_query", debounce=True, placeholder="e.g. Al2O3, Zn O or Ca-F",
-                                style={"width": "170px", **SMALL}),
-                      html.Button("Add all", id="lib_add_all", style={"marginLeft": "6px"},
-                                  title="add every match to the list"),
-                      html.Button("Clear all", id="lib_clear", style={"marginLeft": "4px"},
-                                  title="empty the list (the library itself is not changed)")]),
-            _note("An id, formula (CaF2), name, elements contained (Ca F: CaF2, Ca5(PO4)3F, ...) or a "
-                  "chemical system, only these elements (Ca-F: Ca, F, CaF2, ...)."),
+        return _section("PXRD library or peaks", [
+            html.Div([html.Button("Clear peaks", id="lib_clear_peaks",
+                                  title="remove the peak lists from the list (their files are kept)"),
+                      html.Button("Clear entries", id="lib_clear",
+                                  title="remove the library entries and stick files from the list, keeping "
+                                        "the peak lists (the library itself is not changed)")],
+                     style={"display": "flex", "gap": "4px", "margin": "4px 0 0"}),
+            dcc.Checklist(id="lib_show", value=_checked(st.get("lib_show")), style={"marginTop": "4px"},
+                          options=[{"label": " show PXRD library entries and peaks", "value": "on"}]),
+            html.Span("Read or find peaks", style=HEAD),
+            html.Div([html.Button("File…", id="pk_file", title="one or more peak lists"),
+                      html.Button("Folder…", id="pk_dir",
+                                  title="every *" + PEAKS_SUFFIX + " file in a folder"),
+                      dcc.Checklist(id="pk_sub", value=["on"], style={"display": "inline-block"},
+                                    options=[{"label": " include subfolders", "value": "on"}])],
+                     style={"display": "flex", "flexWrap": "wrap", "gap": "4px", "alignItems": "center",
+                            "margin": "3px 0"}),
+            html.Div([html.Button("Find peaks", id="pk_find",
+                                  title="peak search of the pattern shown (peak_search.py); writes <stem>"
+                                        + PEAKS_SUFFIX + " next to it, overwriting an older one"),
+                      html.Span("threshold (σ)", style={"marginLeft": "6px", **GREY}),
+                      _num("pk_sig", 5.0, 0.5, "52px")],
+                     style={"display": "flex", "gap": "4px", "alignItems": "center", "margin": "3px 0"}),
+            html.Div(id="pk_status", style={"marginTop": "2px", **GREY}),
+            html.Span("Search library", style=HEAD),
+            html.Div([dcc.Input(id="lib_query", debounce=0.5, placeholder="e.g. Al2O3, Zn O or Al-O; Ca-F",
+                                style={"width": "150px", **SMALL}),
+                      html.Button("Add all", id="lib_add_all", title="add every match to the list", disabled=True),
+                      html.Button("Score search", id="lib_score_add", disabled=True,
+                                  style={} if scorer_dir() else {"display": "none"},
+                                  title="About 5-30 s per 1000 matches; the button shows the progress and Stop "
+                                        "ends it. Find peaks in the pattern shown (threshold above), then score "
+                                        "every match of the search (all of them, not only the first 50) with "
+                                        "topas-search-match's screen (Python only, no TOPAS) and add the best to "
+                                        "the list, best first, with the entries that explain the pattern ticked: "
+                                        "one entry per group of look-alikes (the others are named in its score's "
+                                        "hover), the number of groups in 'list best'."),
+                      html.Span(title="Score search lists the best this many look-alike groups (the phases "
+                                      "that explain the pattern always, even weak ones)",
+                                children=[html.Span("list best", style=GREY),
+                                          _num("lib_best", 50, 10, "52px")]),
+                      html.Span(title="rounds of the screen for Score search and Score entries: each round "
+                                      "picks (ticks) the entry that best explains the peaks still unexplained. "
+                                      "More rounds can find weaker phases but also pick chance matches",
+                                children=[html.Span("rounds", style=GREY),
+                                          _num("lib_rounds", 3, 1, "40px")]),
+                      html.Button("Stop", id="lib_stop_add", style={"display": "none"},
+                                  title="stop scoring (the list is left as it was)")],
+                     style={"display": "flex", "flexWrap": "wrap", "gap": "4px", "alignItems": "center"}),
+            html.Div("An id, formula, name or chemistry.\n"
+                     "Ca+F: CaF2 only; Ca F: CaF2, Ca5(PO4)3F, ...; Ca-F: Ca, CaF2, F2, ...\n"
+                     "Wildcards * and ?: icsd_1*, *fluorite*, La?O3; * alone: everything\n"
+                     "Several searches separated by ; e.g. Al-O; Zn+O; CaF2",
+                     style={**GREY, "whiteSpace": "pre-line"}),
             dcc.Dropdown(id="lib_hits", options=[], placeholder=HITS_HINT, optionHeight=36, style=SMALL),
             html.Span("Entries", style=HEAD),
-            _note("The highlighted entry is drawn half-way up the view (◀ ▶ / Shift+←/→ move it; 0 = none "
-                  "highlighted). Tick an entry to keep it drawn at its own scale; the box beside it scales "
-                  "that (1 = automatic)."),
-            html.Div([_arrow("lib_prev", "◀", "previous entry (Shift+←)"),
+            html.Div([_arrow("lib_prev", "◀", "previous entry (Shift+←; ← alone with one model). "
+                                             "The highlighted entry is drawn part-way up the view"),
                       _num("lib_pos", lib_pos_of(st), 1, "48px"),
-                      _arrow("lib_next", "▶", "next entry (Shift+→)"),
+                      _arrow("lib_next", "▶", "next entry (Shift+→; → alone with one model). "
+                                              "Tick an entry to keep it drawn; the box beside it scales it "
+                                              "(1 = automatic)"),
                       html.Button("Tick all", id="lib_tick_all", style={"marginLeft": "6px"}),
                       html.Button("Untick all", id="lib_untick_all"),
                       html.Button("Delete unticked", id="lib_keep",
                                   title="remove the unticked entries from this list (the library itself "
-                                        "is not changed)")],
+                                        "is not changed)"),
+                      html.Button("Score entries", id="lib_score",
+                                  style={} if scorer_dir() else {"display": "none"},
+                                  title="About 5-30 s per 1000 entries; the button shows the progress "
+                                        "and Stop ends it. Runs topas-search-match's screen (Python only, no TOPAS) on "
+                                        "the pattern shown with just these library entries: reorders the list "
+                                        "best first, ticks the entries that explain the pattern, and shows each "
+                                        "entry's score (– = no match). Stick and peak files are not scored."),
+                      html.Button("Stop", id="lib_stop", style={"display": "none"},
+                                  title="stop scoring (the list is left as it was)"),
+                      html.Span(id="lib_score_extras", style={"display": "none"}, children=[
+                          html.Button("Clear scores", id="lib_unscore",
+                                      title="remove the scores from the list (the order and ticks stay)"),
+                          html.Button("Delete look-alikes", id="lib_dedupe",
+                                      title="keep the best entry of each group of look-alikes the scoring found "
+                                            "(same structure, same lines: shown as 'alternative' in a score's "
+                                            "hover) and remove the rest; ticked entries are kept")])],
                      style={"display": "flex", "flexWrap": "wrap", "gap": "4px", "alignItems": "center",
                             "margin": "3px 0"}),
             html.Div(id="lib_rows", style={"maxHeight": "240px", "minHeight": "20px", "overflowY": "auto",
@@ -2171,7 +2107,7 @@ class RietApp:
                                               html.Span(" of the view height (0 = own scale)", style=GREY)])),
             html.Details(style={"marginTop": "3px"}, children=[
                 html.Summary("Edit the list as text", style=GREY),
-                _note("Entry ids or stick-file paths, one per line"),
+                _note("Entry ids, or stick-file or peak-list paths, one per line"),
                 dcc.Textarea(id="lib_ids", value=st.get("lib_ids") or "",
                              style={"width": "100%", "height": "70px", **SMALL})]),
             _row("Min rel. I (%)", _num("lib_min_rel", st.get("lib_min_rel"), 0.5)),
@@ -2180,13 +2116,11 @@ class RietApp:
                                    st.get("lib_mode") or DEFAULTS["lib_mode"])),
             _row("Line", _radio("lib_dash", [("solid", "solid"), ("dash", "dashed")],
                                 st.get("lib_dash") or DEFAULTS["lib_dash"])),
-            dcc.Checklist(id="lib_show", value=_checked(st.get("lib_show")),
-                          options=[{"label": " show PXRD library entries", "value": "on"}]),
             html.Div(id="lib_status", style={"marginTop": "4px", **GREY}),
         ])
 
     def style_section(self):
-        from dash import html
+        from dash import dcc, html
         st = self.st
         return _section("Style", [
             _row("Preset", _dropdown("preset", st["preset"], [{"label": k, "value": k} for k in PRESETS])),
@@ -2197,7 +2131,12 @@ class RietApp:
             _row("Titles (pt)", _num("font_pt", st["font_pt"], 0.5)),
             _row("Axis numbers (pt)", _num("tick_pt", st["tick_pt"], 0.5)),
             _row("Legend (pt)", _num("legend_pt", st["legend_pt"], 0.5)),
-            _row("Title", _text("title", st["title"])),
+            _row("Title", _text("title", st["title"],
+                                placeholder=file_title(self.ds, st) if is_on(st.get("title_file")) else "")),
+            html.Div(title="a blank Title shows the name of the .riet (or pattern) file plotted",
+                     style={"marginLeft": "116px"},
+                     children=dcc.Checklist(id="title_file", value=_checked(st.get("title_file")),
+                                            options=[{"label": " file name as title when blank", "value": "on"}])),
             _row("X label", _text("xlabel", st["xlabel"])),
             _row("Y label", _text("ylabel", st["ylabel"])),
             _sub("Lines and markers"),
@@ -2224,8 +2163,7 @@ class RietApp:
             _row("Pie position", _dropdown("pie_pos", st["pie_pos"],
                                            ["auto", "top-right", "mid-right", "top-left", "mid-left"])),
             _row("Pie size", _num("pie_size", st["pie_size"], 0.02)),
-            _sub("Colours"),
-            _note("Type #hex or a name (blue, darkgreen, ...), or pick one. Phase colours are under Phases."),
+            _sub("Plot Colours"),
             _row("Observed", _colour("obs_color", st["obs_color"])),
             _row("Calculated", _colour("calc_color", st["calc_color"])),
             _row("Difference", _colour("diff_color", st["diff_color"])),
@@ -2244,11 +2182,57 @@ class RietApp:
             _row("File", _text("export_name",
                                os.path.splitext(self.ds.label)[0].replace(" ", "_") + "_rietveld.png")),
             _row("PNG dpi", _num("dpi", st["dpi"], 50)),
-            html.Button("Export", id="export"),
+            html.Button("Export", id="export", style={"marginRight": "6px"}),
+            html.Button("Export all models as PNG", id="export_all",
+                        title="one PNG per model in the Model list (or the file shown), named after its "
+                              ".riet file and saved next to it; current style, zoom and dpi"),
             _note("Extension sets the format: .png .svg .jpg (instant), .pdf (vector, via "
-                  "headless Chrome/Edge, ~30 s), .html. Saved next to the data file."),
+                  "headless Chrome/Edge, ~30 s), .html. Saved next to the data file. "
+                  "Export all models: <name>.png next to each .riet of the Model list "
+                  "(an existing PNG of that name is replaced)."),
             html.Div(id="export_status", style={"marginTop": "4px", **GREY}),
         ])
+
+    def rietveld_section(self):
+        """Run Rietveld: a topasaid job for the ticked library entries; Claude runs it."""
+        from dash import dcc, html
+        names = instruments()
+        inst, slits = search_match_instrument()
+        return _section("Run Rietveld", [
+            _row("Instrument", _dropdown("rr_inst", inst if inst in [n for n, _ in names] else None,
+                                         [{"label": n, "value": n} for n, _ in names])),
+            _row("Slits", _radio("rr_slits", [("fixed", "fixed"), ("variable", "variable")], slits)),
+            _row("Data file", _text("rr_data", "", placeholder="the pattern's own file")),
+            html.Button("Write Rietveld job", id="rr_write", style={"marginTop": "4px"},
+                        title="a job for /topasaid-build: Rietveld refinement (quantitative rules) of the "
+                              "pattern shown with the ticked library entries; written as "
+                              "<data stem>_rietveld_job.json next to the opened file"),
+            html.Div(id="rr_status", style={"marginTop": "4px", **GREY}),
+            html.Div(id="rr_cmd_row", style={"display": "none"}, children=[
+                html.Code(id="rr_cmd", style={"fontSize": "11px", "wordBreak": "break-all"}),
+                dcc.Clipboard(target_id="rr_cmd", title="copy the command",
+                              style={"display": "inline-block", "marginLeft": "4px", "cursor": "pointer"})]),
+        ])
+
+    def help_section(self):
+        """Help: the user manual (docs/rietveld_plotter_manual.md), shown beside the plot."""
+        from dash import html
+        return _section("Help", [
+            _note("The user manual: starting the plotter, every control, library search, scoring and "
+                  "search-match, saving and exporting, problems. It opens beside the plot."),
+            html.Button("Show the manual", id="help_btn", style={"marginTop": "4px"}),
+            _note("Claude can explain anything here too: ask it about the Rietveld plotter."),
+        ])
+
+    @staticmethod
+    def help_panel():
+        """The manual, hidden until Help → Show the manual."""
+        from dash import dcc, html
+        return html.Div(id="help_panel", style=HELP_STYLE_HIDDEN, children=[
+            html.Div([html.B("Rietveld plotter manual"),
+                      html.Button("Close", id="help_close", style={"float": "right"})],
+                     style={"marginBottom": "6px"}),
+            dcc.Markdown(manual_text(), link_target="_blank", style={"fontSize": "13px"})])
 
     # ---- callbacks: files and models ------------------------------------------------------------
     def open_folder(self, folder, rec):
@@ -2276,7 +2260,7 @@ class RietApp:
         sticks = [os.path.abspath(p) for p in paths if p.lower().endswith(STICK_EXTS)]
         rest = [p for p in paths if not p.lower().endswith(STICK_EXTS)]
         if sticks and not rest:                     # stick files join the library list
-            return None, (f"Added {len(sticks)} stick file{'s' if len(sticks) > 1 else ''}", sticks)
+            return None, (f"Added {len(sticks)} file{'s' if len(sticks) > 1 else ''} to the PXRD library or peaks list", sticks)
         if len(rest) > 1:                           # several: the .riet files go under Model
             models = model_entries(rest)
             if not models:
@@ -2309,9 +2293,15 @@ class RietApp:
 
             if trig in ("open_req", "open_path"):
                 picked["cleared"] = False
-            if trig == "model_clear":
+            if trig == "model_clear":                   # empty list and an empty plot
                 picked.update(models=None, folder=None, cleared=True)
-                return (no_update, "Model list cleared") + keep[2:4] + self.model_state() + (no_update,)
+                try:
+                    ds.open(None)
+                except Exception as e:                  # noqa: BLE001 - shown in the status line
+                    return say(f"Model list cleared; could not close {ds.label}: {e}")
+                return ((ver or 0) + 1, "Model list cleared",
+                        [{"label": f"{i + 1}: {p.name}", "value": i} for i, p in enumerate(ds.patterns)],
+                        ds.label, *self.model_state(), no_update)
             if trig == "model" and model and \
                     os.path.normcase(model) != os.path.normcase(os.path.abspath(ds.riet or "")):
                 target = model
@@ -2330,7 +2320,7 @@ class RietApp:
                 if models:
                     picked["models"] = models
             if target and target.lower().endswith(STICK_EXTS):      # a stick file joins the library list
-                return say(f"Added stick file {os.path.basename(target)}", [os.path.abspath(target)])
+                return say(f"Added {os.path.basename(target)} to the PXRD library or peaks list", [os.path.abspath(target)])
             try:
                 if target and os.path.abspath(target) != ds.source:
                     ds.open(target)
@@ -2363,23 +2353,52 @@ class RietApp:
 
     # ---- callbacks: phases, style, zoom and the figure -------------------------------------------
     def view_callbacks(self):
-        from dash import ALL, Input, Output, State, ctx, no_update
+        from dash import ALL, MATCH, Input, Output, State, ctx, no_update
         app, ds, st = self.app, self.ds, self.st
 
         @app.callback(Output("phases", "options"), Output("phases", "value"), Output("colors", "value"),
+                      Output("phase_rows", "children"),
                       Input("version", "data"), Input("pattern", "value"),
                       State("phases", "value"), State("phases", "options"), State("colors", "value"))
         def phase_list(_v, pidx, cur, cur_opts, colors):
-            pat = ds.patterns[min(pidx or 0, len(ds.patterns) - 1)]
+            pat = self.pattern_at(pidx)
             names = [p.name for p in pat.phases]
             known = {o["value"] for o in (cur_opts or [])}
             if not cur_opts:                      # first call: saved selection or all
                 val = [n for n in names if st.get("phases") is None or n in st["phases"]]
             else:
                 val = [n for n in names if n in (cur or []) or n not in known]
-            opts = [{"label": (f"{p.name}  ({fmt_esd(p.wt, p.wt_esd)} wt%)" if p.wt is not None else p.name),
-                     "value": p.name} for p in pat.phases]
-            return opts, val, colors_text(phase_color_map(ds, {"colors": colors}))
+            opts = [{"label": p.name, "value": p.name} for p in pat.phases]
+            cmap = phase_color_map(ds, {"colors": colors})
+            return opts, val, colors_text(cmap), self.phase_rows(pat, val, cmap)
+
+        @app.callback(Output({"type": "ph_hex", "key": MATCH}, "value", allow_duplicate=True),
+                      Output({"type": "ph_pick", "key": MATCH}, "value"),
+                      Input({"type": "ph_hex", "key": MATCH}, "value"),
+                      Input({"type": "ph_pick", "key": MATCH}, "value"), prevent_initial_call=True)
+        def phase_colour_sync(text, picked):
+            """A phase's colour box and picker follow each other."""
+            if isinstance(ctx.triggered_id, dict) and ctx.triggered_id.get("type") == "ph_pick":
+                return (picked if picked and picked != to_hex(text) else no_update), no_update
+            h = to_hex(text)
+            return no_update, (h if h and h != picked else no_update)
+
+        @app.callback(Output("phases", "value", allow_duplicate=True),
+                      Output("colors", "value", allow_duplicate=True),
+                      Input({"type": "ph_tick", "key": ALL}, "value"),
+                      Input({"type": "ph_hex", "key": ALL}, "value"),
+                      State("colors", "value"), prevent_initial_call=True)
+        def phase_rows_changed(ticks, hexes, colors):
+            """The rows' tick boxes and colour boxes -> the phases and colors settings."""
+            names = [o["id"]["key"] for o in ctx.inputs_list[0]]
+            if not names:
+                return no_update, no_update
+            cmap = parse_colors(colors)
+            for o, h in zip(ctx.inputs_list[1], hexes):
+                c = to_hex(h)
+                if c:
+                    cmap[o["id"]["key"]] = c
+            return [n for n, t in zip(names, ticks) if t], colors_text(cmap)
 
         @app.callback([Output(k, "value") for k in STYLE_KEYS], Input("preset", "value"),
                       prevent_initial_call=True)
@@ -2415,13 +2434,21 @@ class RietApp:
         @app.callback(Output("graph", "figure"), Output("graph", "style"), Output("lib_status", "children"),
                       Input("version", "data"), Input("zoom", "data"),
                       Input({"type": "lib_tick", "key": ALL}, "value"),
-                      Input({"type": "lib_fac", "key": ALL}, "value"),
+                      Input({"type": "lib_fac", "key": ALL}, "value"), Input("show_ph", "value"),
                       *[Input(c, "value") for c in CONTROLS])
-        def update(_v, zoom, _t, _f, *vals):
-            s = self.gather(vals, zoom, ctx.inputs_list[2], ctx.inputs_list[3])
+        def update(_v, zoom, _t, _f, show_ph, *vals):
+            changed = {i["key"] for i in ctx.triggered_prop_ids.values()
+                       if isinstance(i, dict) and i.get("type") == "lib_tick"}
+            s = self.gather(vals, zoom, ctx.inputs_list[2], ctx.inputs_list[3], changed, show_ph)
             fig = build_figure(ds, s)
             return (fig, {"width": f"{fig.layout.width}px", "height": f"{fig.layout.height}px"},
                     "; ".join(self.library_status(s)))
+
+        @app.callback(Output("title", "placeholder"), Input("version", "data"), Input("pattern", "value"),
+                      Input("title_file", "value"))
+        def title_hint(_v, pattern, title_file):
+            """The Title box shows the file name it stands for while it is blank."""
+            return file_title(ds, {"pattern": pattern}) if is_on(title_file) else ""
 
     def sync_colour(self, key):
         """The colour box and its picker follow each other; a typed name shows as its hex in the picker."""
@@ -2436,43 +2463,54 @@ class RietApp:
             return no_update, (h if h and h != picked else no_update)
 
     def library_status(self, s):
-        """The PXRD library status line: the highlighted entry and the count ticked, then any errors."""
+        """The PXRD library status line: only problems (entries that could not be loaded)."""
         ds = self.ds
-        libs, specs = ds.library(s), lib_specs(s)
-        msgs = list(ds.lib_errors)
-        if libs and is_on(s.get("lib_show")):
-            cur, on = lib_current(s), set(s.get("lib_on") or [])
-            lp = next((p for p in libs if p.spec == cur), None)
-            n_on = sum(1 for p in libs if p.spec in on)
-            how = (f" (at {setting(s, 'lib_view_pct'):g}% of the view)"
-                   if lp and lp.spec not in on and setting(s, "lib_view_pct") > 0 else "")
-            msgs.insert(0, (f"Highlighted {specs.index(cur) + 1} of {len(specs)}: {lp.label}{how}, " if lp else "")
-                        + f"{n_on} ticked")
-        return msgs
+        ds.library(s)
+        return list(ds.lib_errors)
 
     # ---- callbacks: the PXRD library list ------------------------------------------------------
+    def pattern_at(self, pidx):
+        """Pattern number pidx of the file shown (the first if blank; the last if past the end),
+        or None if it has none."""
+        pats = self.ds.patterns
+        return pats[min(pidx or 0, len(pats) - 1)] if pats else None
+
+    def lib_folder(self, ldir):
+        """The library folder: the one typed in the sidebar, else the one the plotter was opened with."""
+        return lib_dir_of({"lib_dir": ldir}) or self.ds.lib_dir
+
     def library_rows(self, text, ldir, pos):
         """One row per entry: tick box and label (the current entry highlighted), and a scale box
         shown while ticked."""
         from dash import dcc, html
         s = {"lib_ids": text, "lib_pos": pos, "lib_dir": ldir}
         labels = {p.spec: p.label for p in self.ds.library(s)}
-        cur, rows = lib_current(s), []
-        for sp in lib_specs(s):
+        cur, rows, specs = lib_current(s), [], lib_specs(s)
+        shown = specs[:LIB_MAX_ROWS] + ([cur] if cur in specs[LIB_MAX_ROWS:] else [])
+        for sp in shown:
             k, on = self.lib_key(sp), sp in self.lib_mem["on"]
             rows.append(html.Div(id={"type": "lib_row", "key": k}, style=_row_style(sp == cur), children=[
                 dcc.Checklist(id={"type": "lib_tick", "key": k}, value=["on"] if on else [],
                               options=[{"label": labels.get(sp, f"{os.path.basename(sp)} (not loaded)"),
                                         "value": "on"}],
                               style={"flex": "1"}, inputStyle={"marginRight": "4px"}),
+                *([html.Span(self.lib_scores[sp][0], title=self.lib_scores[sp][1],
+                             style={"margin": "0 4px", **GREY})] if sp in self.lib_scores else []),
                 html.Span(title="height factor on the entry's own scale (1 = as found)", children=dcc.Input(
                     id={"type": "lib_fac", "key": k}, type="number", min=0, step=0.1, debounce=True,
                     value=self.lib_mem["scale"].get(sp, 1.0), style=_fac_style(on)))]))
-        return rows or _note("No entries yet: search, then pick a match or Add all.")
+        if len(specs) > len(shown):
+            rows.append(_note(f"... and {len(specs) - len(shown)} more entries, not shown (at most "
+                              f"{LIB_MAX_ROWS} rows): ◀ ▶ still step through them; Delete unticked or "
+                              f"Delete look-alikes shortens the list."))
+        return rows or _note("No entries yet: search the library and pick a match or Add all, "
+                             "or read or find peaks.")
 
     def library_callbacks(self):
+        """The entries list: search matches, its rows, the highlighted entry, and every edit of it
+        (add, clear, keep ticked, delete look-alikes, step, tick all)."""
         from dash import ALL, MATCH, Input, Output, State, ctx, no_update
-        app, ds, mem = self.app, self.ds, self.lib_mem
+        app, mem = self.app, self.lib_mem
 
         @app.callback(Output("lib_hits", "options"), Output("lib_hits", "placeholder"),
                       Input("lib_query", "value"), State("lib_dir", "value"))
@@ -2481,19 +2519,31 @@ class RietApp:
             if not (q or "").strip():
                 return [], HITS_HINT
             try:
-                hits = search_library(lib_dir_of({"lib_dir": ldir}) or ds.lib_dir, q)
+                hits = search_library(self.lib_folder(ldir), q, limit=None)   # all: counted once
             except Exception as e:                      # noqa: BLE001 - no library: no matches
                 return [], f"No library: {e}"
             if not hits:
                 return [], f"No matches for '{q.strip()}'"
-            n = f"{len(hits)}+" if len(hits) >= 50 else str(len(hits))
-            more = f"   (1 of {n}: open the list, or Add all)" if len(hits) > 1 else "   (pick it to add)"
+            total, hits = len(hits), hits[:HITS_LISTED]
+            if total > HITS_LISTED:
+                more = f"   (1 of {total}; the first {HITS_LISTED} are listed and added by Add all)"
+            else:
+                more = f"   (1 of {total}: open the list, or Add all)" if total > 1 else "   (pick it to add)"
             return [{"label": lab, "value": eid} for eid, lab in hits], hits[0][1] + more
+
+        @app.callback(Output("lib_add_all", "disabled"),
+                      Output("lib_score_add", "disabled", allow_duplicate=True),
+                      Input("lib_query", "value"), prevent_initial_call="initial_duplicate")
+        def lib_search_buttons(q):
+            """Add all and Score search are greyed out until there is a search."""
+            off = not (q or "").strip()
+            busy = self.job is not None and self.job.alive
+            return off, off or busy
 
         @app.callback(Output("lib_rows", "children"),
                       Input("lib_ids", "value"), Input("lib_dir", "value"), Input("version", "data"),
-                      State("lib_pos", "value"))
-        def lib_rows(text, ldir, _v, pos):
+                      Input("lib_scored", "data"), State("lib_pos", "value"))
+        def lib_rows(text, ldir, _v, _s, pos):
             return self.library_rows(text, ldir, pos)
 
         @app.callback(Output({"type": "lib_row", "key": ALL}, "style"), Input("lib_pos", "value"),
@@ -2512,40 +2562,240 @@ class RietApp:
                       Input("lib_hits", "value"), Input("lib_add_all", "n_clicks"), Input("lib_add", "data"),
                       Input("lib_clear", "n_clicks"), Input("lib_prev", "n_clicks"), Input("lib_next", "n_clicks"),
                       Input("lib_tick_all", "n_clicks"), Input("lib_untick_all", "n_clicks"),
-                      Input("lib_keep", "n_clicks"),
+                      Input("lib_keep", "n_clicks"), Input("lib_clear_peaks", "n_clicks"),
+                      Input("lib_dedupe", "n_clicks"),
                       State("lib_ids", "value"), State("lib_hits", "options"), State("lib_pos", "value"),
                       State({"type": "lib_tick", "key": ALL}, "value"), prevent_initial_call=True)
-        def lib_edit(hit, _a, added, _c, _p, _n, _ta, _ua, _k, text, hits, pos, ticks):
-            """Add a picked match, every match or opened stick files (the first one added becomes
-            current, unticked); empty the list; keep only the ticked entries; step the current entry;
-            tick or untick them all."""
+        def lib_edit(hit, _a, added, _c, _p, _n, _ta, _ua, _k, _cp, _dd, text, hits, pos, ticks):
+            """Add a picked match, every match, or files read (the first one added becomes the
+            current entry, unticked); Clear entries / Clear peaks; Delete unticked; Delete
+            look-alikes (the scoring's alternatives, unless ticked); step the current entry; tick or
+            untick them all."""
             trig, keep = ctx.triggered_id, no_update
             specs = lib_specs({"lib_ids": text})
-            n_rows = len(ctx.outputs_list[3])
-            same = [no_update] * n_rows              # a wildcard output takes one value per row
-            if trig == "lib_clear":
-                mem["on"].clear()
-                mem["scale"].clear()
-                return "", None, 1, [[]] * n_rows
-            if trig == "lib_keep":
-                on = {self.lib_keys.get(s["id"]["key"]) for s, v in zip(ctx.states_list[3], ticks) if v}
-                kept = [ln for ln in (text or "").splitlines() if ln.strip() in on]
-                if len(kept) == len(specs):
+            same = [no_update] * len(ctx.outputs_list[3])     # a wildcard output takes one value per row
+
+            def drop(gone):
+                if not gone:
                     return keep, keep, keep, same
-                return "\n".join(kept), None, 1, same
+                mem["on"] -= gone
+                for s in gone:
+                    mem["scale"].pop(s, None)
+                return without(specs, gone), None, 1, same
+
+            if trig == "lib_clear":                     # Clear entries: the peak lists stay
+                return drop({s for s in specs if not is_peak_spec(s)})
+            if trig == "lib_clear_peaks":
+                return drop({s for s in specs if is_peak_spec(s)})
+            if trig == "lib_dedupe":
+                return drop({s for s in specs if s in self.lib_alts and s not in mem["on"]})
+            if trig == "lib_keep":                      # the record, not the boxes: rows past
+                return drop({s for s in specs if s not in mem["on"]})   # LIB_MAX_ROWS have none
             if trig in ("lib_prev", "lib_next"):
                 n, p = max(len(specs), 1), lib_pos_of({"lib_pos": pos})
                 if p < 1:                                # none highlighted: start at the first or last
                     return keep, keep, (n if trig == "lib_prev" else 1), same
                 return keep, keep, ((p - 1 + (-1 if trig == "lib_prev" else 1)) % n) + 1, same
             if trig in ("lib_tick_all", "lib_untick_all"):
-                return keep, keep, keep, [["on"] if trig == "lib_tick_all" else []] * n_rows
+                if trig == "lib_tick_all":
+                    mem["on"] |= set(specs)
+                else:
+                    mem["on"] -= set(specs)
+                return keep, keep, keep, [["on"] if trig == "lib_tick_all" else []] * len(same)
             items = {"lib_hits": [hit] if hit else [], "lib_add_all": [o["value"] for o in hits or []],
                      "lib_add": (added or {}).get("items", [])}.get(trig, [])
             if not items:
                 return keep, (None if hit else keep), keep, same
             new = add_lines(text, items)
             return new, None, lib_specs({"lib_ids": new}).index(items[0]) + 1, same
+
+    def peaks_callbacks(self):
+        """Read or find peaks: the peak lists found join the entries list (through lib_add)."""
+        from dash import Input, Output, State, ctx, no_update
+        ds = self.ds
+
+        @self.app.callback(Output("lib_add", "data", allow_duplicate=True), Output("pk_status", "children"),
+                           Input("pk_file", "n_clicks"), Input("pk_dir", "n_clicks"), Input("pk_find", "n_clicks"),
+                           State("pk_sub", "value"), State("pk_sig", "value"), State("pattern", "value"),
+                           prevent_initial_call=True)
+        def read_peaks(_f, _d, _p, sub, sig, pidx):
+            """Read or find peaks: read files (or every *_peaks.txt in a folder) or Find peaks in the pattern shown;
+            the files join the entries list (the first becomes the highlighted entry)."""
+            trig = ctx.triggered_id
+            if trig == "pk_find":
+                try:
+                    path, n = find_peaks_file(self.pattern_at(pidx), fnum(sig) or 5.0)
+                except Exception as e:                  # noqa: BLE001 - shown in the status line
+                    return no_update, f"Find peaks failed: {e}"
+                return {"items": [path], "t": time.time()}, f"Found {n} peaks: wrote {path}"
+            try:
+                got = ask_open_paths(ds.home, folder=trig == "pk_dir", filetypes=PEAK_TYPES,
+                                     title=("Read every *" + PEAKS_SUFFIX + " file in a folder" if trig == "pk_dir"
+                                            else "Read peak lists"))
+            except Exception as e:                      # noqa: BLE001 - no Tk on this machine
+                return no_update, f"No file dialog here ({e}); paste paths under 'Edit the list as text'."
+            if not got:
+                return no_update, no_update
+            if trig == "pk_dir":
+                files = peak_files(got[0], is_on(sub))
+                if not files:
+                    return no_update, (f"No *{PEAKS_SUFFIX} files in {got[0]}"
+                                       + (" or its subfolders" if is_on(sub) else ""))
+            else:
+                files = [os.path.abspath(p) for p in got]
+            return ({"items": files, "t": time.time()},
+                    f"Added {len(files)} peak list{'s' if len(files) > 1 else ''}")
+
+    def scoring_callbacks(self):
+        """Score entries and Score search (a ScoreJob thread; a 1 s timer shows its progress on the button
+        pressed and puts the result in the list when it is done), Stop, and Clear scores."""
+        from dash import ALL, Input, Output, State, ctx, no_update
+        app, mem = self.app, self.lib_mem
+        hide = {"display": "none"}
+
+        @app.callback(Output("lib_job_tick", "disabled"),
+                      Output("lib_score", "disabled", allow_duplicate=True),
+                      Output("lib_score_add", "disabled", allow_duplicate=True),
+                      Output("pk_status", "children", allow_duplicate=True),
+                      Input("lib_score", "n_clicks"), Input("lib_score_add", "n_clicks"),
+                      State("lib_query", "value"), State("lib_ids", "value"), State("lib_dir", "value"),
+                      State("pattern", "value"), State("pk_sig", "value"), State("lib_best", "value"),
+                      State("lib_rounds", "value"), prevent_initial_call=True)
+        def lib_score_start(_s, _a, q, text, ldir, pidx, sig, best, rounds):
+            """Score entries: the listed entries. Score search: Find peaks with the threshold given,
+            then every match of the search with the listed entries (the screen uses the same
+            threshold); the peaks join the list at the top, unticked; of the matches only the
+            best `best` look-alike groups are listed (one entry each)."""
+            refuse = lambda msg: (no_update, no_update, no_update, msg)      # noqa: E731
+            if self.job and self.job.alive:
+                return refuse("Scoring is already running.")
+            pat, lib = self.pattern_at(pidx), self.lib_folder(ldir)
+            specs, first, note, sig_mult = lib_specs({"lib_ids": text}), [], "", None
+            keep, nbest = list(specs), None
+            if ctx.triggered_id == "lib_score_add":
+                if not (q or "").strip():
+                    return refuse("Score search: type a search (e.g. Zr-Mo-O, or Al-O; Zn-O) under "
+                                  "Search library first.")
+                try:
+                    hits = search_library(lib, q, limit=None)
+                except Exception as e:                  # noqa: BLE001 - no library
+                    return refuse(f"Score search: no library: {e}")
+                if not hits:
+                    return refuse(f"Score search: no matches for '{q.strip()}'")
+                nbest = max(1, int(fnum(best) or 50))
+                sig_mult = fnum(sig) or 5.0
+                try:
+                    path, n = find_peaks_file(pat, sig_mult)
+                    first, note = [os.path.abspath(path)], f" Found {n} peaks ({sig_mult:g} σ)."
+                except Exception as e:                  # noqa: BLE001 - scoring goes on without the list
+                    note = f" (Find peaks failed: {e})"
+                specs = lib_specs({"lib_ids": add_lines(text, first + [eid for eid, _ in hits])})
+            self.job = ScoreJob(pat, lib, specs, sig_mult, first, note,
+                                button="add" if ctx.triggered_id == "lib_score_add" else "score",
+                                best=nbest, keep=keep + first,
+                                rounds=min(max(int(fnum(rounds) or 3), 1), 20)).start()
+            return False, True, True, ""
+
+        @app.callback(Output("lib_ids", "value", allow_duplicate=True),
+                      Output("lib_pos", "value", allow_duplicate=True),
+                      Output("lib_scored", "data"), Output("pk_status", "children", allow_duplicate=True),
+                      Output({"type": "lib_tick", "key": ALL}, "value", allow_duplicate=True),
+                      Output("lib_score_extras", "style"),
+                      Output("lib_job_tick", "disabled", allow_duplicate=True),
+                      Output("lib_score", "disabled", allow_duplicate=True),
+                      Output("lib_score_add", "disabled", allow_duplicate=True),
+                      Output("lib_score", "children"), Output("lib_score_add", "children"),
+                      Output("lib_stop", "style"), Output("lib_stop_add", "style"),
+                      Input("lib_job_tick", "n_intervals"), State("lib_query", "value"), prevent_initial_call=True)
+        def lib_score_tick(_n, q):
+            """While the job runs: its progress (stage: done/total and seconds) on the button
+            pressed, and Stop beside it. When it is done: the list reordered best first, the picks
+            ticked (the tick boxes are set here too, so the redraw that the reorder triggers sees
+            them), the scores shown."""
+            job, keep = self.job, [no_update] * len(ctx.outputs_list[4])
+            idle = (True, False, not (q or "").strip(), "Score entries", "Score search", hide, hide)
+            if job is None:
+                return (no_update,) * 4 + (keep, no_update) + idle
+            if job.alive:
+                lab = f"{job.label or 'starting'} ({job.elapsed})"
+                buttons = ("Score entries", lab, hide, {}) if job.button == "add" else (lab, "Score search", {}, hide)
+                return (no_update,) * 4 + (keep, no_update, False, True, True) + buttons
+            self.job = None
+            if job.error:
+                return (no_update,) * 3 + (job.error, keep, no_update) + idle
+            _, ticked, info, note, alts = job.result
+            self.lib_scores, self.lib_alts = info, set(alts)
+            mem["on"] = set(ticked)
+            rows = [self.lib_keys.get(o["id"]["key"]) for o in ctx.outputs_list[4]]
+            return (("\n".join(job.order()), 1, time.time(),
+                     f"{note} ({job.elapsed}). Hover a score for its details.{job.note}",
+                     [["on"] if sp in mem["on"] else [] for sp in rows], {"display": "inline-flex", "gap": "4px"})
+                    + idle)
+
+        @app.callback(Output("pk_status", "children", allow_duplicate=True),
+                      Input("lib_stop", "n_clicks"), Input("lib_stop_add", "n_clicks"), prevent_initial_call=True)
+        def lib_score_stop(_s, _a):
+            if self.job:
+                self.job.stop()
+                return "Stopping…"
+            return no_update
+
+        @app.callback(Output("lib_scored", "data", allow_duplicate=True),
+                      Output("lib_score_extras", "style", allow_duplicate=True),
+                      Output("pk_status", "children", allow_duplicate=True),
+                      Input("lib_unscore", "n_clicks"), prevent_initial_call=True)
+        def lib_unscore(_n):
+            self.lib_scores, self.lib_alts = {}, set()
+            return time.time(), hide, ""
+
+    # ---- callbacks: Run Rietveld --------------------------------------------------------------------
+    def rietveld_callbacks(self):
+        """Write Rietveld job: a /topasaid-build job for the ticked library entries."""
+        from dash import Input, Output, State
+        ds, mem = self.ds, self.lib_mem
+
+        @self.app.callback(Output("rr_status", "children"), Output("rr_cmd", "children"),
+                           Output("rr_cmd_row", "style"),
+                           Input("rr_write", "n_clicks"), State("rr_inst", "value"), State("rr_slits", "value"),
+                           State("rr_data", "value"), State("lib_ids", "value"), State("lib_dir", "value"),
+                           State("pattern", "value"), prevent_initial_call=True)
+        def rr_write(_n, inst, slits, data, text, ldir, pidx):
+            refuse = lambda msg: (msg, "", {"display": "none"})                 # noqa: E731
+            pat = self.pattern_at(pidx)
+            data = (data or "").strip().strip('"') or (data_file_of(pat, ds.inp) if pat else None)
+            if not data or not os.path.isfile(data):
+                return refuse("No data file: type its path under Data file." if not data
+                              else f"No such data file: {data}")
+            if not inst:
+                return refuse("Pick the instrument.")
+            ids = [s for s in lib_specs({"lib_ids": text}) if s in mem["on"] and not is_tick_file(s)]
+            if not ids:
+                return refuse("Tick the library entries to refine first (stick and peak files cannot be refined).")
+            try:
+                cifs = lib_cifs(self.lib_folder(ldir), ids)
+            except Exception as e:                      # noqa: BLE001 - no library
+                return refuse(f"No library: {e}")
+            missing = [i for i in ids if i not in cifs]
+            if missing:
+                return refuse(f"No CIF in the library for {', '.join(missing)}")
+            needs = dict(instruments()).get(inst)
+            lam = getattr(pat, "lam", None) if needs else None
+            if needs and not lam:
+                return refuse(f"{inst} needs a wavelength, and the pattern shown has none.")
+            path = write_rietveld_job(ds.home, os.path.abspath(data), inst, slits, [cifs[i] for i in ids], lam)
+            return (f"Wrote {path} ({len(ids)} phase{'s' if len(ids) > 1 else ''}). Paste this into "
+                    "Claude to build and run the refinement:", f'/topasaid-build "{path}"', {"marginTop": "2px"})
+
+    def help_callbacks(self):
+        """Show the manual beside the plot, or hide it."""
+        from dash import Input, Output, State, ctx
+
+        @self.app.callback(Output("help_panel", "style"), Output("help_btn", "children"),
+                           Input("help_btn", "n_clicks"), Input("help_close", "n_clicks"),
+                           State("help_panel", "style"), prevent_initial_call=True)
+        def help_toggle(_n, _c, style):
+            show = ctx.triggered_id == "help_btn" and (style or {}).get("display") == "none"
+            return (HELP_STYLE if show else HELP_STYLE_HIDDEN), ("Hide the manual" if show else "Show the manual")
 
     # ---- callbacks: save and export --------------------------------------------------------------
     def save_callbacks(self):
@@ -2556,10 +2806,10 @@ class RietApp:
                       Input("save", "n_clicks"), Input("export", "n_clicks"), Input("save_defaults", "n_clicks"),
                       State("export_name", "value"), State("zoom", "data"),
                       State({"type": "lib_tick", "key": ALL}, "value"),
-                      State({"type": "lib_fac", "key": ALL}, "value"),
+                      State({"type": "lib_fac", "key": ALL}, "value"), State("show_ph", "value"),
                       *[State(c, "value") for c in CONTROLS], prevent_initial_call=True)
-        def save_or_export(_s, n_exp, _d, fname, zoom, _t, _f, *vals):
-            s = self.gather(vals, zoom, ctx.states_list[2], ctx.states_list[3])
+        def save_or_export(_s, n_exp, _d, fname, zoom, _t, _f, show_ph, *vals):
+            s = self.gather(vals, zoom, ctx.states_list[2], ctx.states_list[3], show_ph=show_ph)
             if ctx.triggered_id == "save_defaults":
                 save_user_defaults(s)
                 return f"Saved as your defaults ({USER_DEFAULTS})", no_update
@@ -2576,7 +2826,7 @@ class RietApp:
                                       "scale": 1.0 if ext == "svg" else float(s["dpi"]) / 96.0,
                                       "dpi": float(s["dpi"])}
             try:
-                how = export_figure(build_figure(ds, s), path, s)
+                how = export_figure(build_figure(ds, s), path, with_title(ds, s))
             except Exception as e:                # noqa: BLE001
                 return f"Export failed: {e}", no_update
             return f"Wrote {fname} via {how}", no_update
@@ -2601,6 +2851,95 @@ class RietApp:
             except OSError as e:
                 return f"Export failed: {e}"
             return f"Wrote {os.path.basename(d['req']['path'])} (browser render)"
+
+        @app.callback(Output("export_status", "children", allow_duplicate=True),
+                      Output("export_all_req", "data"),
+                      Input("export_all", "n_clicks"), State("zoom", "data"),
+                      State({"type": "lib_tick", "key": ALL}, "value"),
+                      State({"type": "lib_fac", "key": ALL}, "value"), State("show_ph", "value"),
+                      State("phases", "options"),
+                      *[State(c, "value") for c in CONTROLS], prevent_initial_call=True)
+        def export_all(n, zoom, _t, _f, show_ph, ph_opts, *vals):
+            """Every model of the Model list (else the file shown) -> one figure each, with the
+            current settings, rendered to PNG by the page (export_all_img)."""
+            s = self.gather(vals, zoom, ctx.states_list[1], ctx.states_list[2], show_ph=show_ph)
+            try:
+                jobs = self.all_model_figures(s, ph_opts)
+            except Exception as e:                # noqa: BLE001 - shown in the status line
+                return f"Export all failed: {e}", no_update
+            if not jobs:
+                return "Export all: no .riet file shown or in the Model list", no_update
+            return (f"Rendering {len(jobs)} PNG{'s' if len(jobs) > 1 else ''}…",
+                    {"n": n, "scale": float(s["dpi"]) / 96.0, "dpi": float(s["dpi"]), "jobs": jobs})
+
+        app.clientside_callback(
+            """async function(req) {
+                if (!req || !req.jobs) { return window.dash_clientside.no_update; }
+                var out = [];
+                var div = document.createElement('div');
+                div.style.position = 'absolute'; div.style.left = '-10000px'; div.style.top = '0';
+                document.body.appendChild(div);
+                try {
+                    for (var i = 0; i < req.jobs.length; i++) {
+                        var j = req.jobs[i], L = j.fig.layout;
+                        try {
+                            await Plotly.newPlot(div, j.fig.data, L, {staticPlot: true});
+                            var u = await Plotly.toImage(div, {format: 'png', width: L.width,
+                                                               height: L.height, scale: req.scale});
+                            out.push({path: j.path, url: u});
+                        } catch (e) { out.push({path: j.path, error: String(e)}); }
+                        Plotly.purge(div);
+                    }
+                } finally { document.body.removeChild(div); }
+                return {n: req.n, dpi: req.dpi, images: out};
+            }""",
+            Output("export_all_img", "data"), Input("export_all_req", "data"), prevent_initial_call=True)
+
+        @app.callback(Output("export_status", "children", allow_duplicate=True),
+                      Input("export_all_img", "data"), prevent_initial_call=True)
+        def write_all_images(d):
+            if not d or not d.get("images"):
+                return "Export all failed: no images from the browser"
+            done, bad = [], []
+            for im in d["images"]:
+                try:
+                    if im.get("error"):
+                        raise RuntimeError(im["error"])
+                    write_data_url(im["url"], im["path"], d.get("dpi"))
+                    done.append(im["path"])
+                except Exception as e:            # noqa: BLE001 - reported per file
+                    bad.append(f"{os.path.basename(im['path'])}: {e}")
+            where = os.path.dirname(done[0]) if done and len({os.path.dirname(p) for p in done}) == 1 \
+                else "next to each .riet"
+            msg = f"Wrote {len(done)} PNG{'s' if len(done) != 1 else ''} ({where})"
+            return msg + ("; failed: " + "; ".join(bad) if bad else "")
+
+    def all_model_figures(self, s, ph_opts):
+        """[{'path': <riet folder>/<riet stem>.png, 'fig': plotly JSON}] for every model of the Model
+        list, or the file shown when there is no list. Settings s as on screen; a phase unticked on
+        screen stays off in every model that has it, other phases are drawn; each title (when the
+        Title box is blank) is the model's own file name."""
+        import copy
+        import json
+        import plotly.io as pio
+        models, _ = self.models_now()
+        paths = [m["path"] for m in models] or ([self.ds.riet] if self.ds.riet else [])
+        shown = {o["value"] for o in (ph_opts or [])}
+        off = shown - set(s.get("phases") or shown)
+        own = os.path.normcase(os.path.abspath(self.ds.source or ""))
+        jobs = []
+        for p in paths:
+            if os.path.normcase(os.path.abspath(p)) == own:
+                d = self.ds
+            else:
+                d = copy.copy(self.ds)                # shares the library cache; own patterns
+                d.open(p)
+            names = [ph.name for pat in d.patterns for ph in pat.phases]
+            st = dict(s, phases=[n for n in names if n not in off])
+            fig = build_figure(d, with_title(d, st))
+            jobs.append({"path": os.path.splitext(os.path.abspath(p))[0] + ".png",
+                         "fig": json.loads(pio.to_json(fig, validate=False))})
+        return jobs
 
 
 KEEP = object()          # zoom_from_relayout: leave this range box as it is
@@ -2674,11 +3013,14 @@ def free_port(start):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("inp", nargs="?", help="a " + FIT_EXT + " file written by the RP_ macros, the .inp that "
+    ap.add_argument("inp", nargs="?", help="a " + FIT_EXT + " file written by the Rietveld_Plot_ macros, the .inp that "
                                            "calls them, or a plain .xy/.xye/.raw pattern; omit for library "
                                            "sticks only")
     ap.add_argument("--lib", nargs="+", metavar="ID", help="library entry ids to overlay as sticks")
     ap.add_argument("--sticks", nargs="+", metavar="FILE", help="stick files (h k l m d 2Th I) to overlay")
+    ap.add_argument("--peaks", nargs="+", metavar="FILE",
+                    help="peak lists to overlay: peak_search.py's <stem>" + PEAKS_SUFFIX + ", or 2θ / 2θ I / "
+                         "d I columns (with a '# d' line)")
     ap.add_argument("--lib-dir", metavar="DIR", help=f"library folder (default ${LIB_ENV})")
     ap.add_argument("--wavelength", type=float, metavar="A",
                     help="wavelength of a plain .xy pattern, or for sticks only (Å)")
@@ -2694,8 +3036,9 @@ def main():
                     help="renderer for --export (default: headless Chrome/Edge; matplotlib is the fallback)")
     ap.add_argument("--list", action="store_true", help="print what was found and exit")
     a = ap.parse_args()
+    a.sticks = (a.sticks or []) + (a.peaks or []) or None     # both kinds are files in the library list
     if not a.inp and not (a.lib or a.sticks):
-        ap.error("give an .inp or data file, or --lib/--sticks for library sticks only")
+        ap.error("give an .inp or data file, or --lib/--sticks/--peaks for sticks only")
 
     st = load_settings(a.inp, a.settings)
     if a.lib or a.sticks:
@@ -2709,11 +3052,11 @@ def main():
     parse_set(a.set, st)
     wavelength = a.wavelength
     if wavelength is None and not a.inp and a.sticks and not a.lib:   # sticks only, from files
-        wavelength = next((lp.lam for lp in (LibPhase.from_tick_file(f) for f in a.sticks) if lp.lam), None)
+        wavelength = next((lp.lam for lp in (load_lib_file(f) for f in a.sticks) if lp.lam), None)
     try:
         ds = Dataset(a.inp, wavelength=wavelength, lib_dir=lib_dir_of(st))
     except (OSError, ValueError) as e:
-        raise SystemExit(f"plot_rietveld: {e}")
+        raise SystemExit(f"rietveld_plotter: {e}")
 
     if a.list:
         for i, p in enumerate(ds.patterns):
@@ -2728,6 +3071,10 @@ def main():
             for lp in (fb.lib if fb else []):
                 link = f", linked to {lp.linked.name}" if lp.linked is not None else ""
                 n_in = int(((lp.rel > 0) & (lp.rel >= setting(st, "lib_min_rel"))).sum())
+                if getattr(lp, "peaks", False):
+                    src = "peak search of this pattern" if lp.own else "peak list"
+                    print(f"   peaks   {lp.label:28s} {n_in} peaks in range ({src})")
+                    continue
                 lam = f", simulated at {lp.lam:.5f} A" if lp.lam else ""
                 print(f"   library {lp.label:28s} {n_in} sticks in range{lam}{link}")
             for w in p.warnings:
@@ -2737,7 +3084,7 @@ def main():
         return
     if a.export or a.html:
         for out in filter(None, [a.export, a.html]):
-            how = export_figure(build_figure(ds, st), out, st, a.engine)
+            how = export_figure(build_figure(ds, st), out, with_title(ds, st), a.engine)
             print(f"wrote {out} ({how})")
         return
     run_app(ds, st, free_port(a.port), not a.no_browser)

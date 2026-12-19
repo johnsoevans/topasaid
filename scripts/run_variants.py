@@ -14,11 +14,12 @@ The original .inp is never modified. For every variant the runner:
     `Create_hklm_d_Th2_IScaled_file`, `Out_CIF_STR`), since the comparison
     needs only the numbers in the table -- pass `keep_outputs=True` to write
     them instead, under per-variant filenames
-  - always gives the RP_ macro calls (`RP_Pattern`, `RP_Phase`, `RP_Cell`,
-    `RP_Str`) per-variant absolute file names in the workdir, named like the
+  - always gives the plot macro calls (`Rietveld_Plot_Pattern`, `Rietveld_Plot_Phase`,
+    `Rietveld_Plot_Str`, `Rietveld_Plot_hkl`, and the older `RP_Pattern`, `RP_Phase`, `RP_Cell`, `RP_Str`)
+    per-variant absolute file names in the workdir, named like the
     variant's .inp (`v_<basestem>_<name>.riet`; a second distinct file `_2`, ...),
     applied after the transform (so a phase the transform adds writes there too):
-    variants never overwrite each other's .riet, and each opens in plot_rietveld.py
+    variants never overwrite each other's .riet, and each opens in rietveld_plotter.py
   - writes `<workdir>/v_<basestem>_<name>.inp`, runs tc.exe, and scrapes the result.
     With `timeout=` (seconds), a run that takes longer is killed and
     reported as a failed row.
@@ -68,16 +69,34 @@ import topas_install
 C_MATRIX_RE = re.compile(r"C_matrix_normalized\s*\{.*?\n\}", re.S)
 XDD_RE = re.compile(r"^(\s*xdd\s+)(\"[^\"]+\"|\S+)", re.M)
 NPAR_RE = re.compile(r"Num independent parameters:\s*(\d+)")
-LIMIT_RE = re.compile(r"^\s*(?:\S+\s+)*?([A-Za-z_]\w*)[^\n]*_LIMIT_(?:MIN|MAX)_", re.M)
+LIMIT_LINE_RE = re.compile(r"^[^\n]*_LIMIT_(?:MIN|MAX)_[^\n]*$", re.M)
+
+
+def limit_names(out_text):
+    """Names of the parameters TOPAS tagged _LIMIT_MIN_/_LIMIT_MAX_ in an .out: on each tagged
+    line, the last name before the value ('prm csl_x 9197.3`_..._LIMIT_MIN_10' -> csl_x;
+    'a lp_a 5.1`...' -> lp_a; 'a 5.1`...' -> a), skipping the keywords prm and local."""
+    names = set()
+    for line in LIMIT_LINE_RE.findall(out_text):
+        words = []
+        for tok in line.split():
+            tok = tok.lstrip("!@")
+            if not re.match(r"[A-Za-z_]\w*$", tok):
+                break                                   # the value: names come before it
+            if tok not in ("prm", "local"):
+                words.append(tok)
+        if words:
+            names.add(words[-1])
+    return sorted(names)
 
 # Output-writing macros whose filename argument is rewritten per variant.
 OUTPUT_MACROS = ("Out_X_Yobs", "Out_X_Ycalc", "Out_X_Difference",
                  "Create_hklm_d_Th2_Ip_file", "Create_hklm_d_Th2_IScaled_file",
                  "Out_CIF_STR")
 
-# RP_ plot macros (topasaid_macros.inc): file name is a literal, usually quoted,
-# string that plot_rietveld.py reads back from the .inp.
-RP_RE = re.compile(r'\b(RP_Pattern|RP_Phase|RP_Cell|RP_Str)\(\s*("([^"]*)"|[^)\s]*)\s*\)')
+# Rietveld_Plot_ macros and their older RP_ names (topasaid_macros.inc): file name is a
+# literal, usually quoted, string that rietveld_plotter.py reads back from the .inp.
+RP_RE = re.compile(r'\b((?:Rietveld_Plot|RP)_(?:Pattern|Phase|Cell|Str|hkl))\(\s*("([^"]*)"|[^)\s]*)\s*\)')
 
 
 # --------------------------------------------------------------------------
@@ -176,7 +195,7 @@ class VariantRunner:
         return self
 
     def _rp_calls(self, text, name):
-        """RP_Pattern/RP_Phase calls with per-variant absolute file names, named like the
+        """Plot macro calls (Rietveld_Plot_* / RP_*) with per-variant absolute file names, named like the
         variant's .inp: the first distinct file v_<stem>_<name><ext>, later ones _2, _3, ...
         Calls that shared a file still share one."""
         files = []
@@ -208,8 +227,8 @@ class VariantRunner:
                 # can share a line with something that must survive.
                 text = re.sub(re.escape(macro) + r"\([^)]*\)", "", text)
         text = transform(text)
-        # after the transform, so an RP_ call the transform adds (e.g. an appended phase's
-        # RP_Phase) writes to this variant's file too, not to the base's
+        # after the transform, so a plot macro call the transform adds (e.g. an appended
+        # phase's Rietveld_Plot_Str) writes to this variant's file too, not to the base's
         text = self._rp_calls(text, name)
         # Scratch name carries the base file's stem, so two runners sharing one
         # workdir don't overwrite each other's variants (notably the 'base' row).
@@ -235,7 +254,7 @@ class VariantRunner:
         out_text = open(out_path, encoding="utf-8").read()
         rwp = re.search(r"\br_wp\s+([\d.eE+-]+)", out_text)
         gof = re.search(r"\bgof\s+([\d.eE+-]+)", out_text)
-        limits = sorted(set(LIMIT_RE.findall(out_text)))
+        limits = limit_names(out_text)
         return {"name": name, "error": None, "inp": path, "out": out_path,
                 "rwp": float(rwp.group(1)) if rwp else None,
                 "gof": float(gof.group(1)) if gof else None,

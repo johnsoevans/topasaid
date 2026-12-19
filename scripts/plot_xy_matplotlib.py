@@ -24,7 +24,7 @@ PNG), confirmed against the user's own stacking convention.
 Usage: same flags as plot_xy.py's overlay/diff/phases/ticks/stats options,
 output is PNG (or .jpg by extension) instead of HTML.
 
-    python plot_xy_matplotlib.py fit.riet -o fit.png       # RP_ macro output: Yobs/Ycalc/diff, ticks, Rwp/Rp/GoF
+    python plot_xy_matplotlib.py fit.riet -o fit.png       # Rietveld_Plot_ macro output: Yobs/Ycalc/diff, ticks, Rwp/Rp/GoF
     python plot_xy_matplotlib.py obs.xy calc.xy --labels "Yobs,Ycalc" --diff "Yobs,Ycalc" -o fit.png
     python plot_xy_matplotlib.py --phases "CeO2|obs.xy|calc.xy" --stats "Rwp=7.36%,GoF=2.40" -o fit.png
     python plot_xy_matplotlib.py obs.xy calc.xy --diff "Yobs,Ycalc" --ticks "CeO2|ticks.txt" -o fit.png --dpi 200
@@ -110,7 +110,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("xy_files", nargs="*",
                         help="one or more XY(E) data files to overlay (not used with --phases), or one or more "
-                        ".riet files written by the RP_ macros (not mixed with plain XY files)")
+                        ".riet files written by the Rietveld_Plot_ macros (not mixed with plain XY files)")
     parser.add_argument("-o", "--output", help="output image path, extension sets format (default: <first file>_xy_plot.png)")
     parser.add_argument("--title", help="plot title (default: the file name(s))")
     parser.add_argument("--labels", help="comma-separated series labels, parallel to xy_files")

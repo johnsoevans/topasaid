@@ -33,6 +33,11 @@ Usage
 -----
     python peak_search.py yobs.xy [options]        # see --help
 
+The peaks are printed and written to <pattern stem>_peaks.txt next to the pattern
+(overwritten if it exists; -o names another file). Its '#' header gives the source
+pattern (and the wavelength, with --wavelength); rietveld_plotter.py reads it as a
+peak list (PXRD library or peaks section, Read peaks).
+
 Threshold
 ---------
 Run at the default --sig-mult 5. A raised threshold drops real lines, including
@@ -252,6 +257,42 @@ def search(x, y, *, bkg_window=2.0, sig_mult=5.0, smooth_pts=9, min_width_pts=3,
     return cands, smooth_pts, strip_from
 
 
+PEAKS_SUFFIX = "_peaks.txt"
+PEAKS_HEADER = "# peaks from peak_search.py"
+
+
+def peaks_path(pattern_path):
+    """<pattern stem>_peaks.txt beside the pattern."""
+    import os
+    return os.path.splitext(os.path.abspath(pattern_path))[0] + PEAKS_SUFFIX
+
+
+def peaks_text(cands, *, source, step, smooth_used, sig_mult, strip_from=None, i_ratio=0.5,
+               wavelength=None):
+    """The peak file: '#' header (source pattern, wavelength if known, search settings,
+    column names), then one row per peak: pos2th height localbkg area flank."""
+    import os
+    lines = [PEAKS_HEADER, f"# source {os.path.abspath(source)}"]
+    if wavelength:
+        lines.append(f"# wavelength {wavelength:.6f}")
+    lines.append(f"# {os.path.basename(source)}: step={step:.5f} deg, smooth={smooth_used}, "
+                 f"sig_mult={sig_mult}, {len(cands)} candidate peaks")
+    if strip_from is not None:
+        lines.append(
+            f"# Ka2-stripped (Rachinger, r={i_ratio}) above {strip_from:.3f} deg; below "
+            f"that the predicted split is under 1.5 data steps and no strip was applied. "
+            f"Positions only -- refit on the ORIGINAL data.")
+    lines += [
+        "# pos2th      height      localbkg    area         flank",
+        "#   (use AREA as I in load xo I { }; flank < ~0.02 next to a much stronger",
+        "#    line is probably tail structure of that line -- inspect, do not auto-drop)",
+    ]
+    fl = flank_ratios(cands) if cands else []
+    lines += [f"{p:10.4f}  {h:10.2f}  {b:10.2f}  {a:12.3f}  {r:8.4f}"
+              for (p, h, b, a), r in zip(cands, fl)]
+    return "\n".join(lines) + "\n"
+
+
 def load_pattern(path, timeout=None):
     """Read a 2-column-or-more text pattern, or convert a binary one via TOPAS.
 
@@ -273,7 +314,8 @@ def load_pattern(path, timeout=None):
         data = np.loadtxt(path)
         return data[:, 0], data[:, 1]
 
-    xy = os.path.splitext(path)[0] + "_yobs.xy"
+    # absolute: tc.exe runs in a temporary folder, where a relative path would point
+    xy = os.path.splitext(os.path.abspath(path))[0] + "_yobs.xy"
     if not os.path.exists(xy):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import topas_install
@@ -337,7 +379,12 @@ def main(argv=None):
                          "high-2theta flank that the search may read as structure.")
     ap.add_argument("--bkg-percentile", type=float, default=10,
                     help="percentile taken as background within the window (default 10)")
-    ap.add_argument("-o", "--out", help="write to this file instead of stdout")
+    ap.add_argument("--wavelength", type=float,
+                    help="the pattern's wavelength (A), recorded in the file's header so the plotter "
+                         "can place the peaks on a pattern measured at another wavelength")
+    ap.add_argument("-o", "--out",
+                    help=f"peak file to write (default <pattern stem>{PEAKS_SUFFIX} next to the "
+                         f"pattern, overwritten if it exists)")
     args = ap.parse_args(argv)
 
     x, y = load_pattern(args.yobs_file)
@@ -351,31 +398,14 @@ def main(argv=None):
     )
 
     step = float(np.median(np.diff(x)))
-    lines = [
-        f"# {args.yobs_file}: step={step:.5f} deg, smooth={smooth_used}, "
-        f"sig_mult={args.sig_mult}, {len(cands)} candidate peaks",
-    ]
-    if strip_from is not None:
-        lines.append(
-            f"# Ka2-stripped (Rachinger, r={args.i_ratio}) above {strip_from:.3f} deg; below "
-            f"that the predicted split is under 1.5 data steps and no strip was applied. "
-            f"Positions only -- refit on the ORIGINAL data.")
-    lines += [
-        "# pos2th      height      localbkg    area         flank",
-        "#   (use AREA as I in load xo I { }; flank < ~0.02 next to a much stronger",
-        "#    line is probably tail structure of that line -- inspect, do not auto-drop)",
-    ]
-    fl = flank_ratios(cands)
-    lines += [f"{p:10.4f}  {h:10.2f}  {b:10.2f}  {a:12.3f}  {r:8.4f}"
-              for (p, h, b, a), r in zip(cands, fl)]
-    text = "\n".join(lines) + "\n"
-
-    if args.out:
-        with open(args.out, "w") as fh:
-            fh.write(text)
-        print(f"Wrote {len(cands)} candidate peaks to {args.out}")
-    else:
-        sys.stdout.write(text)
+    text = peaks_text(cands, source=args.yobs_file, step=step, smooth_used=smooth_used,
+                      sig_mult=args.sig_mult, strip_from=strip_from, i_ratio=args.i_ratio,
+                      wavelength=args.wavelength)
+    out = args.out or peaks_path(args.yobs_file)
+    with open(out, "w") as fh:
+        fh.write(text)
+    sys.stdout.write(text)
+    print(f"Wrote {len(cands)} candidate peaks to {out}")
 
 
 if __name__ == "__main__":

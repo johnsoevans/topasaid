@@ -5,26 +5,29 @@
 ' "#include topasaid_macros.inc" to local.inc, so every .inp can call these
 ' macros without its own #include. Defining a macro twice stops TOPAS, so an
 ' .inp must not also #include a copy of these macros.
-'
-' Macro names carry a prefix per feature (RP_ = Rietveld plot output).
 
-' --- RP_: one .riet text file per xdd for scripts/plot_rietveld.py ----------
-' Inside each xdd:              RP_Pattern("plot/<stem>.riet")
-' Inside each phase of that xdd, one call by phase type:
-'    str                        RP_Str("plot/<stem>.riet")    (RP_Cell + cell mass, density, r_bragg)
-'    hkl_Is                     RP_Cell("plot/<stem>.riet")   (RP_Phase + space group, cell, volume)
-'    xo_Is, d_Is (no cell)      RP_Phase("plot/<stem>.riet")
-' RP_Phase works in any phase (older .inp files use it everywhere).
-' Give every RP_ call of one xdd the same file, and each xdd its own file.
-' RP_Pattern starts (truncates) the file; each phase call appends a phase block,
-' so the .riet holds everything the plotter needs, without the .inp.
+' --- Rietveld_Plot_: one .riet text file per xdd for scripts/rietveld_plotter.py
+' Inside each xdd:              Rietveld_Plot_Pattern("plot/<stem>.riet")
+' Inside each phase of that xdd, the call named after its phase keyword:
+'    str                        Rietveld_Plot_Str("plot/<stem>.riet")
+'    hkl_Is                     Rietveld_Plot_hkl("plot/<stem>.riet")
+'    xo_Is, d_Is (no cell)      Rietveld_Plot_Phase("plot/<stem>.riet")
+' Rietveld_Plot_Str = Rietveld_Plot_Phase + space group, cell, volume, cell mass,
+' density and R_Bragg. Rietveld_Plot_hkl writes the same block (lower-case hkl,
+' as in topas.inc's Out_cf_hkl); in an hkl_Is phase cell mass and density are 0.
+' Rietveld_Plot_Phase works in any phase.
+' Give every call of one xdd the same file, and each xdd its own file.
+' Rietveld_Plot_Pattern starts (truncates) the file; each phase call appends a
+' phase block, so the .riet holds everything the plotter needs, without the .inp.
 ' The file name must be a literal string. The output folder must exist.
 ' The plotter computes the background as Ycalc - sum(phase contributions).
 ' Phases without a weight percent (hkl_Is etc.) report 0.
+' The "# RP_Pattern" / "# RP_Phase" block markers written into the .riet are
+' the file format: keep them as they are.
 
 ' Pattern block: fit statistics, wavelength (Lam), then X Yobs Ycalc weighting
 ' (weighting = 1/sigma^2 as used by TOPAS)
-macro RP_Pattern(file)
+macro Rietveld_Plot_Pattern(file)
 {
    out file
       Out_String("# riet 1\n")
@@ -46,7 +49,7 @@ macro RP_Pattern(file)
 }
 
 ' Phase block, appended: name, wt%, scale, phase profile, reflection list
-macro RP_Phase(file)
+macro Rietveld_Plot_Phase(file)
 {
    out file append
       Out_String("# RP_Phase phase\n")
@@ -75,10 +78,11 @@ macro RP_Phase(file)
    }
 }
 
-' RP_Phase + space group, cell (with esds) and volume: phases with a cell (hkl_Is, str)
-macro RP_Cell(file)
+' Rietveld_Plot_Phase + space group, cell (with esds), volume, cell mass (g/mol),
+' density (g/cm3, as cif.inc) and R_Bragg: phases with a cell (str, hkl_Is)
+macro Rietveld_Plot_Str(file)
 {
-   RP_Phase(file)
+   Rietveld_Plot_Phase(file)
    out file append
       Out(Get(sp_grp_char), "# space_group %s\n")
       Out(Get(a),  "# a %.6f\n")
@@ -95,14 +99,17 @@ macro RP_Cell(file)
       Out(Error(Get(ga)), "# ga_esd %.6f\n")
       Out(Get(cell_volume), "# volume %.6f\n")
       Out(Error(Get(cell_volume)), "# volume_esd %.6f\n")
-}
-
-' RP_Cell + cell mass (g/mol), density (g/cm3, as cif.inc) and R_Bragg: str phases
-macro RP_Str(file)
-{
-   RP_Cell(file)
-   out file append
       Out(Get(cell_mass), "# cell_mass %.6f\n")
       Out(1.6605402 Get(cell_mass) / Get(cell_volume), "# density %.6f\n")
       Out(Get(r_bragg), "# r_bragg %.6f\n")
 }
+
+' The same block, named for hkl_Is phases (Pawley, Le Bail)
+macro Rietveld_Plot_hkl(file) { Rietveld_Plot_Str(file) }
+
+' --- Older names, kept so existing .inp files still run ---------------------
+' RP_Cell (hkl_Is) and RP_Str (str) now both write the Rietveld_Plot_Str block.
+macro RP_Pattern(file) { Rietveld_Plot_Pattern(file) }
+macro RP_Phase(file)   { Rietveld_Plot_Phase(file) }
+macro RP_Cell(file)    { Rietveld_Plot_hkl(file) }
+macro RP_Str(file)     { Rietveld_Plot_Str(file) }

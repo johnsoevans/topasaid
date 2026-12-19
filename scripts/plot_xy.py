@@ -19,7 +19,7 @@ Usage:
     python plot_xy.py file.xy -o out.html
     python plot_xy.py file.xy --title "My pattern"
 
-    # a fit written by the RP_ macros: Yobs/Ycalc/diff, one hkl tick row per
+    # a fit written by the Rietveld_Plot_ macros: Yobs/Ycalc/diff, one hkl tick row per
     # phase and Rwp/Rp/GoF, all from the one file (one .riet per xdd; several
     # .riet files overlay, each pattern in its own Yobs colour):
     python plot_xy.py fit.riet                       # -> fit_xy_plot.html
@@ -997,7 +997,7 @@ def read_riet(path):
 
 
 def build_riet_plot(riet_paths):
-    """'.riet' files (one per xdd, written by the RP_ macros) -> (series, ticks, stats).
+    """'.riet' files (one per xdd, written by the Rietveld_Plot_ macros) -> (series, ticks, stats).
 
     Each file gives Yobs and Ycalc in the --phases colour scheme (one Yobs colour
     per file) and Yobs - Ycalc in grey (DEFAULT_DIFF_COLOR), one tick row per phase from its reflection list
@@ -1060,7 +1060,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("xy_files", nargs="*",
                         help="one or more XY(E) data files to overlay (not used with --phases), or one or more "
-                        ".riet files written by the RP_ macros (Yobs/Ycalc/diff, hkl ticks per phase and "
+                        ".riet files written by the Rietveld_Plot_ macros (Yobs/Ycalc/diff, hkl ticks per phase and "
                         "Rwp/Rp/GoF all come from the file; not mixed with plain XY files)")
     parser.add_argument("-o", "--output", help="output HTML path (default: <first file name>_xy_plot.html)")
     parser.add_argument("--title", help="plot title (default: the file name(s))")

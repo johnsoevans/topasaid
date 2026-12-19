@@ -73,7 +73,7 @@ python scripts/topas_install.py --kernel-schema-html        # the "Show Schema" 
 python scripts/topas_install.py --technical-reference-pdf   # the manual PDF
 python scripts/topas_install.py --macro-browser-html        # macro browser page
 python scripts/topas_install.py --keyword-tree-html         # keyword tree page
-python scripts/topas_install.py --rp-macros                 # RP_ plot macros installed? (exit 1 if not)
+python scripts/topas_install.py --rp-macros                 # Rietveld_Plot_ macros installed? (exit 1 if not)
 ```
 The last three are found only if the install includes them.
 
@@ -103,7 +103,7 @@ Open only what's relevant.
 - `references/32-pdf-workflow-conventions.md` — **read before setting up or running any PDF fit**: draft how-to conventions (Qdamp/Qmax handling, low-r cutoff, refinement order, displacement models incl. PDFgui-style delta1/delta2/Qbroad, nanoparticles, false minima, closing warning). Syntax stays in `09`.
 - `10-stacking-faults.md` — `layer`, `stack`, `generate_stack_sequences`, transition matrices.
 - `11-quantitative-analysis.md` — QUANT, weight percents, `dummy_str`, elemental composition.
-- `references/34-rietveld-plotting.md` — `RP_Pattern`/`RP_Phase` output macros and the interactive/publication plotter `plot_rietveld.py`.
+- `references/34-rietveld-plotting.md` — `Rietveld_Plot_Pattern`/`_Str`/`_hkl`/`_Phase` output macros and the interactive/publication plotter `rietveld_plotter.py`.
 - `12-magnetic-structure-refinement.md`, `13-rigid-bodies.md`, `14-indexing.md`
 - `15-energy-minimization.md`, `16-molecular-dynamics.md`
 - `17-amazon-ec2-cloud-computing.md` — TOPAS on AWS.
@@ -157,7 +157,7 @@ Open only what's relevant.
 | a 3D view of a `str` phase | `plot_str_3d.py` |
 | a spherical-harmonics series as a pole figure or 3D surface | `plot_sh_sphere.py` — **keep its "not extensively tested" banner** |
 | a plot of an XY(E) file, or a quick look at a fit's `.riet` while working | `plot_xy.py` (see "Run and plot" below) |
-| a final, multiphase or publication Rietveld plot, any search-match plot, phase contributions, stick (phase-ID) ticks or a wt% pie | `plot_rietveld.py` + the `RP_` macros in `topasaid_macros.inc` — setup in `references/34-rietveld-plotting.md` |
+| a final, multiphase or publication Rietveld plot, any search-match plot, phase contributions, stick (phase-ID) ticks or a wt% pie | `rietveld_plotter.py` + the `Rietveld_Plot_` macros in `topasaid_macros.inc` — setup in `references/34-rietveld-plotting.md` |
 | the final report as `.docx` | `build_report_docx.py` — don't hand-format a `.docx` or use `pandoc` |
 | "fix columns", or aligned `site` lines | `fix_columns.py` |
 | a `.inp` reindented "hierarchically" | `format_inp_hierarchy.py` |
@@ -169,7 +169,7 @@ Open only what's relevant.
 
 General rule: text reports open in VS Code, HTML in the browser.
 
-**"Run and plot [file]" is a standing workflow** for looking at a fit without changing it. A refinement session instead copies the `.out` back over the `.inp` after every run (the copy-back rule in `27`). (1) Run `tc.exe` on a scratch copy, never the original; (2) if the file writes no plot output, warn and add it to the copy: by default `RP_Pattern("<base>.riet")` in each `xdd` and `RP_Str`/`RP_Cell`/`RP_Phase` in each phase (`python scripts/topas_install.py --rp-macros` confirms the macros are installed); only if they are not, `Out_X_Yobs`/`Out_X_Ycalc` plus `Create_hklm_d_Th2_Ip_file(ticks.txt)` inside each `str`/`hkl_Is` (see the plot-output rules in `27`); (3) plot with `plot_xy.py <base>.riet` (Yobs, Ycalc, difference, Rwp/Rp/GoF and hkl ticks all come from the file), or in the fallback with `--stats` from the `.out`'s `r_wp`/`gof` (and `r_p` if relevant) and `--ticks`; (4) one plot per `xdd` by default, unless the user says **"fit show in one plot"** — then give `plot_xy.py` every `.riet` together (fallback: `--phases`). Use `plot_rietveld.py` instead for final, multiphase or search-match plots. Multi-phase reminders: one value per parameter name globally (reusing `CS_L(csl, ...)` at different values aborts with `Parameter csl is defined more than once...`); a relative data filename in `DAT`/`XDD`/`RAW` resolves against the `.inp`'s directory, so a scratch copy elsewhere needs its data alongside.
+**"Run and plot [file]" is a standing workflow** for looking at a fit without changing it. A refinement session instead copies the `.out` back over the `.inp` after every run (the copy-back rule in `27`). (1) Run `tc.exe` on a scratch copy, never the original; (2) if the file writes no plot output, warn and add it to the copy: by default `Rietveld_Plot_Pattern("<base>.riet")` in each `xdd` and `Rietveld_Plot_Str` (str), `Rietveld_Plot_hkl` (hkl_Is) or `Rietveld_Plot_Phase` (xo_Is, d_Is) in each phase (`python scripts/topas_install.py --rp-macros` confirms the macros are installed); only if they are not, `Out_X_Yobs`/`Out_X_Ycalc` plus `Create_hklm_d_Th2_Ip_file(ticks.txt)` inside each `str`/`hkl_Is` (see the plot-output rules in `27`); (3) plot with `plot_xy.py <base>.riet` (Yobs, Ycalc, difference, Rwp/Rp/GoF and hkl ticks all come from the file), or in the fallback with `--stats` from the `.out`'s `r_wp`/`gof` (and `r_p` if relevant) and `--ticks`; (4) one plot per `xdd` by default, unless the user says **"fit show in one plot"** — then give `plot_xy.py` every `.riet` together (fallback: `--phases`). Use `rietveld_plotter.py` instead for final, multiphase or search-match plots. Multi-phase reminders: one value per parameter name globally (reusing `CS_L(csl, ...)` at different values aborts with `Parameter csl is defined more than once...`); a relative data filename in `DAT`/`XDD`/`RAW` resolves against the `.inp`'s directory, so a scratch copy elsewhere needs its data alongside.
 
 ## Core syntax cheat sheet
 
@@ -252,11 +252,13 @@ To debug, compare `iters 0` Rwp of an explicit all-atom `P1` version against the
 
 **Use `python scripts/cif_to_str.py input.cif`**, not a hand mapping or `cif1.exe`. It derives constraints from the CIF's `_symmetry_equiv_pos_as_xyz` loop, per coordinate:
 
-- **Free** → `x @ 0.34131`.
+- **Free** → `x 0.34131` (`x @ 0.34131` with `--refine-atoms`).
 - **Fixed** → bare value, or an exact fraction `z = 5/6;` (a rounded `0.833333` triggers a real TOPAS equivalent-position warning).
 - **Tied** → `y = Get(x);` (as `Cubic(cv)` does internally).
 
 Writing independent `x @ / y @ / z @` for a special-position site is silently wrong — refinement breaks the symmetry.
+
+No `@` by default: refinements free the cell, then coordinates, then ADPs, in stages (R15, R18–R28). `--refine` flags the free lattice parameters, `--refine-atoms` the free coordinates and ADPs.
 
 **Lattice:** angles forced to 90° are omitted; trigonal/hexagonal fixes `al`/`be` but writes `ga`; forced-equal lengths are tied (`b = Get(a); c = Get(a);` cubic; `b` only for tetragonal/hexagonal). Applied only if the CIF's values already agree. Rhombohedral-axes settings (`:R`) get `b`, `c` tied to `a` and `be`, `ga` tied to `al`.
 
