@@ -1,15 +1,15 @@
 # Changelog
 
-## 2.0.0 - 2026-12-19
-- these changes require you to update to the topas-editor 2.1.2 or higher
+## 2.0.0 - 2026-12-20
+- these changes require topas-editor 2.1.1 or higher: older topas-editors cannot install 2.0.0, so update topas-editor first
 - repo renamed topasaid so multiple skills can be distributed
-- new interactive/publication Rietveld plotter: scripts/rietveld_plotter.py (Dash + Plotly) and references/34-rietveld-plotting.md; user manual in docs/rietveld_plotter_manual.md, shown by the plotter's Help
+- new interactive/publication TopasAId plotter: scripts/topasaid_plotter.py (Dash + Plotly) and references/34-rietveld-plotting.md; user manual in docs/topasaid_plotter_manual.md, shown by the plotter's Help
 - plots phase contributions, background, ticks and intensity sticks, wt% legend and pie, Δ/σ difference, cumulative χ², high-angle magnification; shaded phase contributions either indpendently or stacked; etc. PNG/SVG/PDF export with journal presets. Displays pxrd_library database entries. Needs dash
 - new scripts/topasaid_macros.inc holding the skill's TOPAS macros; the topas-editor TopasAId install copies it to the TOPAS folder and adds it to local.inc, so .inp files need no #include
 - RP_ output is now the default plot output form most refinements (27: plot-output rules); Out_X_* and Create_hklm_d_Th2_Ip_file are the fallback when the macros are not installed
-- plotter "Plot trends live" section (scripts/rietveld_plotter_trends.py): a grid of trend plots (default 2 x 2, up to 24, 1-6 per row) from the ticked .riet files or a results file such as results.txt; per plot X, y1 and y2 (several values each), esd bars and ÷ first value; common x axis; clicking a point makes that fit the current Model
+- plotter "Plot trends live" section (scripts/topasaid_plotter_trends.py): a grid of trend plots (default 2 x 2, up to 24, 1-6 per row) from the ticked .riet files or a results file such as results.txt; per plot X, y1 and y2 (several values each), esd bars and ÷ first value; common x axis; clicking a point makes that fit the current Model
 - sequential refinements can keep one .riet per run by building the plot-macro file name from Run_Number (34, manual)
-- plot_xy.py and plot_xy_matplotlib.py read .riet files (Yobs/Ycalc/diff, hkl ticks per phase, Rwp/Rp/GoF from the file); plot_xy.py stays the fast plotter for working stages, rietveld_plotter.py for final, multiphase and search-match plots
+- plot_xy.py and plot_xy_matplotlib.py read .riet files (Yobs/Ycalc/diff, hkl ticks per phase, Rwp/Rp/GoF from the file); plot_xy.py stays the fast plotter for working stages, topasaid_plotter.py for final, multiphase and search-match plots
 - topas-search-match skill added which works alongside topas-inp-writer
 - simple starter library for quant round robin example distributed
 - lets user build a pxrd_library.sqlite from existing cif files or the Crystallographic Open database for search match and subsequent verification in TOPAS

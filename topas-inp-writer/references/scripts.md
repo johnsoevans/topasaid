@@ -110,8 +110,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
 
 - `scripts/topasaid_plotter.py` (+ the `Rietveld_Plot_` macros in `scripts/topasaid_macros.inc`) — **run for a multiphase or publication Rietveld plot** (contributions, sticks, wt% pie). Needs `Rietveld_Plot_Pattern` and `Rietveld_Plot_Str`/`_hkl`/`_Phase` (or the older `RP_` names) in the `.inp`; setup and options in `references/34-rietveld-plotting.md`.
   `python scripts/topasaid_plotter.py plot/file.riet` (or the `.inp`; live app, run in background) or
-  `... --export fig.pdf`. (`scripts/rietveld_plotter.py`, its name before TopasAId 2.0, still runs
-  it.) Reads the one `.riet` text file per xdd that the plot macros
+  `... --export fig.pdf`. Reads the one `.riet` text file per xdd that the plot macros
   write. Open… dialog (several `.riet` at once) and Open folder… (subfolders optional, off by default); a Model
   drop-down with ◀ ▶ / ←/→ steps through them (e.g. the per-variant runs of `run_variants.py`).
   Also overlays library sticks (`--lib ID ...`, `--sticks FILE ...`) and peak lists (`--peaks FILE ...`,

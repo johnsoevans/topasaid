@@ -9,8 +9,7 @@ through a series (trends), subtract the background of plain data files and write
 topas-search-match skill installed, rank them against your data.
 
 It is part of the topas-inp-writer skill for Claude. Claude can start it, set up your `.inp`
-for it and explain anything here: ask it about "the TopasAId plotter". (Before TopasAId 2.0
-it was called the Rietveld plotter, `rietveld_plotter.py`; that name still starts it.)
+for it and explain anything here: ask it about "the TopasAId plotter".
 
 **Contents:** 1 Getting your refinement ready · 2 Starting the plotter · 3 The screen ·
 4 Mouse and keyboard · 5 Display options · 6 Several patterns: overlay, waterfall, surface and trends ·

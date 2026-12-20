@@ -8,8 +8,8 @@ MIT licence ([LICENSE](LICENSE)); third-party copyright in [NOTICE](NOTICE).
 ## What is in this repo
 
 - `topas-inp-writer/`: the skill that writes, edits and debugs TOPAS `.inp` files
-  ([SKILL.md](topas-inp-writer/SKILL.md)). It also holds the helper scripts, the Rietveld
-  plotter (`scripts/rietveld_plotter.py`, manual in `docs/`), the wizard and
+  ([SKILL.md](topas-inp-writer/SKILL.md)). It also holds the helper scripts, the TopasAId
+  plotter (`scripts/topasaid_plotter.py`, manual in `docs/`), the wizard and
   `scripts/topasaid_macros.inc`.
 - `topas-search-match/`: the phase-identification skill
   ([SKILL.md](topas-search-match/SKILL.md)). It imports topas-inp-writer's scripts from the

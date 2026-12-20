@@ -12,8 +12,6 @@ plotter. When a control changes, update both.
 - `Rietveld_Plot_Pattern`/`Rietveld_Plot_Str`/`Rietveld_Plot_Phase` in `scripts/topasaid_macros.inc`:
   TOPAS macros that write the data, one standalone `.riet` text file per xdd.
 - `scripts/topasaid_plotter.py`: Dash + Plotly app (live, auto-refresh) and headless exporter.
-  Before TopasAId 2.0 it was `rietveld_plotter.py`; that name still runs it (a forwarding
-  script), so old commands and shortcuts work.
 - Code layout, for changes: the main script holds the command line and `RietApp`'s core;
   `topasaid_plotter_data.py` (Dataset, Model list files, settings files),
   `topasaid_plotter_ui.py` (sidebar widgets, dialogs), the `RietApp` mixins
