@@ -1,4 +1,4 @@
-"""PXRD library entries and peak lists for rietveld_plotter.py.
+"""PXRD library entries and peak lists for topasaid_plotter.py.
 
 The library is topas-search-match's pxrd_library.sqlite (read-only here): its usable entries
 are searched (search_library) and loaded as LibPhase (a reflection list placed on a pattern's
@@ -29,6 +29,7 @@ Es Fm D""".split())
 # --------------------------------------------------------------------------
 LIB_ENV = "TOPAS_SEARCH_LIB"
 LIB_DB = "pxrd_library.sqlite"
+DEFAULT_LIB_DIR = os.path.join(os.path.expanduser("~"), "topasaid", "pxrd_library")   # as smcommon.DEFAULT_LIB
 NO_LP = dict(form="LP_Factor", mono_deg=0.0, slits="fixed")
 LIB_MIN_FRAC = 0.05     # a library entry's strongest stick is at least this fraction of the strongest
                         # observed peak (above background), so an entry that does not match still shows
@@ -55,7 +56,9 @@ def compact_formula(f):
 
 
 def lib_dir_of(st):
-    return (st.get("lib_dir") or "").strip() or os.environ.get(LIB_ENV, "")
+    """The library folder: the setting, else $TOPAS_SEARCH_LIB, else DEFAULT_LIB_DIR."""
+    return ((st.get("lib_dir") or "").strip() or os.environ.get(LIB_ENV, "").strip()
+            or DEFAULT_LIB_DIR)
 
 
 def lib_specs(st):

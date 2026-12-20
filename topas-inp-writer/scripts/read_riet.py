@@ -27,7 +27,7 @@ for hkl_Is). Files from the older RP_Cell have no cell_mass, density or r_bragg.
     Pattern.from_riet(path) -> x, yobs, ycalc, weights, r_wp, gof, .info, .phases
     find_outputs(inp)      -> the .riet file each xdd of an .inp writes
 
-Used by rietveld_plotter.py and by topas-search-match. Needs numpy only.
+Used by topasaid_plotter.py and by topas-search-match. Needs numpy only.
 """
 from __future__ import annotations
 
@@ -114,6 +114,18 @@ def find_outputs(inp_path):
                                    "Rietveld_Plot_Pattern file: give every plot-macro call of one xdd "
                                    "the same .riet")
     return [p for p in pats if p["file"]]
+
+
+def xdd_files(inp_path):
+    """The data file named after each xdd (the first word after it), in .inp order, as paths
+    relative to the .inp's folder. An xdd with no file name is skipped."""
+    with open(inp_path, encoding="utf-8", errors="replace") as fh:
+        text = strip_comments(fh.read())
+    base = os.path.dirname(os.path.abspath(inp_path))
+    return [os.path.normpath(os.path.join(base, m.group("xfile").strip('"')))
+            for m in _TOK.finditer(text)
+            if not m.group(0).startswith("macro") and m.group("kind") is None
+            and (m.group("xfile") or "").strip('"')]
 
 
 def read_riet(path):
@@ -245,16 +257,41 @@ class Pattern:
         return p
 
     @classmethod
-    def from_xy(cls, path, wavelength):
-        """A plain observed pattern (.xy/.xye, or Bruker .raw via tc.exe): X and Yobs only.
-        The background is peak_search's rolling low percentile."""
+    def from_xy_ranges(cls, path, wavelength, timeout=600):
+        """A plain pattern file as a list of patterns: one for .xy/.xye or a one-range Bruker .raw,
+        one per readable range for a multi-range .raw (read_pattern.py, else one tc.exe run,
+        cached next to it). A range's pattern is named 'stem range k' and its file is
+        <stem>_rNN (peak_search.range_name), so Find peaks writes <stem>_rNN_peaks.txt per range."""
         import peak_search
-        x, y = peak_search.load_pattern(os.path.abspath(path), timeout=120)
+        path = os.path.abspath(path)
+        got = peak_search.load_ranges(path, timeout=timeout, with_esd=True)
+        if not peak_search.is_bruker_raw(path) or peak_search.raw_range_count(path) == 1:
+            return [cls.from_xy(path, wavelength, data=got[0][1:3], esd=got[0][4])]
+        stem = os.path.splitext(os.path.basename(path))[0]
+        out = []
+        for k, x, y, xy, esd in got:
+            p = cls.from_xy(xy, wavelength, data=(x, y), esd=esd)
+            p.name = f"{stem} range {k}"
+            out.append(p)
+        return out
+
+    @classmethod
+    def from_xy(cls, path, wavelength, data=None, esd=None):
+        """A plain observed pattern (.xy/.xye, or Bruker .raw via tc.exe): X and Yobs only.
+        The background is peak_search's rolling low percentile. data: (x, y) already read.
+        Weights 1/esd^2 from esd (an .xye's third column) where it is positive, else counting
+        statistics 1/max(y, 1)."""
+        import peak_search
+        x, y = data if data is not None else peak_search.load_pattern(os.path.abspath(path), timeout=120)
         o = np.argsort(x)
         p = cls._bare(os.path.basename(path), os.path.abspath(path), x[o], wavelength)
         p.yobs = np.asarray(y, dtype=float)[o]
         p.ycalc = None
         p.w = 1.0 / np.maximum(p.yobs, 1.0)
+        if esd is not None and len(esd) == len(p.yobs):
+            e = np.asarray(esd, dtype=float)[o]
+            good = np.isfinite(e) & (e > 0)
+            p.w[good] = 1.0 / e[good] ** 2
         step = float(np.median(np.diff(p.x))) if len(p.x) > 1 else 0.02
         p.bkg = peak_search.rolling_percentile_bkg(p.yobs, step, 2.0)
         if not wavelength:
@@ -265,7 +302,7 @@ class Pattern:
     def empty(cls, wavelength):
         """No data: a 2θ grid at the library wavelength, for sticks only."""
         x = np.linspace(1.0, 160.0, 15901)
-        p = cls._bare("PXRD library sticks", None, x, wavelength)
+        p = cls._bare("No file loaded", None, x, wavelength)
         p.has_obs = False
         p.yobs = p.ycalc = None
         p.w = np.ones_like(x)

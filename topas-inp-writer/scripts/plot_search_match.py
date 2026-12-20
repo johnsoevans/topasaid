@@ -8,11 +8,19 @@ data_file_of supply its instrument, slits and data file.
 """
 import json
 import os
-import re
 import threading
 import time
 
+from read_riet import xdd_files
 from plot_library import _open_db, is_tick_file, lib_wavelength
+
+try:                                    # Python 3.11+; tomli (pip) on 3.10; else no instrument list
+    import tomllib
+except ImportError:                     # pragma: no cover - older Python
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
 
 # --------------------------------------------------------------------------
 # Scoring the entries list with topas-search-match's screen (Python only, no TOPAS)
@@ -119,8 +127,10 @@ DATA_EXTS = (".xy", ".xye", ".raw", ".xyd", ".dat", ".xrdml", ".brml", ".gsa", "
 
 
 def instruments():
-    """[(name, needs_wavelength)] from instrument_descriptions.toml (beside this script)."""
-    import tomllib
+    """[(name, needs_wavelength)] from instrument_descriptions.toml (beside this script); [] when it
+    cannot be read (or Python has no TOML reader)."""
+    if tomllib is None:
+        return []
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instrument_descriptions.toml")
     try:
         with open(path, "rb") as fh:
@@ -132,8 +142,9 @@ def instruments():
 def search_match_instrument():
     """(instrument name, slits) that topas-search-match is set up for ($TOPAS_SEARCH_INSTRUMENT,
     else its instrument.toml), or (None, 'fixed')."""
-    import tomllib
     d = scorer_dir()
+    if tomllib is None:
+        return None, "fixed"
     path = os.environ.get("TOPAS_SEARCH_INSTRUMENT") or (os.path.join(os.path.dirname(d), "instrument.toml")
                                                          if d else None)
     try:
@@ -155,12 +166,9 @@ def data_file_of(pat, inp=None):
         cand.append(os.path.splitext(f)[0] + ".inp")
     for i in cand:
         if i and os.path.isfile(i):
-            with open(i, encoding="utf-8", errors="replace") as fh:
-                m = re.search(r'^\s*xdd\s+"?([^"\s]+)"?', re.sub(r"'.*", "", fh.read()), re.M)
-            if m:
-                path = m.group(1)
-                path = path if os.path.isabs(path) else os.path.join(os.path.dirname(i), path)
-                return os.path.abspath(path)
+            files = xdd_files(i)                # the .inp's xdd file names (quoted, comments removed)
+            if files:
+                return files[0]
     return None
 
 

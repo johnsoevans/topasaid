@@ -1,9 +1,9 @@
-' Three-phase quantitative Rietveld fit (Al2O3 / CaF2 / ZnO, lab Cu Ka) set up for rietveld_plotter.py.
+' Three-phase quantitative Rietveld fit (Al2O3 / CaF2 / ZnO, lab Cu Ka) set up for topasaid_plotter.py.
 ' Shows where the Rietveld_Plot_ macros go (references/34-rietveld-plotting.md):
 '   - the macros come from topasaid_macros.inc, installed into TOPAS by topas-editor (no #include here);
 '   - create the plot/ folder; Rietveld_Plot_Pattern once per xdd, Rietveld_Plot_Str once per str (Rietveld_Plot_hkl for hkl_Is), all
 '     with the same literal file name: one standalone .riet per xdd.
-' Then: python rietveld_plotter.py plot/quant.riet   (or give this .inp)
+' Then: python topasaid_plotter.py plot/quant.riet   (or give this .inp)
 ' One shared beq (ADP_all); CS_L + Strain_G per phase; coordinates fixed at CIF values.
 
 r_wp  12.9990019 r_exp  9.6376302 r_p  9.7680868 gof  1.34877575

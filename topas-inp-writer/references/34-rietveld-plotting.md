@@ -1,14 +1,31 @@
-# 34 — Multiphase Rietveld plotting (`rietveld_plotter.py`)
+# 34 — Multiphase Rietveld plotting (`topasaid_plotter.py`)
 
 Interactive and publication plots of Rietveld/Pawley/Le Bail fits: obs/calc/difference, ticks with
 hover, per-phase contributions, background, wt% legend and pie, PNG/SVG/PDF export.
 
+**For the user:** `docs/topasaid_plotter_manual.md` is the manual for people using the plotter
+(getting a refinement ready, starting it, every control, library search, scoring and
+search-match, saving, problems). The app shows it beside the plot (sidebar → Help → Show the
+manual). Point users there for how-to questions; this file is what Claude needs to drive the
+plotter. When a control changes, update both.
+
 - `Rietveld_Plot_Pattern`/`Rietveld_Plot_Str`/`Rietveld_Plot_Phase` in `scripts/topasaid_macros.inc`:
   TOPAS macros that write the data, one standalone `.riet` text file per xdd.
-- `scripts/rietveld_plotter.py`: Dash + Plotly app (live, auto-refresh) and headless exporter.
+- `scripts/topasaid_plotter.py`: Dash + Plotly app (live, auto-refresh) and headless exporter.
+  Before TopasAId 2.0 it was `rietveld_plotter.py`; that name still runs it (a forwarding
+  script), so old commands and shortcuts work.
+- Code layout, for changes: the main script holds the command line and `RietApp`'s core;
+  `topasaid_plotter_data.py` (Dataset, Model list files, settings files),
+  `topasaid_plotter_ui.py` (sidebar widgets, dialogs), the `RietApp` mixins
+  `topasaid_plotter_multi.py`, `topasaid_plotter_searchmatch.py` and `topasaid_plotter_save.py`,
+  `topasaid_plotter_trends.py`, `topasaid_plotter_figure.py` (everything drawn; no Dash),
+  `topasaid_plotter_export.py`, and `topasaid_plotter_assets/` (the page's JavaScript and CSS,
+  served by Dash; the clientside callbacks are `dash_clientside.tplot.*` in `callbacks.js`).
+  The module docstring of `topasaid_plotter.py` lists them. Copy the assets folder with the
+  scripts.
 
 The `Rietveld_Plot_` macros are the default plot output of every refinement (the plot-output rules in
-`references/27-rietveld-workflow-conventions.md`). Use `rietveld_plotter.py` for final, multiphase,
+`references/27-rietveld-workflow-conventions.md`). Use `topasaid_plotter.py` for final, multiphase,
 search-match, report or publication figures. For quick per-stage looks use `plot_xy.py`, which
 reads the same `.riet` (`python scripts/plot_xy.py fit.riet`: Yobs, Ycalc, difference, hkl ticks
 per phase, Rwp/Rp/GoF) about ten times faster. `Out_X_*` and tick files are the fallback for a
@@ -81,54 +98,137 @@ gives the same objects the plotter draws, for scripts that want the numbers.
 ## 3. Run
 
 ```
-python rietveld_plotter.py plot/file.riet           # live app, http://127.0.0.1:8050
-python rietveld_plotter.py file.inp                 # the same, found from the .inp's Rietveld_Plot_Pattern calls
-python rietveld_plotter.py file.riet --list         # what was found
-python rietveld_plotter.py file.riet --export fig.pdf [--preset journal-single] [--set k=v k2=v2]
-python rietveld_plotter.py file.riet --html fig.html # static interactive HTML
-python rietveld_plotter.py fit.riet --lib cod_1010942 usr_3fa9c2      # + PXRD library entries
-python rietveld_plotter.py data.xye --lib cod_1010942 --wavelength 1.5406
-python rietveld_plotter.py --lib cod_1010942 cod_9008460              # sticks only
-python rietveld_plotter.py --sticks a.txt b.txt                       # from stick files
-python rietveld_plotter.py fit.riet --peaks fit_peaks.txt              # + peak lists (4b)
+python topasaid_plotter.py plot/file.riet           # live app, http://127.0.0.1:8050
+python topasaid_plotter.py file.inp                 # the same, found from the .inp's Rietveld_Plot_Pattern calls
+python topasaid_plotter.py best.riet a.riet b.riet  # several fits: the Model list in this order, the first shown
+python topasaid_plotter.py file.riet --list         # what was found
+python topasaid_plotter.py file.riet --export fig.pdf [--preset journal-single] [--set k=v k2=v2]
+python topasaid_plotter.py file.riet --html fig.html # static interactive HTML
+python topasaid_plotter.py fit.riet --lib cod_1010942 usr_3fa9c2      # + PXRD library entries
+python topasaid_plotter.py data.xye --lib cod_1010942 --wavelength 1.5406
+python topasaid_plotter.py --lib cod_1010942 cod_9008460              # sticks only
+python topasaid_plotter.py --sticks a.txt b.txt                       # from stick files
+python topasaid_plotter.py fit.riet --peaks fit_peaks.txt              # + peak lists (4b)
+python topasaid_plotter.py riet_files --rescan --set view=waterfall    # a folder, fits join as written
+python topasaid_plotter.py riet_files --rescan --trends                # trends of the folder's fits
+python topasaid_plotter.py --trends results.txt                        # trends of a results file
 ```
 
+An `.inp` whose `.riet` files do not exist (no `Rietveld_Plot_` calls, or TOPAS not run yet) shows
+`<stem>.riet`, else `<stem>.xy`, else the first `xdd`'s data file that exists, with a note
+printed; once the `.inp` has written its `.riet` files, open the `.inp` again for the fit.
+topas-editor's TOpyAS menu entry "Plot Rietveld and search-match" runs the plotter on the file
+being edited, in a terminal.
+
 - Run the script from the skill's `scripts/` folder. Start the app in the background and give the
-  user the URL.
+  user the URL. Pass `--url-file FILE` (e.g. in the scratchpad): the URL is written there as soon
+  as the port is chosen (a busy `--port` steps on to the next free one), a few seconds after the
+  start, so read that file instead of the background output.
+- Several files on the command line (`.riet` or patterns, not a folder) are opened together, as
+  Open… with several: the Model list in the order given, the first shown, ◀ ▶ through the rest.
+  Put the best fit first. `--list` describes only the first.
 - Other options: `--port`, `--no-browser`, `--settings FILE|none`, `--engine browser|matplotlib|kaleido`,
-  `--lib-dir DIR` (default `$TOPAS_SEARCH_LIB`), `--wavelength Å` (plain data or sticks only).
+  `--lib-dir DIR` (default `$TOPAS_SEARCH_LIB`, else `~/topasaid/pxrd_library`), `--wavelength Å` (plain data or sticks only),
+  `--idle-exit MIN` (the server stops MIN minutes after its last browser tab closes; default 3,
+  0 = never: use 0 when starting it for a user who may close and reopen the tab later).
 - Give all `--set` pairs after a single `--set`. If the flag is repeated, only the last one counts.
-- The page reloads when TOPAS rewrites the files (or use Refresh).
+- The page reloads when TOPAS rewrites the files (or use Refresh). For a sequential refinement
+  writing one `.riet` per data set into a folder: give the folder on the command line with
+  `--rescan` (as Open folder… that folder with "auto-rescan on change" ticked; `--subfolders` =
+  "include subfolders"; a folder with nothing in it yet is watched until files appear). In the
+  app: Open folder… and Rescan folder or "auto-rescan on change"; see the Open / import row below.
+- `--trends [FILE]` starts in the trends view (4d): of the `.riet` files opened, or with FILE
+  of that results file (sets `tr_file` and `tr_file_on`; FILE may not exist yet). With
+  "auto-reload on change" (on by default) the trends view redraws when its results file changes,
+  so `results.txt` of a sequential run plots row by row; trends of a folder's `.riet` files
+  follow auto-rescan. `--set tr_n=10` etc. after it still apply.
+
+### 3a. Starting in a given view (recipes)
+
+What the user asks for, as a command (each a live app; add `--no-browser` and give the URL
+when the user opens it):
+
+| Wanted | Command |
+|---|---|
+| a fit | `file.riet` (or `file.inp`) |
+| a fit with the wt% pie and each phase's contribution shaded | `file.riet --set show=calc,diff,ticks,legend,legend_ocd,stats,subs,pie phase_mode=shaded` |
+| several fits to flick through, the best seen first | `best.riet other.riet ...` (any `--set` above applies to all) |
+| phase ID: library entries as sticks and hkl ticks, all in one lane, on a pattern or fit | `data.xy --wavelength Å --lib ID ... --lib-dir LIB --set lib_mode=both tick_layout=single` |
+| a multi-range `.raw` or several fits as a 2D map | `file --set view=surface` |
+| ... as a waterfall / overlay | `file --set view=waterfall` / `view=overlay` |
+| ... ordered and spaced by a number in the file names | add `mp_var=last "mp_var_label=T (K)"` |
+| a folder of fits, growing as TOPAS writes them | `folder --rescan --set view=waterfall` |
+| trends of those fits | `folder --rescan --trends` |
+| trends of a results file, N plots | `--trends results.txt --set tr_n=N` (`tr_cols` per row) |
+| several of these at once | one plotter each: ports step on from 8050 by themselves; `--idle-exit 0` on each |
+
+One plotter serves one browser tab: its state (Model list, ticks, zoom) is on the server, so a
+second view of the same data is a second plotter, not a second tab of the first.
+
+`--set` keys most used for a start view (all are `DEFAULTS` keys in `topasaid_plotter_figure.py`;
+an unknown key stops with the list of keys):
+
+| Key | Values (default first) |
+|---|---|
+| `view` | `single`, `overlay`, `waterfall`, `surface`, `trends` |
+| `show` | comma list of `calc`, `diff`, `ticks`, `legend`, `legend_ocd`, `stats`, `subs` (the default), plus `bkg`, `sticks`, `pie`, `cumchi2`; give the whole list |
+| `phase_mode` | `none`, `lines`, `shaded` (lines + shading), `fill` (shading only), `stacked`, `stacked_fill` |
+| `tick_layout` | `lanes` (one per phase or entry), `single` (one lane for refined phases, one for library entries) |
+| `lib_mode` | `sticks`, `lanes` (hkl ticks), `both` |
+| `mp_var` | `order`, `first`, `last` (number in the file name: order and spacing in waterfall / surface) |
+| `mp_var_label` | axis title for it, e.g. `T (K)` (quote the whole pair) |
+| `mp_offset`, `mp_xoffset` | waterfall step, % of the tallest pattern (10) / % of the x range (0) |
+| `mp_ticks` | `off`, `auto`, `current`, `each` |
+| `mp_norm` | `none`, `max`, `area` |
+| `mp_shade` | `off`, `on` (surface) |
+| `tr_n`, `tr_cols` | trends: plots (4, up to 24), per row (2) |
+| `tr_file`, `tr_file_on` | trends from a file (`--trends FILE` sets both) |
+
+A value is read as JSON, else taken as text, so a tick box (a list) needs JSON:
+`tr_file_on='["on"]'` (quoted for the shell); `show`, `phases` and `lib_on` also take
+comma lists (`show=calc,diff,ticks,pie`). Not settable at start: the pattern list's ticks,
+scales and colours, and "add to the Model list".
 
 ## 4. Sidebar controls
 
-At the top: the file name with the status line under it, Model and Pattern. Below, collapsible
-sections, all closed at start: Open / import, Display (with a "Plot options" heading over the
-calc/diff/... boxes), Rietveld phases, PXRD library or peaks, Style, Save / export, Run Rietveld (4c). Style is grouped: Text; Lines
+At the top: the file name with the status line under it, Model, Pattern, the buttons "Clear
+this pattern" (the pattern shown leaves the Model and pattern lists; the next is shown; the last
+one: as Clear all) and "Clear all patterns" (empties the Model list and the plot), then View
+(with two or more patterns, or none: trends from a results file; hidden with one). "Show
+first" / "Show last" (single view, two or more patterns) sit above the Clear buttons. Clear all
+and any open that replaces the list also forget the pattern list's ticks, scales, colours and
+deletions (kept by file path, they would come back on files of the same name); Clear all also
+resets the zoom, the X/Y range boxes and `mp_offset` / `mp_xoffset` to the defaults. Below,
+collapsible sections, all closed at start (Open / import open when started with no file): Open / import, Display options
+(with a "Plot options" heading over the calc/diff/... boxes), Multiple pattern options (4e),
+Rietveld phases, Search match and view library, Peak search, Plot trends (4d), Style
+settings, Save / export, Run Rietveld (4c), Help (the user manual, shown beside the plot; Close
+hides it). Theme (Style settings) is light or dark (`theme`; `export_dark` keeps exports dark
+too, else they are drawn light). Style is grouped: Text; Lines
 and markers; Panels and hkl ticks; Legend and pie; Plot Colours. "hkl ticks" are the reflection marks,
 as distinct from the axis tick marks.
 
 | Control | Options |
 |---|---|
-| Open / import | "Open…" (the system file dialog) or a typed path: a `.riet`, an `.inp` that writes them, a `.xy`/`.xye`/`.raw` pattern, or stick files or peak lists (added to the library or peaks list); several `.riet` files at once (Ctrl/Shift-click). "Open folder…" or a typed folder path: every `.riet` in the folder ("include subfolders": and below). "Clear all models" empties the Model list. Refresh; auto-reload on change |
+| Open / import | "Open…" (the system file dialog) or a typed path: a `.riet`, an `.inp` that writes them, a `.xy`/`.xye`/`.raw` pattern, or stick files or peak lists (added to the library or peaks list); several `.riet` files at once (Ctrl/Shift-click). "Open folder…" or a typed folder path: every `.riet` in the folder ("include subfolders", off by default: and below); the dialogs (and Plot trends' Browse… with no file set) start in the folder last opened from (`last_dir`, kept after Clear all); a folder with none lists its `.xy`/`.xye`/`.raw` patterns instead (`*_manipulated.xye` left out unless there is nothing else). "add to the Model list" adds instead of replacing. Refresh; auto-reload on change. "Rescan folder" (button): the new `.riet` (else pattern) files in the top level of the folder of the last Open folder… join the end of the Model list (ticked in the pattern list; files deleted from the list are skipped until the folder is opened again; the file shown stays). "auto-rescan on change" (off): the same every 5 s (`RESCAN_S`), for files unchanged for 2 s (`RESCAN_SETTLE_S`); nothing is redrawn when nothing is new. Neither does anything after Open… of one file or Clear all. A folder opened with nothing in it yet keeps the plot shown and is watched (`picked["waiting"]`): the first files a rescan finds there become the Model list |
 | Model | the `.riet` files opened together, else those in the folder of the file shown, labelled with relative path, phase count and Rwp; ◀ ▶ or the ←/→ keys step through them. Shown only when there are two or more. The zoom, phase choices and library entries are kept, so a run with and without a phase can be compared directly (e.g. the per-variant runs of `run_variants.py`) |
 | X axis | native (2θ/TOF), d, Q (λ or TOF constants fitted from the reflection lists) |
 | Y scale | linear, sqrt (signed), log |
 | Observed | points, crosses, line, off |
-| Background | include, or subtract from obs/calc/contributions |
+| Background | include, or subtract from obs/calc/contributions. A plain pattern's background is estimated (`bkg_est`): `asls` (default; asymmetric least squares, `bkg_width` 4° = the shortest wiggle it follows, `bkg_p` 0.01 = how far under the data) or `rolling` (10th percentile in 2°, as the peak search). Tick bkg to see it. The library scoring uses its own |
 | Show | calc, diff, bkg, legend, ob/ca/di in legend (listed above the phases), pie, Rwp/GoF, formula subscripts, cumulative χ² |
 | hkl ticks (Style) | lane per phase or one lane, for refined phases and PXRD library entries alike (the two never share a lane); hkl tick height, diff height (multipliers); hkl tick and stick widths (pt) |
 | Stick height | `peak top` (default): top of the phase's calculated profile within ±3 points of Xo, so overlapping reflections share one height. `I_after_scale_pks`: proportional to each reflection's integrated intensity, scaled per phase so its strongest stick equals its strongest calculated peak (scale fixed over the whole pattern, not the view). Integrated intensity favours broad high-angle peaks relative to peak top |
 | Sticks | a line from the baseline to the top of the phase's own calculated peak (within ±3 points of each reflection); independent of ticks |
 | Difference | Yobs − Ycalc, or Δ/σ with ±3 guides |
 | Cumulative χ² | running Σ w·Δ², drawn in the difference panel |
-| Magnify | `× [N] above x = [x]` (native x): obs, calc, background, contributions, sticks and Yobs − Ycalc are multiplied by N (not Δ/σ), with a dotted break line. Blank x = off |
+| Magnify | `× [N] above native x = [x]`: obs, calc, background, contributions, sticks and Yobs − Ycalc are multiplied by N (not Δ/σ), with a dotted break line. Blank x = off |
 | X range | min/max in the displayed units. Box-zoom fills it; double-click on the plot, blanking both boxes, or a change of units resets the zoom |
 | Y range | min/max in counts; overrides the tickbox below |
 | Y max = Yobs max | (default on; just under Y scale) each zoom rescales y to the Yobs in view. When off, box-zoom y is kept and fills the Y range |
 | Contribution | none, lines, lines + shading, shading only, stacked (largest wt% at the bottom), stacked shading only; shade alpha |
 | Plot Colours | obs `#0000ff`, calc, diff, bkg, outline box (Style); each phase's in its Rietveld phases row. Hex or colour names, or the browser's colour picker beside each box |
-| Rietveld phases | at the top, "Show: hkl ticks, sticks" (part of the `show` setting); then one row per phase: include tick box and name (with wt%), then its colour box and picker (on a second line when the name is long). Every phase stays listed in the legend (no symbol if not drawn); the pie always shows all phases. Saved as `phases` and `colors` (`name = #hex` lines) |
+| Rietveld phases | at the top, "Show: hkl ticks, sticks" (part of the `show` setting); then a scrolling list built like the pattern and entries lists (`list_row`, kind `ph`, no scale box or ✕): one row per phase with include tick box, colour box (the browser's picker; a selected row: every selected row) and name with wt%. Every phase stays listed in the legend (no symbol if not drawn); the pie always shows all phases. Saved as `phases` and `colors` (`name = #hex` lines) |
 | Legend line | symbol length and thickness in pt (Style; thickness max 7.5 pt) |
 
 - Hovering an hkl tick shows hkl, M, d, x and I.
@@ -152,7 +252,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   below).
 - Sticks rise from the refinement background, from `peak_search`'s rolling background on plain
   data, or from zero.
-- Sidebar "PXRD library or peaks" block, "Search library": search the library (`pxrd_library.sqlite`) by id, formula
+- Sidebar "Search match and view" block, "Search library": search the library (`pxrd_library.sqlite`) by id, formula
   (`Al2O3`: same composition), name or space group, by element symbols (`Ca F`: entries
   containing all of them, other elements allowed), by chemical system (`Ca-F`: entries made
   only of these elements, any of them: Ca, F, CaF2 ...), by exact elements (`Ca+F`: entries
@@ -163,10 +263,13 @@ It is a viewer for checking entries by eye, not a search-match program.
   (`Al-O; Zn-O; CaF2`) give all their matches together. The search runs half a second after
   typing stops. The closed matches box shows the first match and the number of matches; pick a
   match to add it, or "Add all" (the first 50).
-- The block opens with "Clear peaks" (removes the peak lists from the list; their files are
-  kept) and "Clear entries" (removes the library entries and stick files; the library itself
-  is not changed) side by side, then the "show PXRD library entries and peaks" box, then "Read
-  or find peaks", "Search library" and the entries.
+- Two blocks, each opening with its show box on the left and its clear button on the right.
+  "Peak search" (below "Search match and view"): "show peaks" (`pk_show`: draw the peak lists) and
+  "Clear peaks" (removes the peak lists from the list; their files are kept), then "Read or
+  find peaks" (4b). "Search match and view": "show entries" (`lib_show`: draw the library entries and
+  stick files) and "Clear entries" (removes the library entries and stick files, keeping the
+  peak lists; the library itself is not changed), then "Search library" and the entries. The
+  peak lists are rows of the same entries list.
 - Entries at non-ambient conditions are labelled with them, e.g. `CaF2 (3.31 GPa)` or `CaF2 (100 K)`
   (pressure above 200 kPa, temperature outside 250–350 K): their lines are shifted from the
   ambient phase's.
@@ -175,7 +278,13 @@ It is a viewer for checking entries by eye, not a search-match program.
   `icsd_20348 Sr(NbO3)2`, `cod_1000442 Al2O3 (kappa)`. The search also matches label text, so
   `Corundum` or `alpha` find entries by mineral name or polymorph. A library without labels
   shows the formula and name instead.
-- The entries are rows with a tick box.
+- The entries are rows built like the pattern list's (4e, `list_row` in `topasaid_plotter_ui.py`):
+  tick box, colour box, label (and score), scale box (always shown, 1 = as found), ✕ (removes
+  that entry, or every selected one when that row is selected; the highlighted entry stays, or
+  the next one left). Entry colours: the phase palette continued after the refined phases in
+  list order (`lib_colors`), so an entry keeps its colour whichever are ticked; a colour picked
+  in the row (`lib_color`, saved per file) or set by name in `colors` overrides it; "Auto
+  colours" clears every picked entry colour.
   The highlighted entry, which ◀ ▶ or Shift+←/→ move through the list (plain ←/→ too when only
   one model is open; the keys work unless a text box or radio button has the focus; a newly
   added entry becomes highlighted), is drawn with its strongest stick
@@ -184,8 +293,8 @@ It is a viewer for checking entries by eye, not a search-match program.
   stay drawn at their own scale (below) times the factor in the box beside them (`lib_scale`,
   default 1). "Tick all" / "Untick all"; "Delete unticked" removes the unticked entries from the list
   (the library is not changed). Entries given with `--lib`/`--sticks`/`--peaks` start ticked, so
-  headless exports draw them all. "Edit the list as text": entry ids, or stick-file or peak-list
-  paths, one per line. Also: minimum relative intensity (default 1%); draw as sticks, hkl ticks or both (the hkl
+  headless exports draw them all. The list itself (entry ids, stick-file or peak-list paths, one per line) is the
+  hidden `lib_ids` box; there is no text view of it any more. Also: minimum relative intensity (default 1%); draw as sticks, hkl ticks or both (the hkl
   tick lanes follow Style's lane choice and sit below, and apart from, the refined phases'
   lanes); solid or dashed. The status line under the block shows only problems (entries that
   could not be loaded).
@@ -204,7 +313,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   removes the rest, except ticked ones. Stick and peak files are not
   scored; a pattern at another wavelength than the library's is refused.
 - **Score search** (beside "Add all", same condition; both are greyed out until there is a
-  search): Find peaks with the threshold under "Read or find peaks", then score every match of
+  search): Find peaks with the threshold under "Peak search", then score every match of
   the search (all of them, not only the first 50) with the entries already listed; the screen's
   own peak search uses the same threshold. The peak list goes to the top of the list, unticked.
   Of the matches, only the best **list best** look-alike groups (default 50) join the list, one
@@ -223,15 +332,16 @@ It is a viewer for checking entries by eye, not a search-match program.
   does not match still shows; with no data the strongest stick is 100.
 - A note appears on the plot when the library wavelength differs from the data's by more than 1%
   (anomalous dispersion makes the intensities approximate).
-- Settings `lib_ids`, `lib_min_rel`, `lib_dir`, `lib_show`, `lib_mode`, `lib_dash`,
-  `lib_on`, `lib_scale`, `lib_pos` are saved per file, never in the user
+- Settings `lib_ids`, `lib_min_rel`, `lib_dir`, `lib_show`, `pk_show`, `lib_mode`, `lib_dash`,
+  `lib_on`, `lib_scale`, `lib_color`, `lib_pos` are saved per file, never in the user
   defaults. With no .inp, settings go next to the data file, or to `library_sticks_rplot.json` in
   the current folder for sticks only.
 
 ## 4b. Peak lists
 
 Peak lists are entries of the same list (stepping, ticking, scale boxes, sticks or hkl-tick
-lanes, show/hide), with no hkl and no LP.
+lanes), with no hkl and no LP; "show peaks" in the "Peak search" block shows or hides them
+apart from the library entries.
 
 - Layouts (`#` lines are comments): `scripts/peak_search.py`'s `<stem>_peaks.txt`
   (`pos2th height localbkg area flank`; drawn with the net height, height − localbkg); `2θ I`;
@@ -266,6 +376,57 @@ writes the job, Claude builds and runs the refinement.
 - Data file: blank = the pattern's own file (`.xy`, `.xye`, `.raw` ...), or for a `.riet` the
   `xdd` file of the `.inp` of the same stem beside it; type a path to use another.
 
+## 4d. Plot trends
+
+View trends draws a grid (`scripts/topasaid_plotter_trends.py`): `tr_n` plots (default 4, up
+to 24), `tr_cols` per row (default 2). Source: the ticked `.riet` files, or with `tr_file_on` (or
+with nothing open: no patterns listed, whatever `tr_file_on` says) a
+whitespace table (`tr_file`, blank = `results.txt` beside the .inp or one folder up; columns by
+position, a heading with no data dropped). Per plot: X (`tr_x_i`; shared from plot 1 when
+`tr_common`), y1 / y2 multi-selects (`tr_y1_i`, `tr_y2_i`; None = the source's defaults),
+`tr_esd_i` (a file column's esd = the next column if its name contains "esd"; all 0 without
+`do_errors`), `tr_norm_i` (÷ first value along x). Clicking a point sets the Model to its file
+(file rows matched to `.riet` stems in their text columns). With nothing open there is no
+`.inp` to look beside: `tr_file` must be typed or picked with Browse….
+
+## 4e. Several patterns
+
+With two or more patterns (several files opened, a folder, several `xdd`, a multi-range `.raw`)
+the View row offers `view` = single | overlay | waterfall | surface (2D map, one row per ticked
+pattern, colour = intensity) | trends (4d). Multiple pattern options: one row per pattern (tick,
+colour box, name, scale factor, ✕ = remove it, or every selected row, from this list and the
+Model list), Tick all / "Tick 1 in" n (`mp_nth`, default 2: the first row and every nth after
+it ticked and those between unticked, over the whole list, or only within the selection when
+two or more rows are selected; list order as shown) / Untick all / Delete unticked
+(also from the Model list), at most 100 (`MP_SOFT_CAP`) ticked when a list is opened. Settings: `mp_show` obs | calc,
+`mp_calc` red | same, `mp_palette` (auto, categorical, viridis, cividis, plasma, blues, greys),
+`mp_ticks` off (default) | auto | current | each, `mp_shade` off | on with `mp_shade_alpha` (surface: a
+band in each row's picked colour), `mp_norm` none | max | area, `mp_offset` / `mp_xoffset`
+(waterfall step, % of the tallest pattern / of the x range), `mp_labels` auto | legend | end | off, `mp_var` order | first
+| last (order and spacing by the first or last number in the file name) with `mp_var_label`.
+The pattern list itself (files, ticks, scales, picked colours) is not saved.
+
+- Rows select as in a file list: click (show and select), Shift-click (block), Ctrl/Cmd-click
+  (one more), Esc (clear). Ticking a selected row ticks every selected row; Colour selected…
+  and a row's colour box colour every selected row; Auto colours clears them. A picked colour
+  is also the single view's observed colour for that pattern (and in Export all); Ycalc,
+  difference and background keep Style's colours; a pattern on auto colours uses Style's
+  Observed colour.
+- On the plot: Shift-click a curve shows it (overlay, waterfall); Ctrl-click selects it; a
+  click on a surface row shows and selects it; right-click unticks (Ctrl-click on a Mac). A box
+  zoom on the surface map ticks just the rows it covers; double-click restores them.
+- Wheel pans x, Shift + wheel zooms x about the mouse: the page moves the axis itself
+  (`Plotly.react` with the same traces, which raises no relayout event) at most once a frame, and
+  sends the range to the server (`set_props` of `graph.relayoutData`) once the wheel has been
+  still for 0.3 s, so one redraw per burst. A middle-button drag in waterfall sets
+  both steps: while dragging, each pattern's traces slide in the page by their level
+  (`wf_info["levels"]`, per trace) with an SVG transform, and the server redraws once on release
+  (an older figure with no levels: a redraw every 0.3 s, as before).
+- Save / export → Write patterns as shown: each shown (single) or ticked pattern as
+  `<stem>_manipulated.xye` beside its data (background subtracted when set, normalised and
+  scaled as shown; esd scaled the same; x in 2θ unless "x in the units shown"; header lines
+  start with `'`). Open folder skips these files.
+
 ## 5. Output and settings
 
 | Preset | Size (mm) | Titles/ticks/legend (pt) |
@@ -278,20 +439,32 @@ writes the job, Claude builds and runs the refinement.
 Fonts, line/marker weights, legend and pie position/size, title, axis labels and PNG dpi can all be
 set individually.
 
+A blank Title shows the name of the `.riet` file plotted (without extension), also in exports;
+untick "file name as title when blank" (Style → Text) for no title. Typed text replaces it.
+
 Settings layers: built-in ← `~/.topas_rplot_defaults.json` ("Save as my defaults": style and display choices; not phases, colours, zoom, title or labels) ←
 `<stem>_rplot.json` ("Save settings": every setting, including zoom). `--export` uses the same
 layers. To reproduce a figure exactly, keep the `.riet` and its `_rplot.json`.
 
 Export:
 - In the app, PNG/JPG/SVG/WebP are rendered in the page; PDF goes through headless Chrome (or Edge).
+- "Export all models as PNG" (Save / export) writes one PNG per model in the Model list (or the
+  file shown, if there is no list), named after its `.riet` file and saved next to it, with the
+  current style, zoom and dpi. A phase unticked on screen stays off in every model that has it;
+  an existing PNG of that name is replaced.
 - `--export` uses headless Chrome, then Chromium, then Edge (`$BROWSER_PATH` overrides).
 - `--engine matplotlib` is an approximate fallback. Kaleido is opt-in and unreliable on Windows.
 
 ## 6. Limitations
 
-- Sequential/`num_runs` refinements overwrite the `.riet`, so only the last run is plotted.
+- Sequential/`num_runs` refinements overwrite one fixed `.riet` name, so only the last run is
+  plotted. Give the plot macros a file name built from the run (a macro using `Run_Number`, as
+  `xydFileName` is in Reel files) to keep one `.riet` per run; the plotter cannot then find
+  them from the `.inp`, so open their folder.
 - With no phase blocks there is no d/Q conversion.
 - Ticks are drawn at the Kα1 position only.
 - Log scale clips shading to a zero baseline.
-- Requires `numpy`, `plotly` and `dash` (tested with dash 4.5.2, plotly 7.1.0). PDF export needs
-  Chrome, Chromium or Edge.
+- Requires Python 3.11+ (3.10 with `tomli`), `numpy`, `scipy` (AsLS background, peak search),
+  `plotly` and `dash` (tested with dash 4.5.2, plotly 7.1.0). PDF export needs Chrome, Chromium
+  or Edge; Pillow (optional) stamps the dpi into JPG exports. The file dialogs need Tk; without
+  it the user pastes paths.

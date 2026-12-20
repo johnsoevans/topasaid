@@ -6,7 +6,7 @@
 ' macros without its own #include. Defining a macro twice stops TOPAS, so an
 ' .inp must not also #include a copy of these macros.
 
-' --- Rietveld_Plot_: one .riet text file per xdd for scripts/rietveld_plotter.py
+' --- Rietveld_Plot_: one .riet text file per xdd for scripts/topasaid_plotter.py
 ' Inside each xdd:              Rietveld_Plot_Pattern("plot/<stem>.riet")
 ' Inside each phase of that xdd, the call named after its phase keyword:
 '    str                        Rietveld_Plot_Str("plot/<stem>.riet")

@@ -49,7 +49,7 @@ prints a table. The
 weights and limits come from the Thresholds table of
 references/search-match-conventions.md.
 
-screen() is also called from rietveld_plotter (Score entries, Score search): there
+screen() is also called from topasaid_plotter (Score entries, Score search): there
 it takes the pattern as xy, only the listed entry_ids, sig_mult (the Find peaks
 threshold instead of the default), rounds, write=False and readonly=True (nothing
 written, the library opened read-only), and progress(stage, done, total), called
@@ -146,7 +146,11 @@ def read_pattern(path: Path, work: Path, timeout=120):
         if not local.exists():
             shutil.copy2(path, local)
         path = local
-    return _ps().load_pattern(str(path), timeout=timeout)
+    ps = _ps()
+    try:
+        return ps.load_pattern(str(path), timeout=timeout)
+    except getattr(ps, "PatternError", ()) as e:       # tc.exe missing or failed: an exit message
+        raise SystemExit(str(e)) from None
 
 
 class Observed:
@@ -815,7 +819,7 @@ def _score_batch(kind, lib, cands, obs, inst, active, masked):
 
 class _main_not_reimported:
     """While worker processes start: a spawned process normally imports the parent's main script
-    first (as __mp_main__), which for rietveld_plotter means dash and plotly, several seconds per
+    first (as __mp_main__), which for topasaid_plotter means dash and plotly, several seconds per
     worker. The workers run only scoring._score_batch, so the main script's name is hidden while
     they start and restored after (the parent's own code never reads it)."""
 
@@ -917,6 +921,9 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
 def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
             include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst):
     lib = Path(lib)
+    if not (lib / sm.DB_NAME).is_file():   # open_db would create an empty one
+        raise SystemExit(f"No library in {lib}: build one with library.py fetch / import_cifs.py, "
+                         "or pass --lib DIR (or set TOPAS_SEARCH_LIB).")
     import library as L
     # the library's stored intensities stay for the default instrument; another instrument's
     # are computed in memory (load_candidates, uniaxial_form)

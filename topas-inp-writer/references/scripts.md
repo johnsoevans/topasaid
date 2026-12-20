@@ -57,7 +57,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   sh4       11.6927  -0.6512   1.1440     22  -
   steph     12.8847  -0.4592   1.2600     23  steph_eta
   ```
-  `base` runs first; others are deltas. `Npar` is TOPAS's independent-parameter count; `limits` lists parameters at `_LIMIT_MIN_`/`_LIMIT_MAX_` (a gain resting on a saturated term). A failed variant shows tc.exe's error in its row. Per variant it strips stale `C_matrix_normalized`, makes the `xdd` path absolute, and removes output macros (`Out_X_Yobs`, `Out_X_Ycalc`, `Out_X_Difference`, `Create_hklm_d_Th2_Ip_file`, `Create_hklm_d_Th2_IScaled_file`, `Out_CIF_STR`) — pass `keep_outputs=True` to keep them under per-variant names. The plot macro calls (`Rietveld_Plot_Pattern`, `_Str`, `_hkl`, `_Phase`, and the older `RP_Pattern`, `RP_Phase`, `RP_Cell`, `RP_Str`) are kept and renamed per variant, after the transform, to `<workdir>/v_<basestem>_<name>.riet` (beside that variant's `.inp` and `.out`; a second distinct file gets `_2`, …), so every variant opens in `rietveld_plotter.py`. Scratch files: `v_<basestem>_<name>.inp`. Pass `data_dir=` if the base is a scratch copy away from its data. Pass `timeout=` (seconds) to bound each tc.exe run: a variant still running then is killed and shows as a failed row. A stale `.out` is deleted before each run, so a failed run never reports the previous numbers. Helpers (`add_to_str`, `add_to_xdd`, `set_bkg(n)`, `comment_out(regex)`) are literal string edits; write inline transforms for anything else. It reports numbers; it chooses nothing.
+  `base` runs first; others are deltas. `Npar` is TOPAS's independent-parameter count; `limits` lists parameters at `_LIMIT_MIN_`/`_LIMIT_MAX_` (a gain resting on a saturated term). A failed variant shows tc.exe's error in its row. Per variant it strips stale `C_matrix_normalized`, makes the `xdd` path absolute, and removes output macros (`Out_X_Yobs`, `Out_X_Ycalc`, `Out_X_Difference`, `Create_hklm_d_Th2_Ip_file`, `Create_hklm_d_Th2_IScaled_file`, `Out_CIF_STR`) — pass `keep_outputs=True` to keep them under per-variant names. The plot macro calls (`Rietveld_Plot_Pattern`, `_Str`, `_hkl`, `_Phase`, and the older `RP_Pattern`, `RP_Phase`, `RP_Cell`, `RP_Str`) are kept and renamed per variant, after the transform, to `<workdir>/v_<basestem>_<name>.riet` (beside that variant's `.inp` and `.out`; a second distinct file gets `_2`, …), so every variant opens in `topasaid_plotter.py`. Scratch files: `v_<basestem>_<name>.inp`. Pass `data_dir=` if the base is a scratch copy away from its data. Pass `timeout=` (seconds) to bound each tc.exe run: a variant still running then is killed and shows as a failed row. A stale `.out` is deleted before each run, so a failed run never reports the previous numbers. Helpers (`add_to_str`, `add_to_xdd`, `set_bkg(n)`, `comment_out(regex)`) are literal string edits; write inline transforms for anything else. It reports numbers; it chooses nothing.
 
 - `scripts/param_dependency_trees.py` — **run whenever the user asks for a parameter dependency tree/graph, or says "do trees"** (against the relevant/open `.inp`). **"do trees" defaults to interactive HTML** (`-o <name>.html`, opens in browser); text only if asked.
   ```
@@ -96,7 +96,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   ```
   **Never re-derives the harmonics** (conventions differ between sources): it runs `tc.exe` at `iters 0` on a scratch copy with `Create_hklm_d_Th2_Ip_file(<file>, <sh_name>)`. Needs `TOPAS_DIR`. The anonymous `PO_Spherical_Harmonics(, order)` form fails with a message. Works for any space group; self-checks the metric and over-symmetrization and warns. **Dots are TOPAS-evaluated; surface and contours are interpolated** (warns above ~12° median spacing — low symmetry + narrow 2θ). Toggles: radius ∝ value, dots, surface, contours (5/9/15), a\*b\*c\* (on), cell + abc (off). It shows directions, not positions — a reading aid for spotting an implied PO direction.
 
-- `scripts/plot_xy.py` — **run whenever the user asks to plot an XY(E) file** (`.xy`, `.xye`, `.dat`, `Out_X_Yobs`/`Out_X_Ycalc` output), **and for every working-stage look at a fit** via its `.riet`. Self-contained interactive HTML: pan/zoom, per-series toggles, crosshair, Sqrt(Y)/Linear toggle (signed sqrt), Y autoscaled to the visible window, optional `--stats "Rwp=13.68%,GoF=1.64"` in the header. No numpy (it parses `.riet` itself), so it stays fast: ~0.5 s against ~5 s for `rietveld_plotter.py`.
+- `scripts/plot_xy.py` — **run whenever the user asks to plot an XY(E) file** (`.xy`, `.xye`, `.dat`, `Out_X_Yobs`/`Out_X_Ycalc` output), **and for every working-stage look at a fit** via its `.riet`. Self-contained interactive HTML: pan/zoom, per-series toggles, crosshair, Sqrt(Y)/Linear toggle (signed sqrt), Y autoscaled to the visible window, optional `--stats "Rwp=13.68%,GoF=1.64"` in the header. No numpy (it parses `.riet` itself), so it stays fast: ~0.5 s against ~5 s for `topasaid_plotter.py`.
   ```
   python scripts/plot_xy.py fit.riet                               # Yobs/Ycalc/diff, hkl ticks per phase, Rwp/Rp/GoF
   python scripts/plot_xy.py a.riet b.riet -o both.html            # several xdds in one plot
@@ -108,10 +108,11 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
 
   **"Run and plot [file]"**: the standing workflow is in `SKILL.md` ("Scripts").
 
-- `scripts/rietveld_plotter.py` (+ the `Rietveld_Plot_` macros in `scripts/topasaid_macros.inc`) — **run for a multiphase or publication Rietveld plot** (contributions, sticks, wt% pie). Needs `Rietveld_Plot_Pattern` and `Rietveld_Plot_Str`/`_hkl`/`_Phase` (or the older `RP_` names) in the `.inp`; setup and options in `references/34-rietveld-plotting.md`.
-  `python scripts/rietveld_plotter.py plot/file.riet` (or the `.inp`; live app, run in background) or
-  `... --export fig.pdf`. Reads the one `.riet` text file per xdd that the plot macros
-  write. Open… dialog (several `.riet` at once) and Open folder… (with subfolders); a Model
+- `scripts/topasaid_plotter.py` (+ the `Rietveld_Plot_` macros in `scripts/topasaid_macros.inc`) — **run for a multiphase or publication Rietveld plot** (contributions, sticks, wt% pie). Needs `Rietveld_Plot_Pattern` and `Rietveld_Plot_Str`/`_hkl`/`_Phase` (or the older `RP_` names) in the `.inp`; setup and options in `references/34-rietveld-plotting.md`.
+  `python scripts/topasaid_plotter.py plot/file.riet` (or the `.inp`; live app, run in background) or
+  `... --export fig.pdf`. (`scripts/rietveld_plotter.py`, its name before TopasAId 2.0, still runs
+  it.) Reads the one `.riet` text file per xdd that the plot macros
+  write. Open… dialog (several `.riet` at once) and Open folder… (subfolders optional, off by default); a Model
   drop-down with ◀ ▶ / ←/→ steps through them (e.g. the per-variant runs of `run_variants.py`).
   Also overlays library sticks (`--lib ID ...`, `--sticks FILE ...`) and peak lists (`--peaks FILE ...`,
   Read or find peaks) on a refinement, a plain pattern, or nothing; see sections 4a and 4b of file 34.
@@ -120,15 +121,32 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   finds peaks, then scores every match of the library search and adds the best look-alike groups
   (both in the background, with progress and Stop). Run Rietveld writes a `/topasaid-build` job
   for the ticked entries.
+- The plotter's other parts, imported by `topasaid_plotter.py` and not run on their own:
+  `topasaid_plotter_data.py` (Dataset, the Model list's files, settings files),
+  `topasaid_plotter_ui.py` (sidebar widgets, file dialogs, the manual), and the app's mixins
+  `topasaid_plotter_multi.py` (Multiple pattern options), `topasaid_plotter_searchmatch.py`
+  (Search match and view library, Peak search, Run Rietveld) and `topasaid_plotter_save.py`
+  (Save / export). `scripts/topasaid_plotter_assets/` holds the page's JavaScript and CSS,
+  which Dash serves: copy it with the scripts.
+- `scripts/topasaid_plotter_figure.py`: the plotter's figures, without the app: every setting
+  (`DEFAULTS`, `PRESETS`), the background of plain data (AsLS, rolling), Write patterns as shown,
+  and the Plotly figures (`FigureBuilder` one pattern, `MultiFigureBuilder` overlay / waterfall /
+  surface). Import it, not `topasaid_plotter.py`, to draw a `.riet` from another script without
+  starting Dash.
+- `scripts/topasaid_plotter_trends.py`: the plotter's trends view (the Plot trends section,
+  its callbacks, the grid figure and the results-file reader). Imported by `topasaid_plotter.py`;
+  not run on its own.
+- `scripts/topasaid_plotter_export.py`: the plotter's file export (headless Chrome/Edge, kaleido,
+  matplotlib fallback: `export_figure(fig, path, st)`). Not run on its own.
 - `scripts/plot_library.py`: the plotter's PXRD library entries, stick files and peak lists
   (library search, loading an entry onto a pattern, Find peaks, the entries list). Imported by
-  `rietveld_plotter.py`; not run on its own.
+  `topasaid_plotter.py`; not run on its own.
 - `scripts/plot_search_match.py`: the plotter's links to topas-search-match (Score entries, Score search;
   `ScoreJob` runs the screen in a thread with progress and Stop) and to topasaid (the Run
-  Rietveld job). Imported by `rietveld_plotter.py`; not run on its own.
+  Rietveld job). Imported by `topasaid_plotter.py`; not run on its own.
 - `scripts/read_riet.py`: reads a `.riet` (`Pattern.from_riet`: x, Yobs, Ycalc, weights, R values,
   per-phase curve, reflections, wt%, cell) and finds the `.riet` files an `.inp` writes
-  (`find_outputs`). Needs numpy only; `rietveld_plotter.py` imports it, and scripts that need the
+  (`find_outputs`). Needs numpy only; `topasaid_plotter.py` imports it, and scripts that need the
   numbers of a fit without the plotter use it directly. Its docstring gives the file format.
 
 - `scripts/build_report_docx.py` — **use if the user wants the final report as `.docx`.** Fills `templates/refinement_report_template.docx` (named styles) via `build_report(title, date, sections, out_path, images=..., plots=..., files=...)`; argument shapes, conventions ("Å" not "A") and an example are in its docstring. Don't hand-format a `.docx` or use `pandoc`. Restyle by editing the template's styles in Word; keep its body empty (it leaks into every report; `scripts/_build_template.py` rebuilds it). For an embedded fit image, render with `scripts/plot_xy_matplotlib.py` (same flags as `plot_xy.py`, PNG/JPG) and pass `images=[("caption", "fit.png")]`.
@@ -177,7 +195,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   ```
   Needs `results.txt` in the **cwd** with exact, case-sensitive headers `filename_reel`, `filename`, `r_wp`, `lam`, `Temperature`; a `.xyd` stem must equal its row's `filename_reel` exactly (unmatched → `WARNING`, `.xyy` written without metadata). Constants in the copied script: `delete_xyd` (default `True`, deletes even when metadata failed) and `write_background_subtracted` (default off; writes `data_background_subtracted/` in cwd). Multiprocessed — a whole batch at once is fine.
 
-- `scripts/peak_search.py` — numerical peak search (a scriptable substitute for TOPAS-GUI's Search Peaks). Optional Rachinger Ka2 strip (`--rachinger`) for the search pass only; prominence against local Poisson noise (`--sig-mult`, default 5); output columns `pos2th height localbkg area flank` — use AREA, not height, as `I` in `load xo I { }`. Reads text, or a Bruker `.raw` converted once through `tc.exe` (needs `TOPAS_DIR`; `load_pattern(path, timeout=)` bounds that run). Pass an absolute path: with a relative one the converted `_yobs.xy` is written next to the temporary .inp and the conversion reports failure. Method and thresholds: `references/29-indexing-workflow-conventions.md` and the script's docstring. Prints the peaks and writes them to `<pattern stem>_peaks.txt` next to the pattern (overwritten if it exists; `-o` names another file); the header gives the source pattern and, with `--wavelength`, the wavelength. `rietveld_plotter.py` overlays that file (Read or find peaks, `--peaks`), and its Find peaks button runs the same search on the pattern shown.
+- `scripts/peak_search.py` — numerical peak search (a scriptable substitute for TOPAS-GUI's Search Peaks). Optional Rachinger Ka2 strip (`--rachinger`) for the search pass only; prominence against local Poisson noise (`--sig-mult`, default 5); output columns `pos2th height localbkg area flank` — use AREA, not height, as `I` in `load xo I { }`. Reads text, or a Bruker `.raw` converted once through `tc.exe` (needs `TOPAS_DIR`; `load_pattern(path, timeout=)` bounds that run). Pass an absolute path: with a relative one the converted `_yobs.xy` is written next to the temporary .inp and the conversion reports failure. Method and thresholds: `references/29-indexing-workflow-conventions.md` and the script's docstring. Prints the peaks and writes them to `<pattern stem>_peaks.txt` next to the pattern (overwritten if it exists; `-o` names another file); the header gives the source pattern and, with `--wavelength`, the wavelength. `topasaid_plotter.py` overlays that file (Read or find peaks, `--peaks`), and its Find peaks button runs the same search on the pattern shown.
   ```
   python scripts/peak_search.py yobs.xy [--rachinger] [--wavelength 1.5406] [-o other.txt]
   ```

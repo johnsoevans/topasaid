@@ -11,7 +11,7 @@ Each file documents itself (`/* ... */` or `'`-comments); templates also carry a
 | `bragg_brentano_fundamental_parameters.inp` | Rietveld (template) | Lab Bragg-Brentano fundamental parameters FP instrument skeleton (Ge(111) mono, Cu Kα1). Commented-out PO/Stephens/`CS_L`/`Strain_L` options. |
 | `tof_template.inp` | Rietveld (template) | Only neutron TOF example — `TOF_XYE`/`TOF_LAM`/`TOF_x_axis_calibration`/`TOF_Exponential`/`TOF_PV`. Same checklist structure as the Bragg-Brentano template. |
 | `y2o3_demo_stage3.inp` | Rietveld (real fit) | Fully-refined cubic Y2O3: March-Dollase preferred orientation, Commented out Spherical Harmonic preferred orientation, Stephens anisotropic broadening, artifact-peak exclusion, CIF export, full `C_matrix_normalized`. |
-| `multiphase_quant_rietveld_plot.inp` | Rietveld QPA (real fit) | Three-phase Al2O3/CaF2/ZnO wt% fit with `Rietveld_Plot_Pattern`/`Rietveld_Plot_Str` (from the installed `topasaid_macros.inc`) placed for `rietveld_plotter.py` (`34`). |
+| `multiphase_quant_rietveld_plot.inp` | Rietveld QPA (real fit) | Three-phase Al2O3/CaF2/ZnO wt% fit with `Rietveld_Plot_Pattern`/`Rietveld_Plot_Str` (from the installed `topasaid_macros.inc`) placed for `topasaid_plotter.py` (`34`). |
 | `rutile_sim_01.inp` | Simulation (`iters 0`) | Shortest file — forward pattern simulation from a CIF-derived structure. |
 | `tio2_peak_fit_01.inp` | Deconvolution/peak-fitting | Real lab data, one shared peak shape, no structural model. GUI peak-search → paste-into-file workflow. |
 | `peak_fit_shared_tchz.inp` | Peak fitting (indexing stage 1) | One shared `TCHZ_Peak_Type` + `Simple_Axial_Model` over every peak; positions and areas from `peak_search.py`; no `LP_Factor` on `xo_Is`. |

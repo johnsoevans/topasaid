@@ -2,7 +2,7 @@
 """
 library.py -- the topas-search-match structure library.
 
-A folder (--lib, else $TOPAS_SEARCH_LIB; by convention pxrd_library/) holding
+A folder (--lib, else $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library) holding
 pxrd_library.sqlite and cif/ (both kept), and str/, sticks/ and batches/ for work in progress.
 Entries come from COD (fetch) or from your own CIF folders (import_cifs.py). Every entry is
 trimmed (cif/), converted with topas-inp-writer's cif_to_str.py (str/), simulated by TOPAS
@@ -1371,7 +1371,7 @@ def timing(conn, lib, inst, n):
 # ==========================================================================
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--lib", help="library folder (default $TOPAS_SEARCH_LIB)")
+    ap.add_argument("--lib", help="library folder (default $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
     f.add_argument("--elements", nargs="*", default=[])

@@ -19,7 +19,7 @@ The original .inp is never modified. For every variant the runner:
     per-variant absolute file names in the workdir, named like the
     variant's .inp (`v_<basestem>_<name>.riet`; a second distinct file `_2`, ...),
     applied after the transform (so a phase the transform adds writes there too):
-    variants never overwrite each other's .riet, and each opens in rietveld_plotter.py
+    variants never overwrite each other's .riet, and each opens in topasaid_plotter.py
   - writes `<workdir>/v_<basestem>_<name>.inp`, runs tc.exe, and scrapes the result.
     With `timeout=` (seconds), a run that takes longer is killed and
     reported as a failed row.
@@ -95,7 +95,7 @@ OUTPUT_MACROS = ("Out_X_Yobs", "Out_X_Ycalc", "Out_X_Difference",
                  "Out_CIF_STR")
 
 # Rietveld_Plot_ macros and their older RP_ names (topasaid_macros.inc): file name is a
-# literal, usually quoted, string that rietveld_plotter.py reads back from the .inp.
+# literal, usually quoted, string that topasaid_plotter.py reads back from the .inp.
 RP_RE = re.compile(r'\b((?:Rietveld_Plot|RP)_(?:Pattern|Phase|Cell|Str|hkl))\(\s*("([^"]*)"|[^)\s]*)\s*\)')
 
 

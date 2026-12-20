@@ -85,10 +85,14 @@ def threshold(name: str):
 # --------------------------------------------------------------------------
 # Library folder
 # --------------------------------------------------------------------------
+# The user's library: --lib, else $TOPAS_SEARCH_LIB, else this folder in the user's home (never
+# inside the skill, which an update replaces). The same default is in topas-inp-writer's
+# plot_library.py and topasaid_wizard.py.
+DEFAULT_LIB = Path.home() / "topasaid" / "pxrd_library"
+
+
 def lib_dir(arg: str | None) -> Path:
-    p = arg or os.environ.get("TOPAS_SEARCH_LIB", "").strip()
-    if not p:
-        raise SystemExit("No library folder: pass --lib DIR or set TOPAS_SEARCH_LIB.")
+    p = arg or os.environ.get("TOPAS_SEARCH_LIB", "").strip() or str(DEFAULT_LIB)
     d = Path(p).resolve()
     for sub in ("cif", "str", "batches", "sticks"):
         (d / sub).mkdir(parents=True, exist_ok=True)

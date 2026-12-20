@@ -33,10 +33,13 @@ Usage
 -----
     python peak_search.py yobs.xy [options]        # see --help
 
+A Bruker .raw is read by read_pattern.py (any number of ranges; --range picks one), or
+converted through TOPAS when read_pattern.py cannot read it (convert_raw).
+
 The peaks are printed and written to <pattern stem>_peaks.txt next to the pattern
 (overwritten if it exists; -o names another file). Its '#' header gives the source
-pattern (and the wavelength, with --wavelength); rietveld_plotter.py reads it as a
-peak list (PXRD library or peaks section, Read peaks).
+pattern (and the wavelength, with --wavelength); topasaid_plotter.py reads it as a
+peak list (Peak search section, Read or find peaks).
 
 Threshold
 ---------
@@ -55,11 +58,23 @@ see the peak-fitting rules in references/29-indexing-workflow-conventions.md.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 import numpy as np
 from scipy.ndimage import percentile_filter
 from scipy.signal import find_peaks, savgol_filter
+
+# the sibling modules (read_pattern, topas_install) import from this folder
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+class PatternError(RuntimeError):
+    """A pattern could not be read or converted (tc.exe missing, failed or timed out; no such
+    range). An exception, not SystemExit, so the plotter can show the message; main() turns it
+    into an exit message."""
+
 
 # numpy >= 2.0 renamed trapz -> trapezoid; support both.
 _trapz = getattr(np, "trapezoid", None) or np.trapz
@@ -293,55 +308,196 @@ def peaks_text(cands, *, source, step, smooth_used, sig_mult, strip_from=None, i
     return "\n".join(lines) + "\n"
 
 
-def load_pattern(path, timeout=None):
-    """Read a 2-column-or-more text pattern, or convert a binary one via TOPAS.
+PROBE_MAX = 999     # ranges tried, one tc.exe run each, for a RAW version without a count
 
-    Bruker .RAW is a binary container, not text. Rather than reimplement its
-    several format generations, it is converted by the program that already
-    reads all of them: a zero-iteration tc.exe run writing Out_X_Yobs. The
-    converted .xy is cached next to the original, so the conversion happens once.
 
-    `timeout` (seconds, default None = no limit) bounds that tc.exe run; a run
-    still going after it is killed and reported as a failed conversion.
-    """
+def is_bruker_raw(path):
+    """A Bruker RAW file (any version): it starts with 'RAW'. ISIS neutron .raw files do not."""
+    with open(path, "rb") as fh:
+        return fh.read(3) == b"RAW"
+
+
+def raw_range_count(path):
+    """The number of ranges (scans) in a Bruker RAW file, from its header, or None for a version
+    whose header has no count (v1, 'RAW ') or an unknown one. v2 'RAW2': uint16 at byte 4;
+    v3 'RAW1.01': uint32 at 12; v4 'RAW4.00': uint32 at 40. v3 and v4 checked against TOPAS."""
+    import struct
+    with open(path, "rb") as fh:
+        head = fh.read(48)
+    for sig, fmt, off in ((b"RAW2", "<H", 4), (b"RAW1.01", "<I", 12), (b"RAW4.00", "<I", 40)):
+        if head.startswith(sig) and len(head) >= off + struct.calcsize(fmt):
+            n = struct.unpack_from(fmt, head, off)[0]
+            return n if 0 < n < 100000 else None
+    return None
+
+
+def raw_range_xy(path, rng, n):
+    """The cached text pattern of range rng (1-based) of n: <stem>_yobs.xy for a one-range file
+    (as before), else <stem>_r01_yobs.xy ... (no dots: TOPAS cuts output names at the first)."""
+    import os
+    stem = os.path.splitext(os.path.abspath(path))[0]
+    return stem + "_yobs.xy" if n == 1 else f"{stem}_r{rng:0{max(2, len(str(n)))}d}_yobs.xy"
+
+
+def _tc_extract(path, pairs, timeout):
+    """One zero-iteration tc.exe run writing Out_X_Yobs for each (range, xy) of path. TOPAS
+    exits 0 even when a range does not exist, so the caller checks which files were written.
+    Returns tc's output text."""
     import os
     import subprocess
     import tempfile
-
-    with open(path, "rb") as fh:
-        head = fh.read(4)
-    if not head.startswith(b"RAW"):
-        data = np.loadtxt(path)
-        return data[:, 0], data[:, 1]
-
-    # absolute: tc.exe runs in a temporary folder, where a relative path would point
-    xy = os.path.splitext(os.path.abspath(path))[0] + "_yobs.xy"
-    if not os.path.exists(xy):
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import topas_install
+    import topas_install
+    try:
         tc = topas_install.find_tc(
             f"{path} is a binary Bruker RAW file, which needs tc.exe to convert; "
             "or supply a text .xy/.xye instead.")
-        inp = os.path.join(tempfile.mkdtemp(), "conv.inp")
+    except SystemExit as e:                     # find_tc's own way of saying so
+        raise PatternError(str(e)) from None
+    lines = ["iters 0"]
+    for rng, xy in pairs:
+        if os.path.exists(xy):
+            os.remove(xy)
+        # absolute: tc.exe runs in a temporary folder, where a relative path would point
+        lines += [f'xdd "{os.path.abspath(path)}" range {rng}', "\tbkg 0", f'\tOut_X_Yobs("{xy}")']
+    with tempfile.TemporaryDirectory(prefix="ps_conv_", ignore_cleanup_errors=True) as tmp:
+        inp = os.path.join(tmp, "conv.inp")
         with open(inp, "w") as fh:
-            fh.write("\n".join([
-                "iters 0",
-                'xdd "' + os.path.abspath(path) + '"',
-                "\tbkg 0",
-                '\tOut_X_Yobs("' + xy + '")',
-                "",
-            ]))
+            fh.write("\n".join(lines) + "\n")
         try:
             r = subprocess.run([tc, inp[:-4]], capture_output=True, text=True,
                                env=topas_install.tc_env(tc), timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise SystemExit(f"tc.exe timed out after {timeout} s converting {path}")
-        if not os.path.exists(xy):
-            raise SystemExit("tc.exe could not convert " + path + ":\n"
-                             + r.stdout + r.stderr)
-        print(f"Converted {os.path.basename(path)} -> {os.path.basename(xy)} via tc.exe")
-    data = np.loadtxt(xy)
+            raise PatternError(f"tc.exe timed out after {timeout} s converting {path}") from None
+    return r.stdout + r.stderr
+
+
+def convert_raw(path, timeout=None, only=None):
+    """Convert a Bruker RAW file through TOPAS (xdd ... range #, Out_X_Yobs): the program that
+    already reads every RAW version, so no reader is reimplemented here. Python reads only the
+    range count (raw_range_count); every range is written in one tc.exe run, cached next to the
+    file (raw_range_xy), so it happens once. A version without a count is probed one range at a
+    time until TOPAS fails. A range TOPAS cannot read (an empty, aborted scan stops the whole run
+    with 'x2 < x1') makes the one run fail; the ranges are then converted one run each and the
+    unreadable ones skipped, with a message. only = a range number: convert just that one if it
+    is not cached. Returns [(range, xy path)] of the ranges converted (only: just that one).
+    `timeout` (seconds, None = no limit) bounds each tc.exe run."""
+    import os
+    n = raw_range_count(path)
+    if n is None:                                           # no count in the header: probe
+        got = []
+        for rng in range(1, PROBE_MAX + 1):
+            xy = raw_range_xy(path, rng, 2)                 # numbered until the count is known
+            if not os.path.exists(xy):
+                out = _tc_extract(path, [(rng, xy)], timeout)
+                if not os.path.exists(xy):
+                    if rng == 1:
+                        raise PatternError("tc.exe could not convert " + path + ":\n" + out)
+                    break
+            got.append((rng, xy))
+            if only and rng >= only:
+                break
+        if only and (not got or got[-1][0] != only):
+            raise PatternError(f"{path} has {len(got)} range{'s' if len(got) != 1 else ''}; range {only} asked for")
+        return got[-1:] if only else got
+    if only and not 1 <= only <= n:
+        raise PatternError(f"{path} has {n} range{'s' if n > 1 else ''}; range {only} asked for")
+    want = [only] if only else range(1, n + 1)
+    pairs = [(rng, raw_range_xy(path, rng, n)) for rng in want]
+    todo = [(rng, xy) for rng, xy in pairs if not os.path.exists(xy)]
+    if todo:
+        out = _tc_extract_split(path, todo, timeout)
+        bad = [rng for rng, xy in todo if not os.path.exists(xy)]
+        if len(bad) == len(pairs):
+            raise PatternError(f"tc.exe could not convert {path}:\n" + out)
+        if len(bad) < len(todo):
+            print(f"Converted {len(todo) - len(bad)} range{'s' if len(todo) - len(bad) != 1 else ''} of "
+                  f"{os.path.basename(path)} via tc.exe"
+                  + (f"; TOPAS could not read range{'s' if len(bad) > 1 else ''} {', '.join(map(str, bad))}"
+                     " (skipped)" if bad else ""))
+    return [(rng, xy) for rng, xy in pairs if os.path.exists(xy)]
+
+
+def _tc_extract_split(path, todo, timeout):
+    """_tc_extract for todo; when a range TOPAS cannot read stops the run, the batch is halved
+    and each half run again, so the bad ranges are isolated in a few runs, not one per range."""
+    import os
+    out = _tc_extract(path, todo, timeout)
+    if len(todo) > 1 and not all(os.path.exists(xy) for _, xy in todo):
+        half = len(todo) // 2
+        for part in (todo[:half], todo[half:]):
+            part = [(rng, xy) for rng, xy in part if not os.path.exists(xy)]
+            if part:
+                out = _tc_extract_split(path, part, timeout)
+    return out
+
+
+def read_raw_python(path):
+    """The ranges of a Bruker RAW file read by read_pattern.py (no TOPAS), or None when it
+    cannot read the file; the callers then convert it through TOPAS (convert_raw)."""
+    try:
+        import read_pattern
+        ranges = read_pattern.read_pattern(path)
+    except Exception as e:                      # noqa: BLE001 - any failure: TOPAS reads it instead
+        print(f"read_pattern could not read {os.path.basename(path)} ({e}); converting via tc.exe")
+        return None
+    for r in ranges:
+        for w in r.warnings:
+            print(f"{os.path.basename(path)}: {w}")
+    return ranges
+
+
+def range_name(path, rng, n):
+    """The name a range of a multi-range file goes by (peaks file <name>_peaks.txt beside it):
+    <stem>_r07, no dots (TOPAS cuts output names at the first). The file itself for one range."""
+    import os
+    if n == 1:
+        return os.path.abspath(path)
+    return f"{os.path.splitext(os.path.abspath(path))[0]}_r{rng:0{max(2, len(str(n)))}d}"
+
+
+def _text_pattern(path):
+    """A text pattern through read_pattern.read_text_columns: x, y [, esd] columns; header lines,
+    '#' and TOPAS ' comments and commas are allowed. (x, y, esd or None)."""
+    import read_pattern
+    r = read_pattern.read_text_columns(path)[0]
+    return r.x, r.y, r.esd
+
+
+def load_pattern(path, timeout=None, rng=1):
+    """Read a 2-column-or-more text pattern, or range rng (1-based) of a Bruker RAW file:
+    read_pattern.py, else converted through TOPAS (convert_raw; `timeout` bounds tc.exe)."""
+    if not is_bruker_raw(path):
+        return _text_pattern(path)[:2]
+    ranges = read_raw_python(path)
+    if ranges is not None:
+        for r in ranges:
+            if r.number == rng:
+                return r.x, r.y
+        raise PatternError(f"{path}: no readable range {rng} (ranges {ranges[0].number}-{ranges[-1].number})")
+    data = np.loadtxt(convert_raw(path, timeout, only=rng)[0][1])
     return data[:, 0], data[:, 1]
+
+
+def load_ranges(path, timeout=None, with_esd=False):
+    """Every range of a pattern file as (range, x, y, name): one for a text pattern (range 1,
+    name the file itself), one per readable range of a Bruker RAW file (name: range_name, or
+    the cached TOPAS conversion when read_pattern.py could not read the file).
+    with_esd: (range, x, y, name, esd) instead, esd the text file's third column (.xye) or None."""
+    def out_(rng, data, name):
+        row = (rng, data[:, 0], data[:, 1], name)
+        if with_esd:
+            row += (data[:, 2] if data.ndim == 2 and data.shape[1] >= 3 else None,)
+        return row
+
+    if not is_bruker_raw(path):
+        x, y, esd = _text_pattern(path)
+        return [(1, x, y, path) + ((esd,) if with_esd else ())]
+    ranges = read_raw_python(path)
+    if ranges is not None:
+        n = ranges[0].meta.get("range_count") or len(ranges)
+        return [(r.number, r.x, r.y, range_name(path, r.number, n)) + ((None,) if with_esd else ())
+                for r in ranges]
+    return [out_(rng, np.loadtxt(xy, ndmin=2), xy) for rng, xy in convert_raw(path, timeout)]
 
 
 def main(argv=None):
@@ -385,9 +541,18 @@ def main(argv=None):
     ap.add_argument("-o", "--out",
                     help=f"peak file to write (default <pattern stem>{PEAKS_SUFFIX} next to the "
                          f"pattern, overwritten if it exists)")
+    ap.add_argument("--range", type=int, default=1, dest="rng",
+                    help="for a Bruker RAW file with several ranges (scans): the range to search, "
+                         "1-based (default 1); its peaks go to <stem>_rNN_peaks.txt")
     args = ap.parse_args(argv)
 
-    x, y = load_pattern(args.yobs_file)
+    try:
+        x, y = load_pattern(args.yobs_file, rng=args.rng)
+    except PatternError as e:
+        raise SystemExit(str(e)) from None
+    n = raw_range_count(args.yobs_file) if is_bruker_raw(args.yobs_file) else 1
+    if n != 1:                                   # peaks go to <stem>_rNN_peaks.txt
+        args.yobs_file = range_name(args.yobs_file, args.rng, n or 2)
     cands, smooth_used, strip_from = search(
         x, y,
         bkg_window=args.bkg_window, sig_mult=args.sig_mult, smooth_pts=args.smooth_pts,

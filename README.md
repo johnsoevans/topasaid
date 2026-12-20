@@ -1,98 +1,95 @@
-# topas-inp-writer
+# TopasAId
 
-Source repo for the `topas-inp-writer` Claude Code skill (see [SKILL.md](SKILL.md) for
-what the skill does). This repo exists to back up the skill and to serve versioned
-`.zip` downloads for installing it on other machines.
+Claude Code skills for TOPAS-Academic, released together as one bundle.
+
 Contributions from John S.O. Evans, Alan A. Coelho, Oliver J. Wagstaff.
-See [NOTICE](NOTICE) for third-party copyright.
+MIT licence ([LICENSE](LICENSE)); third-party copyright in [NOTICE](NOTICE).
 
-## Repo layout
+## What is in this repo
 
-- `SKILL.md` — the skill definition Claude Code reads (name/description + instructions).
-- `references/` — Information derived from the TOPAS Technical Reference Manual, split by chapter.
-- `scripts/` — helper Python scripts the skill shells out to.
-- `example_inp_files/` — curated worked examples.
-- `VERSION` — single line, current version number (semver). Bumped on every release.
-- `CHANGELOG.md` — human-readable log of what changed per version.
+- `topas-inp-writer/`: the skill that writes, edits and debugs TOPAS `.inp` files
+  ([SKILL.md](topas-inp-writer/SKILL.md)). It also holds the helper scripts, the Rietveld
+  plotter (`scripts/rietveld_plotter.py`, manual in `docs/`), the wizard and
+  `scripts/topasaid_macros.inc`.
+- `topas-search-match/`: the phase-identification skill
+  ([SKILL.md](topas-search-match/SKILL.md)). It imports topas-inp-writer's scripts from the
+  folder next to it, so the two skills must be installed side by side.
+- `commands/`: the `/topasaid-wizard` and `/topasaid-build` slash commands.
+- `VERSION`: the bundle's version (one version for everything). Changing it releases.
+- `CHANGELOG.md`: one entry per version; the top entry becomes the release notes.
+- `.github/workflows/release.yml` and `.github/release-exclude.txt`: the release build.
 
-`__pycache__/` is excluded via
-`.gitignore` and never uploaded.
+Claude Code only finds a skill at `~/.claude/skills/<name>/SKILL.md`, which is why each skill
+has its own top-level folder.
 
+## How development works
 
-## Cutting a new release
+- The installed skills in `~/.claude/skills/topas-inp-writer` and
+  `~/.claude/skills/topas-search-match` are the **development copies**. Work happens there;
+  they are not git repos. The live commands are in `~/.claude/commands`.
+- This repo is the **release copy**. Finished files are copied into it by hand, so only
+  finished work gets released.
+- Never copy in development-only files: search-match's notes, tests, test runs, or anything
+  else not needed to run the skills.
+- Comparing the two copies: git converts line endings (`core.autocrlf`), so many files look
+  different when only the line endings differ. Compare with the `\r` characters stripped.
 
-Releases are automated by `.github/workflows/release.yml`. It runs on every push
-to `master` that touches `VERSION`:
+## Releasing
 
-1. For most day-to-day edits, just commit and push (or hit **Sync** in VS Code)
-   as normal — nothing gets released, since `VERSION` didn't change.
-2. When you want to cut a new version: bump `VERSION` (semver:
-   `MAJOR.MINOR.PATCH`) and add an entry at the top of `CHANGELOG.md` describing
-   what changed, then commit and push both files together (in VS Code: stage
-   both, commit, Sync):
+A push to `master` that changes `VERSION` makes a release. Other pushes release nothing, so
+commit and push freely.
+
+1. Copy the finished files from the development copies into this repo and `git add` any new
+   ones. The zip is built from the git checkout, so files not committed are not released.
+2. Add an entry at the top of `CHANGELOG.md`:
    ```
-   ## X.Y.Z — YYYY-MM-DD
-   Summary of what changed.
+   ## X.Y.Z - YYYY-MM-DD
+   - what changed
    ```
-3. That's it. The push triggers the workflow, which reads `VERSION`, tags the
-   commit `vX.Y.Z`, creates a GitHub Release using the top `CHANGELOG.md` entry
-   as the release notes, and GitHub auto-attaches the `.zip`. No web UI visit
-   needed.
+3. Change `VERSION` to `X.Y.Z` (a version not used before) and push it together with the
+   CHANGELOG.
 
-If you forget to bump `VERSION` on a given push, the workflow finds the tag
-already exists and silently does nothing — safe to push freely without
-worrying about accidentally re-releasing.
+The workflow then tags the commit `vX.Y.Z`, creates a GitHub release with the CHANGELOG entry as
+its notes, and attaches `topasaid.zip`. The zip holds `topas-inp-writer/`,
+`topas-search-match/` and `commands/` at its top level, each skill folder with its own copy of
+LICENSE and NOTICE. Anything listed in `.github/release-exclude.txt` (e.g. `__pycache__`, local
+settings) is left out, as are this README, CHANGELOG, VERSION and `.github/`.
 
-The workflow also builds the release `.zip` itself from a filtered copy of the repo
-(see `.github/release-exclude.txt`) rather than using GitHub's automatic full-repo
-zipball — so `README.md`, `CHANGELOG.md`, `VERSION`, `.gitignore`, and
-`.github/` are left out. The zip contains the skill payload
-(`SKILL.md`, `references/`, `scripts/`, `example_inp_files/`) plus `LICENSE` and `NOTICE`, wrapped in a single
-top-level `topas-inp-writer/` folder. To change what's excluded from future
-releases, edit `.github/release-exclude.txt`.
+## How users install it
 
-## Access model
+Users install and update through the topas-editor VS Code extension (`src/ai/TopasAiSetup.ts`).
+It:
 
-- **Repo is public**: anyone can read/clone/download releases.
-- **Only the owner + explicitly invited collaborators can push.** Manage this at
-  `Settings → Collaborators` on GitHub. Adding someone there is what "named
-  collaborator" access means in practice — there's no extra tooling needed.
-- Licensed under MIT (see `LICENSE`) — this affects reuse/redistribution rights,
-  not who can push to the repo.
+1. reads `https://api.github.com/repos/johnsoevans/topasaid/releases/latest` and downloads the
+   `topasaid.zip` asset;
+2. replaces both skill folders in `~/.claude/skills/` and copies `commands/*.md` into
+   `~/.claude/commands/`;
+3. installs `topasaid_macros.inc` into `$TOPAS_DIR` and adds it to `local.inc`;
+4. writes a `version.txt` (version, release date, install date) into each skill folder. The
+   install counts as up to date only when both folders have the latest version.
 
-## Downloading a specific version programmatically
+Things to remember:
 
-For the `topas-editor-extension` `TopasAisetup.ts` installer:
+- **Releases and topas-editor are tied together.** Version 2.0.0 changed the repo name (from
+  `topas-inp-writer`, which GitHub redirects) and the zip name (from `topas-inp-writer.zip`).
+  topas-editor 2.1.1 and earlier cannot install 2.0.0 or later; users must update the
+  extension. If the zip's name or layout changes again, topas-editor must change with it and be
+  released straight after the skills.
+- **An update overwrites both skill folders**, including anything users changed in them
+  (search-match's `instrument.toml` and `templates/verify_template.inp`, topas-inp-writer's
+  `wizard_defaults.local.json`).
+- **The macros matter**: after an update users need the new `topasaid_macros.inc` in their
+  TOPAS folder (topas-editor does this), because the plotter only reads the current `.riet`
+  format.
 
-- **Latest release metadata** (version + download URL), no auth needed for a public repo:
-  ```
-  GET https://api.github.com/repos/johnsoevans/topas-inp-writer/releases/latest
-  ```
-  Relevant fields in the JSON response:
-  - `tag_name` — e.g. `"v1.0.2"` → this is your version string.
-  - `published_at` — e.g. `"2026-07-16T13:00:00Z"` → the release date.
-  - `assets[].name` / `assets[].browser_download_url` — find the asset named
-    `topas-inp-writer.zip` and use its `browser_download_url`. This is the
-    filtered skill-only zip built by the release workflow (see above), *not*
-    GitHub's auto-generated `zipball_url` (which would include the whole repo,
-    README/CHANGELOG included).
+## The search-match library
 
-- GitHub API rate limits unauthenticated requests to 60/hour per IP, which is
-  plenty for an occasional manual "check for updates" click. No token needed
-  for a public repo.
+topas-search-match needs a PXRD library, and **no library is shipped**: the user builds their
+own from COD and their own CIF files (the skill does this on request). The library folder is
+`--lib DIR`, else the `TOPAS_SEARCH_LIB` environment variable, else `~/topasaid/pxrd_library`.
+It sits outside the skill folders, so updates never touch it.
 
-### Actual install behavior (implemented in topas-editor's `TopasAiSetup.ts`)
-
-1. Fetch `releases/latest`, read `tag_name`, `published_at`, and the
-   `topas-inp-writer.zip` asset's `browser_download_url`.
-2. Download and extract that zip (it contains a single top-level
-   `topas-inp-writer/` folder — strip that prefix so contents land directly in
-   the target `.claude/skills/topas-inp-writer/` folder).
-3. Write a `version.txt` file in the skill's top directory:
-   ```
-   v1.0.2
-   Released: 2026-07-16
-   Installed: 2026-07-16
-   ```
-   (`Released` comes from `published_at`, `Installed` is today's date at
-   install time.)
+`topas-search-match/starter_library/` is a tiny COD-only example (8 entries, enough for the
+CPD-1D quantitative-analysis test pattern in topas-inp-writer's `test_examples/`). It is only
+for a one-off test and is never added to. Never ship a library containing ICSD entries: they
+cannot be redistributed.

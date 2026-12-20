@@ -9,7 +9,7 @@ this file only — a `ZM`-number means nothing outside `28-z-matrix-rigid-body-c
 cite a `ZM` number in `SKILL.md`, other `references/*.md`, `scripts/*.py`, or any `.inp`/report —
 refer to the rule by topic and look the number up here, since it renumbers independently of other documents.
 
-**The next free ZM number is ZM19.** Update this line whenever a rule is added.
+**The next free ZM number is ZM26.** Update this line whenever a rule is added.
 
 ## Geometry construction
 
@@ -182,7 +182,10 @@ true special point with exact fractional coordinates.
 only the `rotate`/`translate` components symmetry leaves free (ZM10–ZM14)** — the correct default
 when the source CIF already gives the fragment's true internal geometry and only its placement in
 the cell needs to come from the fit: treat the whole fragment as genuinely rigid, refining nothing
-internal to it, unless torsional flexibility is specifically wanted.
+internal to it, unless torsional flexibility is specifically wanted. For a supplied ideal or borrowed
+z-matrix (structure solution), the next stage after rigid-body convergence is to release bond lengths
+and angles under restraints (`references/restraints-and-penalties.md`). A z-matrix borrowed from
+another structure can be badly distorted, so check it against standard values first.
 
 **(ZM16) Use whatever thermal factors the source actually provides — anisotropic if the CIF gives
 `u11..u23`, `beq`/`Biso` if that is what it has.** Do not collapse real anisotropy to an isotropic
@@ -198,8 +201,41 @@ the redundant direction when the tree branches on both sides of the same bond �
 directions of one physical bond over-parameterises against the body's own `rotate`); (2) a
 scattering-weighted sensitivity ranking (`S = sqrt(sum Z_i^2 d_i^2)` over the moving subtree,
 d_i = perpendicular distance from the axis) that drops hydrogen-only movers and symmetric rotors
-(CH3/CF3/NO2/aryl-flip type); (3) letting simulated annealing decide empirically which Stage-2
+(CH3/CF3/NO2/aryl-flip type; only a truly symmetric rotor is dropped, a heteroaryl ring flip is a
+discrete alternative to test, ZM24); (3) letting simulated annealing decide empirically which Stage-2
 survivors actually cluster to a well-determined value across independent SA solutions.
+
+## Simulated annealing with z-matrix bodies
+
+**(ZM19) Default SA set-up:** cell, profile and background fixed from the Pawley fit; hydrogens
+omitted; low-angle range only (d ≥ ~2.2 Å); one fixed B of about 3 Å²; `Structure_Solution_Weighting`;
+`Auto_T`; several independent runs. Accept a solution only when at least two independent runs reach
+the same packing (heavy-atom RMS < ~0.1 Å, after allowing for origin and symmetry-equivalent choices)
+and the packing is chemically sensible.
+
+**(ZM20) Leave rotations and fractional translations unbounded in SA.** They are periodic, and bounds
+trap solutions on the limit. Reduce angles modulo 360 and positions modulo 1 before starting Rietveld,
+and report torsions modulo 360.
+
+**(ZM21) In a polar space group, fix one body's translation along the polar axis** (e.g. `tb` in P2₁).
+The origin is free along that axis.
+
+**(ZM22) Use anti-bump on dummy ring centroids only (about 3.2 Å), not on all heavy atoms.** An
+all-atom anti-bump dominates the run time and can stop SA finding a solution.
+
+**(ZM23) SA cannot change a stereocentre, and powder data cannot fix the absolute hand of a
+light-atom structure.** With Z′ > 1 in a Sohncke group, run both the same-hand model and the
+mirror-pair model, where the second molecule has every dihedral negated (mind ZM1's sign). In a
+centrosymmetric group, build every molecule in one hand; the inversion centre supplies the other.
+
+**(ZM24) Discrete 180° alternatives that X-ray data barely separate must each be refined by Rietveld
+before reporting** — e.g. a ring flip that swaps N for C–H (pyridyl), or a carboxyl O/OH or amide
+O/NH₂ swap. Where ΔRwp is negligible, decide on hydrogen-bond chemistry and say so in the report.
+
+**(ZM25) If Z from density exceeds what the general position allows for an ordered molecule, model
+the molecule at occupancy 0.5 on the general position and let SA find the symmetry element** (e.g.
+Cmca, Z = 8, general-position multiplicity 16). Use this when the molecule lacks that element's own
+symmetry; building it onto the element with ZM10 assumes an exact site symmetry it does not have.
 
 ## Syntax
 

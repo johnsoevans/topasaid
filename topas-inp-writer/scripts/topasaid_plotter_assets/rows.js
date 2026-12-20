@@ -1,0 +1,162 @@
+/* Row selection for topasaid_plotter.py. Dash serves this folder (assets_folder) and loads every
+   .css and .js file in it, in name order. */
+
+// Row selection in the pattern list (mp_rows), the entries list (lib_rows) and the Rietveld phases
+// list (phase_rows: no ✕, and a click shows nothing), as in a file list:
+// a click on a row (not its tick or scale box) shows that pattern / entry (row_pick) and selects
+// it; Shift-click selects the block from there, Ctrl-click adds or removes one row; Esc clears.
+// Ticking or unticking a box of a selected row sets every selected row the same (tick_range).
+// Colours: a row's colour box (either list), or Colour selected… (patterns), opens the browser's
+// colour picker for the row (or every selected row); Auto colours clears them (colour_range, with
+// the list). A row's ✕ takes it (or every selected row) off its list (row_delete). The surface map's
+// clicks select the same way (callbacks.js's click calls _rpPick); the pattern list's selection goes to the
+// server (mp_selection) for the map's dashed boxes. Right-click on a pattern in the plot unticks
+// it (mp_click). The selection is kept by row key and repainted when the server redraws the rows.
+(function () {
+  var lists = {mp_rows: 'mp', lib_rows: 'lib', phase_rows: 'ph'}, anchor = {};
+  var none = function () { var s = {}; for (var id in lists) { s[id] = []; } return s; };
+  var sel = none();
+  var dc = function () { return window.dash_clientside; };
+  var where = function (el) {
+    for (var id in lists) { var box = document.getElementById(id); if (box && box.contains(el)) { return id; } }
+    return null;
+  };
+  var rows = function (id) {
+    var box = document.getElementById(id);
+    return box ? Array.prototype.slice.call(box.querySelectorAll('[data-key]')) : [];
+  };
+  var paint = function () {
+    for (var id in lists) {
+      rows(id).forEach(function (r) { r.classList.toggle('rp-sel', sel[id].indexOf(r.dataset.key) >= 0); });
+    }
+  };
+  var sent = '';
+  var tell = function () {                 // the pattern selection to the server, when it changes
+    var v = JSON.stringify(sel.mp_rows);
+    if (v !== sent) { sent = v; dc().set_props('mp_selection', {data: {keys: sel.mp_rows.slice(), t: Date.now()}}); }
+  };
+  // mode: plain (show it, select it alone) | shift (block from the anchor, in order) | ctrl (toggle)
+  var pick = function (id, k, mode, order) {
+    order = order || rows(id).map(function (x) { return x.dataset.key; });
+    var i = order.indexOf(anchor[id]);
+    if (mode === 'shift' && i >= 0 && order.indexOf(k) >= 0) {
+      var j = order.indexOf(k);
+      sel[id] = order.slice(Math.min(i, j), Math.max(i, j) + 1);
+    } else if (mode === 'ctrl') {
+      var n = sel[id].indexOf(k);
+      if (n >= 0) { sel[id].splice(n, 1); } else { sel[id].push(k); }
+      anchor[id] = k;
+    } else {
+      sel[id] = [k];
+      anchor[id] = k;
+      dc().set_props('row_pick', {data: {list: lists[id], key: k, t: Date.now()}});
+    }
+    paint();
+    tell();
+  };
+  window._rpPick = pick;
+  var hex = function (c) {                 // 'rgb(r, g, b)' -> '#rrggbb'
+    var m = (c || '').match(/\d+/g);
+    if (!m || m.length < 3) { return '#1f77b4'; }
+    return '#' + m.slice(0, 3).map(function (v) { return ('0' + (+v).toString(16)).slice(-2); }).join('');
+  };
+  var picker = null;
+  var choose = function (list, keys, start, e) { // the browser's colour picker, opened at the mouse
+    if (!keys.length) { return; }
+    if (!picker) {
+      picker = document.createElement('input');
+      picker.type = 'color';
+      picker.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;border:0;padding:0;';
+      document.body.appendChild(picker);
+      picker.addEventListener('change', function () {
+        dc().set_props('colour_range', {data: {list: picker._list, keys: picker._keys, colour: picker.value,
+                                               t: Date.now()}});
+      });
+    }
+    picker._list = list;
+    picker._keys = keys;
+    picker.value = start;
+    picker.style.left = (e ? e.clientX : 100) + 'px';
+    picker.style.top = (e ? e.clientY : 100) + 'px';
+    try { if (picker.showPicker) { picker.showPicker(); } else { picker.click(); } }
+    catch (err) { picker.click(); }            // showPicker can refuse (NotAllowedError)
+  };
+  var swatchOf = function (id, k) {
+    var r = rows(id).filter(function (x) { return x.dataset.key === k; })[0];
+    var sw = r && r.querySelector('[id*="_sw"]');
+    return sw ? hex(getComputedStyle(sw).backgroundColor) : '#1f77b4';
+  };
+  // a row's ✕ or colour box acts on every selected row when that row is selected, else on it alone
+  var targets = function (id, k) { return sel[id].indexOf(k) >= 0 ? sel[id].slice() : [k]; };
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.closest('#mp_colour_sel')) { choose('mp', sel.mp_rows.slice(), swatchOf('mp_rows', sel.mp_rows[0]), e); return; }
+    if (t.closest('#mp_colour_auto')) {
+      dc().set_props('colour_range', {data: {list: 'mp', keys: sel.mp_rows.length ? sel.mp_rows.slice() : null,
+                                             colour: null, t: Date.now()}});
+      return;
+    }
+    if (t.closest('#lib_colour_auto')) {                     // every entry, selected or not
+      dc().set_props('colour_range', {data: {list: 'lib', keys: null, colour: null, t: Date.now()}});
+      return;
+    }
+    var id = where(t);
+    if (!id) { return; }
+    var r = t.closest('[data-key]');
+    if (!r) { return; }
+    var k = r.dataset.key;
+    if (t.closest('.rp-del')) {                              // the row's ✕: off the list (row_delete)
+      var gone = targets(id, k);
+      sel[id] = sel[id].filter(function (x) { return gone.indexOf(x) < 0; });
+      dc().set_props('row_delete', {data: {list: lists[id], keys: gone, t: Date.now()}});
+      paint();
+      tell();
+      return;
+    }
+    if (t.closest('[id*="_sw"]')) {                          // the row's colour box
+      choose(lists[id], targets(id, k), swatchOf(id, k), e);
+      return;
+    }
+    if (t.closest('input, label, button')) { return; }      // the tick and scale boxes act as before
+    pick(id, k, e.shiftKey ? 'shift' : ((e.ctrlKey || e.metaKey) ? 'ctrl' : 'plain'));
+  });
+  document.addEventListener('change', function (e) {
+    var t = e.target, id = where(t);
+    if (!id || t.type !== 'checkbox') { return; }
+    var r = t.closest('[data-key]');
+    if (r && sel[id].length > 1 && sel[id].indexOf(r.dataset.key) >= 0) {
+      dc().set_props('tick_range', {data: {list: lists[id], keys: sel[id].slice(), on: t.checked, t: Date.now()}});
+    }
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { sel = none(); paint(); tell(); }
+  });
+  document.addEventListener('contextmenu', function (e) {  // right-click on a pattern in the plot: untick it
+    var g = document.getElementById('graph'), info = window._rpInfo;
+    if (!g || !g.contains(e.target) || !info || !info.multi) { return; }
+    var gd = g.querySelector('.js-plotly-plot'), h = gd && gd._hoverdata && gd._hoverdata[0];
+    if (!h) { return; }
+    e.preventDefault();
+    dc().set_props('mp_click', {data: {curve: h.curveNumber, y: h.y, ctrl: true, t: Date.now()}});
+  });
+  // repaint the selection when the server redraws a list: watch the two lists only (the whole
+  // page would include Plotly's hover labels, changing on every mouse move over the plot). The
+  // lists exist once the layout is drawn, so attach when they appear.
+  var queued = false, watched = {};
+  var repaint = new MutationObserver(function () {
+    if (!queued) { queued = true; requestAnimationFrame(function () { queued = false; paint(); }); }
+  });
+  var attach = function () {
+    var all = true;
+    for (var id in lists) {
+      var box = document.getElementById(id);
+      if (box && watched[id] !== box) { repaint.observe(box, {childList: true, subtree: true}); watched[id] = box; }
+      all = all && !!box;
+    }
+    return all;
+  };
+  if (!attach()) {
+    var wait = new MutationObserver(function () { if (attach()) { wait.disconnect(); paint(); } });
+    wait.observe(document.body, {childList: true, subtree: true});
+  }
+})();

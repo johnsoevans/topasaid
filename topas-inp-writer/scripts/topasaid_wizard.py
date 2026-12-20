@@ -1679,12 +1679,13 @@ class Wizard(tk.Tk):
             row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         # The library path is a SETTING, kept between sessions: last one used,
-        # else the skill's own $TOPAS_SEARCH_LIB folder.
+        # else $TOPAS_SEARCH_LIB, else the default ~/topasaid/pxrd_library (as smcommon.DEFAULT_LIB).
         lib = self.cfg.get("search_match", {}).get("library", "")
         if not lib:
             env = os.environ.get("TOPAS_SEARCH_LIB", "").strip()
-            cand = Path(env) / "pxrd_library.sqlite" if env else None
-            if cand and cand.is_file():
+            folder = Path(env) if env else Path.home() / "topasaid" / "pxrd_library"
+            cand = folder / "pxrd_library.sqlite"
+            if cand.is_file():
                 lib = str(cand)
         self.sm_lib.set(lib)
 

@@ -1,6 +1,6 @@
 ---
 name: topas-search-match
-description: Identify the crystalline phases in an X-ray powder pattern (lab, any anode, Ka1+Ka2 or Ka1 only; or synchrotron) from a list of possible chemistry: builds a COD + own-CIF structure library simulated by TOPAS, screens it in Python, and verifies candidate combinations by TOPAS Rietveld (quantitative-analysis rules of topas-inp-writer). Use when the user asks for search-match, phase identification, "what phases are in this pattern", or wants library sticks overlaid on a pattern or refinement. Needs topas-inp-writer installed alongside, TOPAS ($TOPAS_DIR) and $TOPAS_SEARCH_LIB.
+description: Identify the crystalline phases in an X-ray powder pattern (lab, any anode, Ka1+Ka2 or Ka1 only; or synchrotron) from a list of possible chemistry: builds a COD + own-CIF structure library simulated by TOPAS, screens it in Python, and verifies candidate combinations by TOPAS Rietveld (quantitative-analysis rules of topas-inp-writer). Use when the user asks for search-match, phase identification, "what phases are in this pattern", or wants library sticks overlaid on a pattern or refinement. Needs topas-inp-writer installed alongside, TOPAS ($TOPAS_DIR) and a PXRD library the user builds (default ~/topasaid/pxrd_library).
 ---
 
 # topas-search-match
@@ -13,14 +13,25 @@ stop and ask the user) and the Thresholds table. It builds on topas-inp-writer's
 `references/27-rietveld-workflow-conventions.md`. This file gives the commands only.
 
 Uses topas-inp-writer's scripts (`cif_to_str.py`, `peak_search.py`, `topas_install.py`,
-`run_variants.py`, `check_inp_syntax.py`, `read_riet.py`, `rietveld_plotter.py`).
+`run_variants.py`, `check_inp_syntax.py`, `read_riet.py`, `topasaid_plotter.py`).
 
 ## Setup
 
 - `TOPAS_DIR`: the TOPAS install, with topas-inp-writer's `topasaid_macros.inc` installed.
-- `TOPAS_SEARCH_LIB`: the library folder (`pxrd_library.sqlite`, `cif/`; `str/`, `sticks/`,
-  `batches/` for work in progress). Every script also takes `--lib DIR`.
-- Python with numpy and scipy (plotly and dash for the plotter).
+- **The library** (`pxrd_library.sqlite`, `cif/`; `str/`, `sticks/`, `batches/` for work in
+  progress) is the user's own. Its folder is `--lib DIR`, else `$TOPAS_SEARCH_LIB`, else
+  `~/topasaid/pxrd_library` (in the user's home folder, never inside the skill, which an update
+  replaces). If the user wants another folder, set it for them with `setx TOPAS_SEARCH_LIB DIR`
+  (it applies to new shells; pass `--lib DIR` until then). If there is no library yet, offer
+  to build one: `fetch` for the user's chemistry (previewed) and `import_cifs.py` for their own
+  CIFs.
+- **The starter library** (`starter_library/` in this skill: 8 COD entries, ZnO, Al2O3, CaF2,
+  rutile, anatase, quartz, ZrO2, SnO2) is only an example, for a one-off test of the skill
+  (e.g. topas-inp-writer's `test_examples/quantitative_analysis/CPD-1D.xy`), used where it is
+  with `--lib <skill>/starter_library`. It is not the user's library: never `fetch` or
+  `import_cifs.py` into it, and never copy it as the start of one.
+- Python with numpy and scipy (plotly and dash for the plotter). If either is missing, offer
+  `pip install`.
 - **The instrument is the user's** (see "The instrument" below): give each pattern's radiation
   to the screen with `--instrument`.
 - `templates/verify_template.inp` is the verification template (provisional until the user
@@ -98,7 +109,7 @@ python verify.py report  SCREEN.json
 **Always open the final plot after the report**, in the background, and give the user its URL:
 
 ```
-python rietveld_plotter.py RUNDIR/final/<stem>_best.riet
+python topasaid_plotter.py RUNDIR/final/<stem>_best.riet
 ```
 
 Don't pass `--lib` here: it replaces the preloaded entry list. The plotter (topas-inp-writer's

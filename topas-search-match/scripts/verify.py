@@ -702,7 +702,7 @@ PLOT_SHOW = ["calc", "diff", "ticks", "sticks", "legend", "legend_ocd", "stats",
 
 
 def write_plot_settings(S: Session, final_riet: Path, model):
-    """<stem>_best_rplot.json beside the final .riet, which rietveld_plotter.py loads with it: the
+    """<stem>_best_rplot.json beside the final .riet, which topasaid_plotter.py loads with it: the
     refined phases drawn as sticks as well as hkl ticks, and the PXRD library list preloaded with
     the final phases' entries then the other shortlist representatives, none drawn until ticked
     (none ticked, none highlighted: lib_pos 0). Only search-match writes this file, so plain
@@ -853,7 +853,7 @@ def write_report(S: Session):
                  f"residuals. A phase needs z ≥ {Z_ADD:g} and a supporting line; High confidence needs z ≥ {HIGH_Z:g} "
                  "and two supporting lines. A phase with one supporting line is *possible* (at most Medium).",
              "", f"Final .inp: {final_inp}",
-             f"Final fit (opens in rietveld_plotter.py without the .inp): {final_riet}",
+             f"Final fit (opens in topasaid_plotter.py without the .inp): {final_riet}",
              f"Every run's .riet: the step folders (rank, accept, combos, po) in {S.out}", f"job.json for /topasaid-build: {job_path}",
              f"Plot settings (refined-phase sticks and hkl ticks, shortlist preloaded): {plot_settings}", ""]
     if within:
