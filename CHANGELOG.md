@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 - 2026-12-2x
+- the plotter now needs the Python package dash-bootstrap-components (2.x) as well as plotly and dash: python -m pip install dash-bootstrap-components
+- plotter redesigned with new buttons, layout, save options, peak labelling, etc.
+- search-match library: compact storage and an organic flag, CIFs can be kept in cif.zip, faster searching
+
 ## 2.0.0 - 2026-12-20
 - these changes require topas-editor 2.1.1 or higher: older topas-editors cannot install 2.0.0, so update topas-editor first
 - repo renamed topasaid so multiple skills can be distributed
