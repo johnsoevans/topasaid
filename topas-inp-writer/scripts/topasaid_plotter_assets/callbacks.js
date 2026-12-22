@@ -215,6 +215,78 @@ window.dash_clientside.tplot = {
     return {curve: p.curveNumber, y: p.y, ctrl: false, t: Date.now()};
   },
 
+  // The side panel (RietApp.page_callbacks): a rail icon shows its panel; the active one's icon
+  // hides the side panel (the plot takes the width) and shows it again. state: {keys, active, open}.
+  // Outputs: each panel's style, each rail button's class, the side panel's class, the state,
+  // the rail's status icon (shown while the panel is hidden; a click on it shows the panel).
+  panel: function() {
+    var args = Array.prototype.slice.call(arguments), st = args[args.length - 1] || {};
+    var keys = st.keys || [], active = st.active, open = st.open !== false;
+    var trig = String(window.dash_clientside.callback_context.triggered_id || '');
+    var k = trig.replace(/^rail_/, '');
+    var view = args[args.length - 3], to = {overlay: 'multi', waterfall: 'multi', surface: 'multi', trends: 'trends'};
+    if (trig === 'model_clear') { active = 'files'; open = true; }      // New: start again from Open / import
+    else if (trig === 'view') {                                // the user picked a view: its panel, if one is shown
+      if (!open || !to[view] || keys.indexOf(to[view]) < 0) { return window.dash_clientside.no_update; }
+      active = to[view];
+    } else if (k === 'status') { open = true; }           // the status icon: the last panel again
+    else if (keys.indexOf(k) >= 0) {
+      if (k === active && open) { open = false; } else { active = k; open = true; }
+    }
+    return keys.map(function (x) { return x === active ? {} : {display: 'none'}; })
+      .concat(keys.map(function (x) { return 'rp-rail-btn' + (x === active && open ? ' active' : ''); }))
+      .concat(['rp-side' + (open ? '' : ' rp-hidden'), {keys: keys, active: active, open: open},
+               open ? {display: 'none'} : {}]);
+  },
+
+  // The manual beside the plot: the rail's Help icon shows or hides it, its Close button hides it.
+  help: function(_n, _c, style) {
+    var show = window.dash_clientside.callback_context.triggered_id === 'rail_help'
+               && (style || {}).display === 'none';
+    return [show ? {} : {display: 'none'}, 'rp-rail-btn' + (show ? ' active' : '')];
+  },
+
+  // Light / dark: the rail's toggle and Style settings' switch set the Theme setting (the hidden
+  // 'theme' box: light | dark, saved, and drawn by the figure) and keep each other in step;
+  // theme_page follows it with Bootstrap's colour mode on the page.
+  theme_sync: function(_n, sw, theme) {
+    var trig = window.dash_clientside.callback_context.triggered_id;
+    var dark = trig === 'rail_theme' ? theme !== 'dark' : !!sw;
+    return [dark ? 'dark' : 'light', dark];
+  },
+  theme_page: function(theme) {
+    document.documentElement.setAttribute('data-bs-theme', theme === 'dark' ? 'dark' : 'light');
+    return window.dash_clientside.no_update;
+  },
+
+  // The Model drop-down's hover text: the model note (how many files, from where).
+  model_title: function(note) { return typeof note === 'string' ? note : ''; },
+
+  // The top bar's 'Models:' (or 'File:' when one file is open: no Model drop-down).
+  nav_label: function(style) { return (style || {}).display === 'none' ? 'File:' : 'Models:'; },
+
+  // The empty-plot card's buttons press the Open / import panel's Open…, Open folder… and Open
+  // session… (which need not be shown).
+  click_other: function() {
+    var to = {empty_open: 'open_btn', empty_open_dir: 'open_dir', empty_open_session: 'session_open'}[
+      window.dash_clientside.callback_context.triggered_id];
+    var b = to && document.getElementById(to);
+    if (b) { b.click(); }
+    return window.dash_clientside.no_update;
+  },
+
+  // Display: the AsLS boxes grey out when the background model is rolling (they do nothing then).
+  asls_dim: function(est) { return est === 'rolling' ? 'rp-off' : ''; },
+
+  // New (model_clear) empties the Search match chemistry box too.
+  clear_text: function() { return ''; },
+
+  // A session opened (session_reload set): the page reloads, so its layout shows the session.
+  reload_page: function(t) {
+    if (t) { window.location.reload(); }
+    return '';
+  },
+
   // Exports rendered by the page (the server's export_routes): one image, the figure on screen or
   // the one sent (req.fig), posted to the server under the job's token.
   export_one: async function(req) {

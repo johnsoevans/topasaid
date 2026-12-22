@@ -34,7 +34,8 @@ def scorer_dir():
     return d if os.path.isfile(os.path.join(d, "scoring.py")) else None
 
 
-def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, keep=(), rounds=3):
+def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, keep=(), rounds=3, fixed=(),
+                  round_done=None):
     """Run the screen on the pattern shown with only the listed library entries (stick and
     peak files are skipped). Returns (order, ticked, info, note, alts): the entries list
     reordered (shortlist slots first, each representative followed by its alternatives; the
@@ -42,8 +43,10 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
     summary, and the look-alikes listed (the slots' alternatives).
     sig_mult: the screen's peak-search threshold (σ); None = its own default. progress: passed
     to the screen (progress(stage, done, total); False stops it). rounds: the screen's rounds
-    (one pick each, so at most this many entries ticked).
-    best (Score search): list only the representatives of the first `best` slots (look-alike
+    (one pick each, so at most this many entries ticked). fixed (More rounds): entries taken as
+    found, explained before the rounds and ticked again; rounds then counts the rounds after them.
+    round_done: passed to the screen (round_done(n); False ends the rounds: Stop after this round).
+    best (Search+score): list only the representatives of the first `best` slots (look-alike
     groups; the picks, which come first, always), naming each one's look-alikes in its hover,
     plus the entries in `keep` (those listed before); None = every entry scored."""
     d = scorer_dir()
@@ -63,20 +66,26 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
     if d not in sys.path:
         sys.path.insert(0, d)
     import scoring                                      # topas-search-match
+    # slots: every group for Score entries; for Search+score the best `best` plus the picks (at most
+    # the fixed, one a round and two from the wide-cell pass), so the screen groups no more
+    # (grouping tens of thousands of entries in full takes minutes)
+    slots = len(ids) if best is None else best + len(fixed) + rounds + 2
     rep = scoring.screen(pat.file or "pattern", lib_dir, xy=(pat.x, pat.yobs), entry_ids=ids,
-                         shortlist=len(ids), write=False, readonly=True, echo=False, rounds=rounds,
+                         shortlist=slots, write=False, readonly=True, echo=False, rounds=rounds,
                          **({"sig_mult": sig_mult} if sig_mult else {}),
+                         fixed=[s for s in fixed if s in ids], round_done=round_done,
                          **({"progress": progress} if progress else {}))
     keep = set(keep)
     order, info, ticked, alts, listed = [], {}, [], [], 0
     for s in rep["shortlist"]:
         picked = s.get("round") is not None
+        kept = s.get("round") == "fixed"
         shown = best is None or picked or listed < best
         listed += shown
         members = [s["representative"]] + s["alternatives"]
         for k, e in enumerate(members):
             eid = e["entry_id"]
-            hover = _score_hover(s["slot"], e, picked and not k, bool(k))
+            hover = _score_hover(s["slot"], e, picked and not k, bool(k), kept)
             if best is not None and not k:
                 hover += _not_listed([m["entry_id"] for m in members[1:] if m["entry_id"] not in keep])
             info[eid] = (f"{e['score']:.2f}", hover)
@@ -91,23 +100,26 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
     unscored = [s for s in ids if s not in info]
     for eid in unscored:                                # no score: say why on the row
         info[eid] = ("–", "not scored: " + why.get(eid, "no match (too few of its lines fit the pattern), "
-                                                         "or not in the library"))
+                                                         "or not in the library" if best is None else
+                                                    "not among the best look-alike groups, no match, or not "
+                                                    "in the library"))
     done = set(order)
     order += [s for s in specs if s not in done and (best is None or s in keep or is_tick_file(s))]
     left = 100 * rep["unexplained_area_fraction"]
     note = (f"Scored {len(ids)} entries: {len(ticked)} explain the pattern (ticked), "
             f"{left:.0f}% of the peak area left unexplained"
-            + (f"; the best {listed} of {len(rep['shortlist'])} look-alike groups listed"
+            + (f"; the best {listed} look-alike groups listed"
                if best is not None else (f"; {len(unscored)} no match (–)" if unscored else "")))
     if rep.get("warnings"):
         note += ". " + rep["warnings"][0]
     return order, ticked, info, note, alts
 
 
-def _score_hover(slot, e, pick, alternative):
+def _score_hover(slot, e, pick, alternative, kept=False):
     """The hover text of a scored entry: its slot, score, lines hit and absent, cell shift."""
     lines = lambda n, what: f"{n} line{'' if n == 1 else 's'} {what}"     # noqa: E731
-    return (f"slot {slot}{' (residual pick)' if pick else ''}{', alternative' if alternative else ''}: "
+    what = ' (kept from before: ticked)' if kept and pick else ' (residual pick)' if pick else ''
+    return (f"slot {slot}{what}{', alternative' if alternative else ''}: "
             f"score {e['score']:.3f}, {lines(e['n_hit'], 'hit')}, {lines(e['n_absent'], 'absent')}, "
             f"cell {100 * e['cell_scale']:+.2f}%")
 
@@ -194,6 +206,25 @@ def write_rietveld_job(folder, data, instrument, slits, phases, wavelength=None)
     return path
 
 
+def _lib_cif_file(lib_dir, rel):
+    """Absolute path of a library CIF: the loose file, else extracted there from the library's
+    cif.zip (topas-search-match's smcommon.cif_file does the same; kept here so the plotter does
+    not need that skill's scripts)."""
+    path = os.path.abspath(os.path.join(lib_dir, rel))
+    zpath = os.path.join(lib_dir, "cif.zip")
+    if not os.path.exists(path) and os.path.exists(zpath):
+        import zipfile
+        with zipfile.ZipFile(zpath) as z:
+            try:
+                data = z.read(os.path.basename(rel))
+            except KeyError:
+                return path
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+    return path
+
+
 def lib_cifs(lib_dir, ids):
     """{entry id: (stem, absolute CIF path)} for library ids."""
     con = _open_db(lib_dir)
@@ -202,7 +233,7 @@ def lib_cifs(lib_dir, ids):
         for eid in ids:
             r = con.execute("SELECT stem, cif_path FROM entries WHERE entry_id = ?", (eid,)).fetchone()
             if r and r["cif_path"]:
-                out[eid] = (r["stem"], os.path.abspath(os.path.join(lib_dir, r["cif_path"])))
+                out[eid] = (r["stem"], _lib_cif_file(lib_dir, r["cif_path"]))
         return out
     finally:
         con.close()
@@ -211,16 +242,20 @@ def lib_cifs(lib_dir, ids):
 class ScoreJob:
     """score_entries in a background thread, for the app: start() it, read label (progress) and
     alive while it runs, stop() asks it to stop (the screen stops at its next progress call),
+    stop_round() to end after the round going on (the picks so far kept; then `stopping` is True),
     then read result (score_entries' tuple) or error (a message; 'stopped' when stopped).
-    first: entries the finished list starts with (the peaks found by Score search); button: the
-    button that shows the progress ('score' or 'add'); best, keep, rounds: as score_entries."""
+    first: entries the finished list starts with (the peaks found by Search+score); button: the
+    button that shows the progress ('score' or 'add'); best, keep, rounds, fixed: as score_entries.
+    again: what More rounds needs to repeat the run (the app keeps it once the job is done)."""
 
     def __init__(self, pat, lib_dir, specs, sig_mult=None, first=(), note="", button="score", best=None, keep=(),
-                 rounds=3):
+                 rounds=3, fixed=(), again=None):
         self.pat, self.lib_dir, self.specs, self.sig_mult = pat, lib_dir, list(specs), sig_mult
-        self.best, self.keep, self.rounds = best, list(keep), rounds
+        self.best, self.keep, self.rounds, self.fixed, self.again = best, list(keep), rounds, list(fixed), again
+        self.stopping, self.rounds_done = False, 0
         self.first, self.note, self.button = list(first), note, button
         self.label, self.result, self.error, self._stop = "", None, None, False
+        self.frac = 0.0                                 # the stage's done / total (a progress bar)
         self.t0 = time.time()
         self.thread = threading.Thread(target=self._work, daemon=True)
 
@@ -239,14 +274,22 @@ class ScoreJob:
     def stop(self):
         self._stop = True
 
+    def stop_round(self):
+        self.stopping = True
+
+    def _round_done(self, n):
+        self.rounds_done = n
+        return not self.stopping
+
     def _progress(self, stage, done, total):
         self.label = f"{stage}: {done}/{total}"
+        self.frac = min(max(done / total, 0.0), 1.0) if total else 0.0
         return not self._stop
 
     def _work(self):
         try:
             self.result = score_entries(self.pat, self.lib_dir, self.specs, self.sig_mult, self._progress,
-                                        self.best, self.keep, self.rounds)
+                                        self.best, self.keep, self.rounds, self.fixed, self._round_done)
         except Exception as e:                          # noqa: BLE001 - shown in the status line
             self.error = ("Scoring stopped: the list is unchanged." if type(e).__name__ == "ScreenStopped"
                           else f"Score failed: {e}")

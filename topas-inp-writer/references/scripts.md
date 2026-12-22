@@ -116,23 +116,29 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   Also overlays library sticks (`--lib ID ...`, `--sticks FILE ...`) and peak lists (`--peaks FILE ...`,
   Read or find peaks) on a refinement, a plain pattern, or nothing; see sections 4a and 4b of file 34.
   With topas-search-match installed, Score entries ranks the listed library entries against the
-  pattern shown with its Python screen (no TOPAS; about 5-30 s per 1000 entries); Score search
+  pattern shown with its Python screen (no TOPAS; about 5-30 s per 1000 entries); Search+score
   finds peaks, then scores every match of the library search and adds the best look-alike groups
-  (both in the background, with progress and Stop). Run Rietveld writes a `/topasaid-build` job
-  for the ticked entries.
+  (both in the background, with progress, Stop and Stop after this round in the status area);
+  More rounds goes on from a scoring run. Run Rietveld writes a `/topasaid-build` job for the
+  ticked entries. Save session… writes everything loaded to one `<stem>_topasaid.zip`, which
+  the plotter opens again as it was (`python scripts/topasaid_plotter.py x_topasaid.zip`, or
+  Open session…); section 4f of file 34.
 - The plotter's other parts, imported by `topasaid_plotter.py` and not run on their own:
   `topasaid_plotter_data.py` (Dataset, the Model list's files, settings files),
-  `topasaid_plotter_ui.py` (sidebar widgets, file dialogs, the manual), and the app's mixins
-  `topasaid_plotter_multi.py` (Multiple pattern options), `topasaid_plotter_searchmatch.py`
-  (Search match and view library, Peak search, Run Rietveld) and `topasaid_plotter_save.py`
-  (Save / export). `scripts/topasaid_plotter_assets/` holds the page's JavaScript and CSS,
-  which Dash serves: copy it with the scripts.
+  `topasaid_plotter_ui.py` (panel widgets, the panel list, file dialogs, the manual), and the
+  app's mixins `topasaid_plotter_page.py` (the layout: top bar, icon rail, panels, status area;
+  the Open / import, Display, Rietveld phases and Style panels), `topasaid_plotter_multi.py`
+  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Peak search, Run
+  Rietveld), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
+  (session zips). `scripts/topasaid_plotter_assets/` holds the page's JavaScript and CSS,
+  Bootstrap and Bootstrap Icons, which Dash serves (the page needs no internet): copy it with
+  the scripts. Needs `dash-bootstrap-components` 2.x besides plotly and dash.
 - `scripts/topasaid_plotter_figure.py`: the plotter's figures, without the app: every setting
   (`DEFAULTS`, `PRESETS`), the background of plain data (AsLS, rolling), Write patterns as shown,
   and the Plotly figures (`FigureBuilder` one pattern, `MultiFigureBuilder` overlay / waterfall /
   surface). Import it, not `topasaid_plotter.py`, to draw a `.riet` from another script without
   starting Dash.
-- `scripts/topasaid_plotter_trends.py`: the plotter's trends view (the Plot trends section,
+- `scripts/topasaid_plotter_trends.py`: the plotter's trends view (the Trends panel,
   its callbacks, the grid figure and the results-file reader). Imported by `topasaid_plotter.py`;
   not run on its own.
 - `scripts/topasaid_plotter_export.py`: the plotter's file export (headless Chrome/Edge, kaleido,
@@ -140,7 +146,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
 - `scripts/plot_library.py`: the plotter's PXRD library entries, stick files and peak lists
   (library search, loading an entry onto a pattern, Find peaks, the entries list). Imported by
   `topasaid_plotter.py`; not run on its own.
-- `scripts/plot_search_match.py`: the plotter's links to topas-search-match (Score entries, Score search;
+- `scripts/plot_search_match.py`: the plotter's links to topas-search-match (Score entries, Search+score;
   `ScoreJob` runs the screen in a thread with progress and Stop) and to topasaid (the Run
   Rietveld job). Imported by `topasaid_plotter.py`; not run on its own.
 - `scripts/read_riet.py`: reads a `.riet` (`Pattern.from_riet`: x, Yobs, Ycalc, weights, R values,

@@ -55,9 +55,37 @@ def compact_formula(f):
     return "".join(re.sub(r"(?<=[A-Za-z])1$", "", t) for t in (f or "").split())
 
 
+USER_DEFAULTS = os.path.join(os.path.expanduser("~"), ".topas_rplot_defaults.json")
+LIB_DEFAULT_KEY = "lib_dir_default"     # in USER_DEFAULTS; not a DEFAULTS key, so no .inp's settings override it
+
+
+def default_lib_dir():
+    """The library folder saved by Set as default (USER_DEFAULTS), or ''."""
+    import json
+    try:
+        with open(USER_DEFAULTS, encoding="utf-8") as fh:
+            return (json.load(fh).get(LIB_DEFAULT_KEY) or "").strip()
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def set_default_lib_dir(folder):
+    """Save folder as the default library folder in USER_DEFAULTS, keeping its other keys."""
+    import json
+    try:
+        with open(USER_DEFAULTS, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        d = {}
+    d[LIB_DEFAULT_KEY] = folder
+    with open(USER_DEFAULTS, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=1)
+
+
 def lib_dir_of(st):
-    """The library folder: the setting, else $TOPAS_SEARCH_LIB, else DEFAULT_LIB_DIR."""
-    return ((st.get("lib_dir") or "").strip() or os.environ.get(LIB_ENV, "").strip()
+    """The library folder: the setting, else the saved default (Set as default), else
+    $TOPAS_SEARCH_LIB, else DEFAULT_LIB_DIR."""
+    return ((st.get("lib_dir") or "").strip() or default_lib_dir() or os.environ.get(LIB_ENV, "").strip()
             or DEFAULT_LIB_DIR)
 
 
@@ -86,6 +114,24 @@ def lib_shown(libs, st):
     """The library phases drawn: the ticked entries (lib_on) and the current one."""
     on, cur = set(st.get("lib_on") or []), lib_current(st)
     return [lp for lp in libs if lp.spec in on or lp.spec == cur]
+
+
+# topas-search-match's compact storage (library.py REFL_DT): one peak_blobs row per entry,
+# a record per reflection: d, I float32; h, k, l, m int16 (first hkl label only).
+_REFL_DT = np.dtype([("d", "<f4"), ("i", "<f4"), ("h", "<i2"), ("k", "<i2"), ("l", "<i2"), ("m", "<i2")])
+
+
+def _blob_rows(con, eid):
+    """An entry's reflections from peak_blobs as peaks-table rows (dicts with d, hkl, m,
+    i_no_scale_pks); None when the library has no blob for it (or no peak_blobs table)."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'peak_blobs'").fetchone():
+        return None
+    b = con.execute("SELECT refl FROM peak_blobs WHERE entry_id = ?", (eid,)).fetchone()
+    if b is None:
+        return None
+    r = np.frombuffer(b[0], _REFL_DT)
+    return [dict(d=float(x["d"]), hkl=f"{x['h']} {x['k']} {x['l']}", m=int(x["m"]), i_no_scale_pks=float(x["i"]))
+            for x in r]
 
 
 def _open_db(lib_dir):
@@ -142,6 +188,8 @@ def lib_catalog(lib_dir):
     db = os.path.join(lib_dir or "", LIB_DB)
     key = (db, os.path.getmtime(db) if os.path.exists(db) else None)
     if key not in _CATALOG:
+        for k in [k for k in _CATALOG if k[0] == db]:     # older versions of this database
+            del _CATALOG[k]
         con = _open_db(lib_dir)
         try:
             _CATALOG[key] = [tuple(r) for r in con.execute(
@@ -150,6 +198,35 @@ def lib_catalog(lib_dir):
         finally:
             con.close()
     return _CATALOG[key]
+
+
+_ORGANIC = {}
+
+
+def organic_ids(lib_dir):
+    """Entry ids of the library's organic entries (C and H, or D, in the formula), cached per
+    database version: topas-search-match's 'organic' column where the library has it, else from
+    the formulas (the same test, has_c_and_h in its library.py)."""
+    db = os.path.join(lib_dir or "", LIB_DB)
+    key = (db, os.path.getmtime(db) if os.path.exists(db) else None)
+    if key not in _ORGANIC:
+        for k in [k for k in _ORGANIC if k[0] == db]:
+            del _ORGANIC[k]
+        con = _open_db(lib_dir)
+        try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(entries)")}
+            if "organic" in cols:
+                ids = {r[0] for r in con.execute("SELECT entry_id FROM entries WHERE organic = 1")}
+            else:
+                ids = set()
+                for eid, f in con.execute("SELECT entry_id, formula FROM entries WHERE status = 'ok'"):
+                    els = set(re.findall(r"[A-Z][a-z]?", f or ""))
+                    if "C" in els and ("H" in els or "D" in els):
+                        ids.add(eid)
+        finally:
+            con.close()
+        _ORGANIC[key] = ids
+    return _ORGANIC[key]
 
 
 @functools.lru_cache(maxsize=None)
@@ -289,8 +366,10 @@ class LibPhase:
                 raise ValueError(f"{eid}: not in the library {lib_dir}")
             if e["status"] != "ok":
                 raise ValueError(f"{eid}: library status {e['status']}, no simulated peaks")
-            rows = con.execute("SELECT d, hkl, m, i_no_scale_pks FROM peaks WHERE entry_id = ?",
-                               (e["entry_id"],)).fetchall()
+            rows = _blob_rows(con, e["entry_id"])
+            if rows is None:
+                rows = con.execute("SELECT d, hkl, m, i_no_scale_pks FROM peaks WHERE entry_id = ?",
+                                   (e["entry_id"],)).fetchall()
             ins = con.execute("SELECT wavelength, lp_form, mono_deg, slits FROM instrument WHERE id = 1").fetchone()
         finally:
             con.close()

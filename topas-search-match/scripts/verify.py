@@ -118,7 +118,7 @@ class Session:
         if r is None:
             raise SystemExit(f"{eid}: not an ok library entry")
         return dict(entry_id=eid, stem=r["stem"], formula=r["formula"],
-                    cif_path=str((self.lib / r["cif_path"]).resolve()))
+                    cif_path=str(sm.cif_file(self.lib, r["cif_path"])))
 
     def resolve(self, spec, alts=None):
         """'1,2,cod_9008460' -> entries (slot numbers use the representative

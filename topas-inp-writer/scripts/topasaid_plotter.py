@@ -9,6 +9,7 @@ writes them, a plain .xy/.xye/.raw pattern, a folder of these, or several .riet/
     python topasaid_plotter.py fit.inp                      # the same, via the .inp
     python topasaid_plotter.py best.riet a.riet b.riet      # the Model list, in this order; best shown
     python topasaid_plotter.py                              # empty app: Open / import in it
+    python topasaid_plotter.py fit_topasaid.zip             # a session saved with Save session…
     python topasaid_plotter.py fit.riet --export fig.pdf    # a figure, with the saved settings
     python topasaid_plotter.py fit.riet --html fig.html     # static interactive HTML
     python topasaid_plotter.py fit.riet --list              # what was found
@@ -19,8 +20,8 @@ writes them, a plain .xy/.xye/.raw pattern, a folder of these, or several .riet/
 
 Settings are saved to <stem>_rplot.json beside the file opened (~/.topas_rplot_defaults.json
 holds your own defaults); --set KEY=VALUE overrides them (the keys: DEFAULTS in
-topasaid_plotter_figure.py). Needs Python 3.11+ (3.10 with tomli), numpy, scipy, plotly and
-dash; Pillow and matplotlib are optional.
+topasaid_plotter_figure.py). Needs Python 3.11+ (3.10 with tomli), numpy, scipy, plotly, dash
+and dash-bootstrap-components; Pillow and matplotlib are optional.
 Manual: docs/topasaid_plotter_manual.md (also Help in the app). Claude's guide:
 references/34-rietveld-plotting.md; the modules: references/scripts.md.
 """
@@ -36,45 +37,45 @@ import webbrowser
 
 try:
     import plotly  # noqa: F401
-    from dash import ALL, ClientsideFunction, ctx, Dash, dcc, html, Input, no_update, Output, State
+    from dash import ALL, ClientsideFunction, ctx, Dash, Input, no_update, Output, set_props, State
     from dash.exceptions import PreventUpdate
+    import dash_bootstrap_components  # noqa: F401
 except ImportError as _e:
-    raise SystemExit(f"topasaid_plotter.py needs plotly and dash ({_e.name} is missing): "
-                     "python -m pip install plotly dash")
+    raise SystemExit(f"topasaid_plotter.py needs plotly, dash and dash-bootstrap-components ({_e.name} is "
+                     "missing): python -m pip install plotly dash dash-bootstrap-components")
 
 from read_riet import FIT_EXT, fnum
 from topasaid_plotter_figure import (axis_to_y, build_figure, cell_text, colors_text, DEFAULTS,
                                      export_settings, FigureBuilder, file_title, fmt_esd, is_on, lib_colors,
-                                     MP_SOFT_CAP,
+                                     MM2PX, MP_SOFT_CAP,
                                      MultiFigureBuilder, name_number, parse_colors, phase_color_map, PRESETS,
                                      setting, with_title)
 from topasaid_plotter_export import export_figure, find_browser
-from topasaid_plotter_trends import build_trends_figure, register_trends, results_path, source_of, trends_section
+from topasaid_plotter_trends import build_trends_figure, register_trends, results_path, source_of
 from plot_library import lib_dir_of, LIB_ENV, lib_specs, load_lib_file, PEAKS_SUFFIX, STICK_EXTS
 from topasaid_plotter_data import (choose_input, Dataset, extend_models, find_models, folder_files,
                                    load_settings, model_entries, parse_set)
-from topasaid_plotter_ui import (_arrow, _checked, _colour, _dim, _dropdown, _note, _num, _radio, _row,
-                                 _section, _sub, _swatch, _text, active_in, ask_open_paths, ASSETS,
-                                 COLOUR_KEYS, colour_pair, CONTROLS, DIM_HINT, FONTS, GREY, HEAD, HELP_STYLE,
-                                 HELP_STYLE_HIDDEN, IDLE_EXIT_MIN, IDLE_POLL_S, list_row, LIST_BOX, load_status,
-                                 manual_text, MULTI_VIEWS, NARROW, pattern_box_style, PHASE_SHOW, read_row_boxes,
-                                 RESCAN_S, RESCAN_SETTLE_S, short_key, show_box_style, SMALL, step, STYLE_KEYS,
-                                 theme_class,
-                                 view_box_style)
+from topasaid_plotter_ui import (_swatch, active_in, ask_open_paths, ASSETS, COLOUR_KEYS, colour_pair, CONTROLS,
+                                 IDLE_EXIT_MIN, IDLE_POLL_S, load_status, MULTI_VIEWS, pattern_box_style, PHASE_SHOW,
+                                 read_row_boxes, RESCAN_S, RESCAN_SETTLE_S, short_key, step, STYLE_KEYS)
+from topasaid_plotter_page import Page
 from topasaid_plotter_multi import MultiPatterns
 from topasaid_plotter_searchmatch import SearchMatch
 from topasaid_plotter_save import SaveExport
+from topasaid_plotter_session import is_session, Session
 # not used here: imported so tests can keep calling them as topasaid_plotter.<name>
 from read_riet import find_outputs, Pattern, riet_header  # noqa: F401
 from plot_library import (_composition, conditions_text, lib_catalog, lib_current, LIB_MIN_FRAC, lib_shown,
                           search_library)  # noqa: F401
 from topasaid_plotter_data import DATA_EXTS, MAX_MODELS, riet_files, save_settings  # noqa: F401
+from topasaid_plotter_ui import manual_text  # noqa: F401
 
 
-class RietApp(MultiPatterns, SearchMatch, SaveExport):
-    """The live plot: a sidebar of controls and the figure, for one Dataset (which a Model
-    switch or an Open replaces in place). The mixins hold the Multiple patterns, Search match /
-    Peak search / Run Rietveld and Save / export sections; this class the rest. Callbacks run
+class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
+    """The live plot: the side panels of controls and the figure, for one Dataset (which a Model
+    switch or an Open replaces in place). The mixins hold the page (layout, Open / import, Display,
+    Phases and Style panels), the Multiple patterns, Search match / Peak search / Run Rietveld,
+    Save / export and session parts; this class the state, files, models and figure. Callbacks run
     one at a time (self.lock), except those that wait for a file dialog or a PDF render."""
 
     def __init__(self, ds, st, folder=None, rescan=False, files=None):
@@ -86,13 +87,13 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         # files opened together (Open… with several, Open folder…, a folder path); None = the
         # folder of the file shown. folder: (path, recursive) of the last Open folder, rescanned on
         # Refresh and by Rescan folder (its top level). gone: files deleted from the list (normcase
-        # paths), never listed again by a rescan. cleared: Clear all patterns, no list until the next open.
+        # paths), never listed again by a rescan. cleared: New, no list until the next open.
         # waiting: Open folder found nothing there yet; the first files a rescan finds become the list
         self.picked = {"models": None, "folder": None, "cleared": False, "gone": set(), "waiting": False}
         self.rescan_t = 0.0                         # when Rescan folder last looked (RESCAN_S apart)
         self.tr_seen = None                         # trends: (results file, mtime, size) last drawn
-        # where the Open… / Open folder… dialogs (and Plot trends' Browse…) start: the last folder
-        # picked or opened, kept when Clear all patterns closes the file
+        # where the Open… / Open folder… dialogs (and the Trends panel's Browse…) start: the last folder
+        # picked or opened, kept when New closes the file
         self.last_dir = ds.home if ds.source else None
         # the command line's start: the boxes ticked in Open / import, and a note for the status line
         self.start = {"rescan": bool(rescan), "sub": bool(folder and folder[1]), "note": None}
@@ -111,6 +112,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         self.lib_scores = {}                        # entry -> (score text, hover text) from Score
         self.lib_alts = set()                       # look-alikes (slot alternatives) from Score
         self.job = None                             # the scoring thread and its progress
+        self.last_run = None                        # the last finished scoring run, for More rounds
         # Multiple patterns: item key ('<file>|<pattern number>') -> unticked, scale; hidden = deleted
         # patterns of a file that stays listed; seen = keys met before (new ones are ticked up to
         # MP_SOFT_CAP); the other files' patterns are loaded once into mp_cache (reloaded on change)
@@ -126,6 +128,10 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         if not st.get("colors"):
             st["colors"] = colors_text(phase_color_map(ds, st))
         self.app = app = Dash(__name__, title="TopasAId plotter", assets_folder=ASSETS)
+        # the page opens in the saved theme (Bootstrap's colour modes: data-bs-theme on <html>);
+        # tplot.theme_page (callbacks.js) follows the Theme setting from then on
+        app.index_string = app.index_string.replace(
+            "<html>", f'<html data-bs-theme="{"dark" if st.get("theme") == "dark" else "light"}">', 1)
         # Dash runs callbacks in parallel threads and they share this object's state and the
         # Dataset: every callback holds self.lock, except those registered with locked=False
         # (the ones that wait on a file dialog, which would freeze the rest while it is open).
@@ -145,50 +151,18 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
                 return deco(run)
             return wrap
         app.callback = callback
-        app.layout = html.Div(id="app_root", className=theme_class(st), style={"display": "flex"}, children=[
-            self.sidebar(),
-            html.Div(style={"padding": "10px", "overflow": "auto", "flex": "1"}, children=[
-                html.Div(id="cursor_readout", style={"minHeight": "16px", "whiteSpace": "nowrap", **GREY,
-                                                     "fontFamily": "Arial, Helvetica, sans-serif"},
-                         title="the point under the mouse in 2θ, d and Q; click two points to measure "
-                               "between them (a third click starts again). Overlay and waterfall: Shift-click a pattern "
-                               "to show it, Ctrl-click to select it in the list. Surface: click a row to show it, "
-                               "Shift-click / Ctrl-click to select more. Right-click a pattern to untick it. The wheel pans x "
-                               "(away: to the left) and Shift + wheel zooms x (away: narrower)"),
-                dcc.Store(id="cursor_info"),
-                dcc.Store(id="drag_hook"),
-                dcc.Store(id="mp_click"),
-                dcc.Store(id="tick_range"),
-                dcc.Store(id="row_pick"),
-                dcc.Store(id="row_delete"),
-                dcc.Store(id="colour_range"),
-                dcc.Store(id="mp_selection"),
-                dcc.Store(id="dim_state"),
-                dcc.Graph(id="graph", config={"displaylogo": False, "responsive": False,
-                                              "toImageButtonOptions": {"format": "svg"}})]),
-            self.help_panel(),
-            dcc.Store(id="version", data=0),
-            dcc.Store(id="zoom", data=st.get("zoom")),
-            dcc.Store(id="lib_add"),
-            dcc.Store(id="lib_scored"),
-            dcc.Interval(id="lib_job_tick", interval=1000, disabled=True),
-            dcc.Store(id="open_req"),
-            dcc.Store(id="reload_req"),
-            dcc.Store(id="export_req"),
-            dcc.Store(id="export_img"),
-            dcc.Store(id="export_all_req"),
-            dcc.Store(id="export_all_img"),
-            dcc.Interval(id="tick", interval=2000),
-        ])
+        self.fitted = False                         # the screen plot was drawn for the plot area's size
+        app.layout = self.page_now                  # built on every page load, from the state now
         self.files_callbacks()
         self.view_callbacks()
+        self.page_callbacks()
         self.multi_callbacks()
         self.library_callbacks()
         self.peaks_callbacks()
         self.scoring_callbacks()
         self.save_callbacks()
+        self.session_callbacks()
         self.rietveld_callbacks()
-        self.help_callbacks()
         self.export_routes()
         register_trends(self, ask_open_paths)
 
@@ -379,7 +353,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
                     note += "; could not read " + "; ".join(self.mp_errors)
                 return fig, cols, note
         n = len(self.mp_items()) if self.mp_files() or len(self.ds.patterns) > 1 else 0
-        note = (f"{n} patterns; choose overlay, waterfall or surface under View (top)" if n > 1
+        note = (f"{n} patterns; choose Overlay, Waterfall or Surface in the top bar" if n > 1
                 else "One pattern: open several files or a folder to compare them")
         return build_figure(self.ds, self.picked_obs(s, self.mp_current(s.get("pattern"))), thin), {}, note
 
@@ -388,268 +362,6 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         list (item key), if one was; else s (Style's Observed colour). Ycalc keeps its own colour."""
         c = self.multi["color"].get(key)
         return dict(s, obs_color=c) if c else s
-
-    # ---- sidebar --------------------------------------------------------------------------------
-    def sidebar(self):
-        return html.Div(style={"width": "330px", "minWidth": "330px", "padding": "10px", "overflowY": "auto",
-                               "height": "96vh", "fontFamily": "Segoe UI, Arial", "fontSize": "13px",
-                               "borderRight": "1px solid var(--rp-line, #ddd)"},
-                        children=self.top() + [self.open_section(), self.display_section(),
-                                               self.multi_section(),
-                                               self.phases_section(), self.library_section(),
-                                               self.peaks_section(), trends_section(self.st),
-                                               self.style_section(), self.save_section(),
-                                               self.rietveld_section(), self.help_section()])
-
-    def top(self):
-        """File name and status line, Model list, Pattern."""
-        ds, st = self.ds, self.st
-        pat_opts = self.pattern_options()
-        model_opts, model_val, model_style, note = self.model_state()
-        return [
-            html.Div([html.B("TopasAId plotter", style={"fontSize": "16px"}),
-                      html.Div(ds.label, id="ds_label", style={"color": "var(--rp-grey, #666)"}),
-                      html.Div(id="status", style={"margin": "2px 0 4px", **GREY})]),
-            html.Div(id="model_box", style=model_style, children=[
-                html.Span("Model", style=HEAD),
-                html.Div([_arrow("model_prev", "◀", "previous model (←)"),
-                          html.Div(dcc.Dropdown(id="model", options=model_opts, value=model_val, clearable=False,
-                                                optionHeight=40, style=SMALL), style={"flex": "1"}),
-                          _arrow("model_next", "▶", "next model (→)")],
-                         style={"display": "flex", "gap": "4px", "alignItems": "center"}),
-                html.Div(id="model_note", children=note, style=GREY)]),
-            html.Div(id="pattern_box", style=pattern_box_style(len(pat_opts)), children=[
-                html.Span("Pattern", style=HEAD),
-                html.Div([_arrow("pattern_prev", "◀", "previous pattern (← when only one model is open)"),
-                          html.Div(dcc.Dropdown(id="pattern", options=pat_opts,
-                                                value=min(st["pattern"], len(pat_opts) - 1), clearable=False),
-                                   style={"flex": "1"}),
-                          _arrow("pattern_next", "▶", "next pattern (→ when only one model is open)")],
-                         style={"display": "flex", "gap": "4px", "alignItems": "center"})]),
-            # single view, two or more patterns: jump to the ends of the pattern list (show_box_style)
-            html.Div(id="show_box", style=show_box_style(st.get("view"), len(self.mp_items())), children=[
-                html.Button("Show first", id="show_first", style={"flex": "1"},
-                            title="show the first pattern of the list (Multiple pattern options)"),
-                html.Button("Show last", id="show_last", style={"flex": "1"},
-                            title="show the last pattern of the list")]),
-            # on a line of their own, not in the View row: that row is hidden with only one pattern
-            html.Div([html.Button("Clear this pattern", id="model_clear_one", style={"flex": "1"},
-                                  title="remove the pattern shown from the Model and pattern lists (the file is "
-                                        "not changed); the next one is shown"),
-                      html.Button("Clear all patterns", id="model_clear", style={"flex": "1"},
-                                  title="empty the Model list and the plot (the files are not changed); "
-                                        "the next Open fills them again")],
-                     style={"display": "flex", "gap": "4px", "marginTop": "4px"}),
-            html.Div(id="view_box", style=view_box_style(len(self.mp_items())),
-                     title="single: the pattern Model / Pattern show, with its phases; overlay / waterfall: "
-                           "the ticked patterns of Multiple pattern options, the one shown above drawn thicker; "
-                           "surface: the ticked patterns as a 2D map (x across, one row each, intensity as "
-                           "colour), the one shown above outlined; trends: a grid of refined values (wt%, cell, "
-                           "Rwp, ...) of the ticked fits or a results file (with nothing open: a results "
-                           "file), set up under Plot trends",
-                     children=[html.Span("View", style=HEAD),
-                               _radio("view", [("single", "single"), ("overlay", "overlay"),
-                                               ("waterfall", "waterfall"), ("surface", "surface"),
-                                               ("trends", "trends")],
-                                      st.get("view") or "single")]),
-        ]
-
-    def open_section(self):
-        inline = {"display": "inline-block"}
-        # open at launch when no file was given (nothing to plot yet), else closed
-        return _section("Open / import", style={"marginTop": "6px"}, open=not self.ds.source, children=[
-            html.Div([html.Button("Open…", id="open_btn", style={"marginRight": "6px"},
-                                  title="a refinement (.inp or " + FIT_EXT + "), pattern or stick file; "
-                                        "Ctrl/Shift-click to pick several " + FIT_EXT + " or stick files"),
-                      dcc.Input(id="open_path", placeholder="or paste a file or folder path, Enter",
-                                debounce=True, style={"width": "210px", **SMALL})], style={"marginTop": "6px"}),
-            html.Div([html.Button("Open folder…", id="open_dir", style={"marginRight": "6px"},
-                                  title="list every " + FIT_EXT + " file in a folder under Model (no " + FIT_EXT + " files there: its .xy, .xye and .raw patterns)"),
-                      dcc.Checklist(id="open_sub", value=["on"] if self.start["sub"] else [], style=inline,
-                                    options=[{"label": " include subfolders", "value": "on"}])],
-                     style={"marginTop": "4px"}),
-            html.Div(dcc.Checklist(id="open_add", value=[],
-                                   options=[{"label": " add to the Model list (don't replace it)", "value": "on"}]),
-                     title="ticked: Open, Open folder and a pasted path add their files to the Model list "
-                           "already there, so fits from different folders can be stepped through and "
-                           "compared together; unticked: they replace it",
-                     style={"marginTop": "4px"}),
-            html.Div([html.Button("Refresh", id="refresh", style={"marginRight": "6px"}),
-                      dcc.Checklist(id="watch", options=[{"label": " auto-reload on change", "value": "on"}],
-                                    value=["on"], style=inline)], style={"marginTop": "4px"}),
-            html.Div([html.Button("Rescan folder", id="rescan_btn", style={"marginRight": "6px"},
-                                  title=f"after Open folder…: add the new {FIT_EXT} (or pattern) files in that folder "
-                                        "(its top level only) to the end of the Model list; the file shown stays. "
-                                        "Patterns you deleted are not listed again"),
-                      dcc.Checklist(id="rescan", value=["on"] if self.start["rescan"] else [], style=inline,
-                                    options=[{"label": " auto-rescan on change", "value": "on"}])],
-                     title=f"auto-rescan: every {RESCAN_S:g} s, as Rescan folder, a file joining once TOPAS has "
-                           f"finished writing it (unchanged for {RESCAN_SETTLE_S:g} s), e.g. during a sequential "
-                           "refinement",
-                     style={"marginTop": "4px"}),
-        ])
-
-    def display_section(self):
-        st = self.st
-        show = [("calc", "calc"), ("diff", "diff"), ("bkg", "bkg"),    # hkl ticks, sticks: Rietveld phases
-                ("legend", "legend"), ("legend_ocd", "ob/ca/di in legend"), ("pie", "pie"), ("stats", "Rwp"),
-                ("subs", "formula subscripts"), ("cumchi2", "cumulative χ²")]
-        pair = lambda a, b, step: html.Div([_num(a, st[a], step, NARROW), html.Span(" to "),   # noqa: E731
-                                            _num(b, st[b], step, NARROW)])
-        return _section("Display options", [
-            _dim("xunit", _row("X axis", _radio("xunit", [("native", "native"), ("d", "d"), ("Q", "Q")],
-                                                st["xunit"]))),
-            _dim("yscale", _row("Y scale", _radio("yscale", [("linear", "lin"), ("sqrt", "sqrt"), ("log", "log")],
-                                                  st["yscale"]))),
-            _dim("auto_y", dcc.Checklist(id="auto_y", value=_checked(st["auto_y"]),
-                                         options=[{"label": " set Y max to Yobs max in view (zoom rescales)",
-                                                   "value": "on"}])),
-            _dim("obs", _row("Observed", _radio("obs_mode", [("points", "points"), ("crosses", "crosses"),
-                                                             ("line", "line"), ("off", "off")], st["obs_mode"]))),
-            _dim("bkg", _row("Background", _radio("bkg_mode", [("include", "include"), ("subtract", "subtract")],
-                                                  st["bkg_mode"]))),
-            _dim("bkg:2", html.Div(title="Background of plain data files (.xy, .xye, .raw); a Rietveld fit uses TOPAS's "
-                           "refined background. AsLS: a smooth curve kept under the peaks; smoothness = the "
-                           "shortest wiggle it can follow (larger = stiffer), p = how far it is kept under "
-                           "(0.001 lower, 0.1 follows peaks). Rolling: 10th percentile in a 2° window. "
-                           "Tick bkg under Plot options to see it.",
-                     children=[_row("Bkg of data files", _radio("bkg_est", [("asls", "AsLS"), ("rolling", "rolling")],
-                                                               st["bkg_est"])),
-                               _row("AsLS", html.Div([_num("bkg_width", st["bkg_width"], 0.5, NARROW),
-                                                      html.Span("° smooth  p "),
-                                                      _num("bkg_p", st["bkg_p"], 0.005, NARROW)],
-                                                     style={"display": "inline-block"}))])),
-            _dim("show", html.Div("Plot options", style={"margin": "3px 0 0"}),
-                 dcc.Checklist(id="show", value=[v for v in st["show"] if v not in PHASE_SHOW], inline=True,
-                               inputStyle={"marginRight": "3px", "marginLeft": "8px"},
-                               options=[{"label": l, "value": v} for v, l in show])),
-            _dim("diff", _row("Difference", _radio("diff_mode", [("raw", "Yobs−Ycalc"), ("sigma", "Δ/σ")],
-                                                   st["diff_mode"]))),
-            _dim("mag", _row("Magnify", html.Div([html.Span("× "), _num("mag_f", st["mag_f"], 1, NARROW),
-                                                  html.Span(" above native x = "),
-                                                  _num("mag_x", st["mag_x"], 1, NARROW)]))),
-            _dim("xrange", _row("X range", pair("x_min", "x_max", 1))),
-            _dim("yrange", _row("Y range", pair("y_min", "y_max", 10))),
-            _note("X in the units shown, Y in counts; blank = automatic. Mouse zoom fills X; "
-                  "double-click the plot (or blank both X boxes) to reset the zoom."),
-            _dim("stick", _row("Stick height", _radio("stick_mode", [("peak", "peak top"),
-                                                                     ("intensity", "I_after_scale_pks")],
-                                                      st["stick_mode"]))),
-        ])
-
-    def phases_section(self):
-        st = self.st
-        modes = [("none", "none"), ("lines", "lines"), ("shaded", "lines + shading"), ("fill", "shading only"),
-                 ("stacked", "stacked (by wt%)"), ("stacked_fill", "stacked, shading only")]
-        return _section("Rietveld phases", [
-            _dim("ph_show", _row("Show", dcc.Checklist(id="show_ph", value=[v for v in st["show"] if v in PHASE_SHOW],
-                                                       inline=True, inputStyle={"marginRight": "3px", "marginLeft": "8px"},
-                                                       options=[{"label": "hkl ticks", "value": "ticks"},
-                                                                {"label": "sticks", "value": "sticks"}]))),
-            _dim("ph_mode", _row("Show phases as", _dropdown("phase_mode", st["phase_mode"],
-                                                           [{"label": l, "value": v} for v, l in modes]))),
-            _dim("ph_rows", html.Span("Include and colour", style=HEAD),
-                 html.Div(id="phase_rows", style=LIST_BOX,
-                          title="tick a phase to draw it; click its colour box to pick a colour. Click a name to "
-                                "select it, Shift-click a block, Ctrl-click one more: ticking or colouring a "
-                                "selected row sets them all")),
-            # the settings themselves, filled from the rows above
-            dcc.Checklist(id="phases", options=[], value=[], style={"display": "none"}),
-            dcc.Textarea(id="colors", value=st["colors"], style={"display": "none"}),
-        ])
-
-    def phase_rows(self, pat, val, cmap):
-        """One row per phase, built as the pattern and entries lists' rows (list_row) without the
-        scale box and ✕: Include tick box, colour box (rows.js's picker), name and wt%."""
-        rows = []
-        for p in pat.phases:
-            label = f"{p.name}  ({fmt_esd(p.wt, p.wt_esd)} wt%)" if p.wt is not None else p.name
-            rows.append(list_row("ph", short_key(p.name, self.ph_keys), label, p.name in val, False,
-                                 colour=cmap.get(p.name, "#000000"), title=label, fac=False, delete=False))
-        return rows or _note("No refined phases.")
-
-    @staticmethod
-    def show_bar(check_id, value, label, button):
-        """A section's top line: its show tick box on the left, its clear button on the right."""
-        return html.Div([dcc.Checklist(id=check_id, value=_checked(value),
-                                       options=[{"label": " " + label, "value": "on"}]),
-                         html.Div(button, style={"marginLeft": "auto"})],
-                        style={"display": "flex", "alignItems": "center", "margin": "4px 0 0"})
-
-    def style_section(self):
-        st = self.st
-        return _section("Style settings", [
-            html.Div(_row("Theme", _radio("theme", [("light", "light"), ("dark", "dark")], st.get("theme") or "light")),
-                     title="light (the default) or dark, for the plot and this page. Exports stay light "
-                           "unless 'export dark' (Save / export) is ticked. Saved with Save as my defaults."),
-            _row("Preset", _dropdown("preset", st["preset"], [{"label": k, "value": k} for k in PRESETS])),
-            _row("Width (mm)", _num("width_mm", st["width_mm"], 1)),
-            _row("Height (mm)", _num("height_mm", st["height_mm"], 1)),
-            _sub("Text"),
-            _row("Font", _dropdown("font_family", st["font_family"], FONTS)),
-            _row("Titles (pt)", _num("font_pt", st["font_pt"], 0.5)),
-            _row("Axis numbers (pt)", _num("tick_pt", st["tick_pt"], 0.5)),
-            _row("Legend (pt)", _num("legend_pt", st["legend_pt"], 0.5)),
-            _row("Title", _text("title", st["title"],
-                                placeholder=file_title(self.ds, st) if is_on(st.get("title_file")) else "")),
-            html.Div(title="a blank Title shows the name of the .riet (or pattern) file plotted",
-                     style={"marginLeft": "116px"},
-                     children=dcc.Checklist(id="title_file", value=_checked(st.get("title_file")),
-                                            options=[{"label": " file name as title when blank", "value": "on"}])),
-            _row("X label", _text("xlabel", st["xlabel"])),
-            _row("Y label", _text("ylabel", st["ylabel"])),
-            _sub("Lines and markers"),
-            _row("Lines (pt)", _num("line_pt", st["line_pt"], 0.05)),
-            _row("Markers (pt)", _num("marker_pt", st["marker_pt"], 0.1)),
-            _dim("st_stick", _row("Stick width (pt)", _num("stick_pt", st["stick_pt"], 0.1))),
-            _dim("st_alpha", _row("Shade alpha", _num("fill_alpha", st["fill_alpha"], 0.05))),
-            _row("Box width (pt)", _num("frame_pt", st["frame_pt"], 0.25)),
-            _sub("Panels and hkl ticks"),
-            _dim("st_ticks",
-                 _row("hkl ticks", _radio("tick_layout", [("lanes", "lane per phase"), ("single", "one lane")],
-                                          st["tick_layout"])),
-                 _note("Refined phases and PXRD library entries always have lanes of their own."),
-                 _row("hkl tick height", _num("tick_h", st["tick_h"], 0.1)),
-                 _row("hkl tick width (pt)", _num("tickline_pt", st["tickline_pt"], 0.1))),
-            _dim("st_diffh", _row("Diff height", _num("diff_h", st["diff_h"], 0.1))),
-            _note("Heights are multipliers of the automatic lane and difference-panel sizes."),
-            _sub("Legend and pie"),
-            _dim("st_legend",
-                 _row("Legend", _dropdown("legend_pos", st["legend_pos"],
-                                          ["top-right", "top-left", "outside-right", "bottom"])),
-                 _row("Legend line", html.Div([_num("legend_len_pt", st["legend_len_pt"], 1, NARROW),
-                                               html.Span(" long, "),
-                                               _num("legend_line_pt", st["legend_line_pt"], 0.5, NARROW),
-                                               html.Span(" pt thick")]))),
-            _dim("st_pie",
-                 _row("Pie position", _dropdown("pie_pos", st["pie_pos"],
-                                                ["auto", "top-right", "mid-right", "top-left", "mid-left"])),
-                 _row("Pie size", _num("pie_size", st["pie_size"], 0.02))),
-            _sub("Plot Colours"),
-            _dim("c_obs", _row("Observed", _colour("obs_color", st["obs_color"]))),
-            _dim("c_calc", _row("Calculated", _colour("calc_color", st["calc_color"]))),
-            _dim("c_diff", _row("Difference", _colour("diff_color", st["diff_color"]))),
-            _dim("c_bkg", _row("Background", _colour("bkg_color", st["bkg_color"]))),
-            _row("Outline box", _colour("frame_color", st["frame_color"])),
-        ])
-
-    def help_section(self):
-        """Help: the user manual (docs/topasaid_plotter_manual.md), shown beside the plot."""
-        return _section("Help", [
-            _note("The user manual: starting the plotter, every control, library search, scoring and "
-                  "search-match, saving and exporting, problems. It opens beside the plot."),
-            html.Button("Show the manual", id="help_btn", style={"marginTop": "4px"}),
-            _note("Claude can explain anything here too: ask it about the TopasAId plotter."),
-        ])
-
-    @staticmethod
-    def help_panel():
-        """The manual, hidden until Help → Show the manual."""
-        return html.Div(id="help_panel", style=HELP_STYLE_HIDDEN, children=[
-            html.Div([html.B("TopasAId plotter manual"),
-                      html.Button("Close", id="help_close", style={"float": "right"})],
-                     style={"marginBottom": "6px"}),
-            dcc.Markdown(manual_text(), link_target="_blank", style={"fontSize": "13px"})])
 
     # ---- callbacks: files and models ------------------------------------------------------------
     def open_folder(self, folder, rec):
@@ -678,7 +390,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         sticks = [os.path.abspath(p) for p in paths if p.lower().endswith(STICK_EXTS)]
         rest = [p for p in paths if not p.lower().endswith(STICK_EXTS)]
         if sticks and not rest:                     # stick files join the library list
-            return None, (f"Added {len(sticks)} file{'s' if len(sticks) > 1 else ''} to the Search match and view list", sticks)
+            return None, (f"Added {len(sticks)} file{'s' if len(sticks) > 1 else ''} to the Search match list", sticks)
         if len(rest) > 1:                           # several: the .riet files go under Model
             models = model_entries(rest)
             if not models:
@@ -742,6 +454,11 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
                          else ((req or {}).get("paths") or [None])[0])
                 if asked:
                     self.remember_dir(asked)
+                if asked and is_session(asked):          # a session zip: restore it, the page reloads
+                    msg, reload = self.open_session_now(asked)
+                    if reload is not no_update:
+                        set_props("session_reload", {"data": reload})
+                    return say(msg)
             if trig == "model_clear":
                 return clear_all()
             if trig in ("mp_del", "model_clear_one", "row_delete"):
@@ -803,7 +520,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
             elif trig == "reload_req" and isinstance(rr, dict) and rr.get("new"):     # auto-rescan
                 target = self.take_new(rr["new"])
             if target and target.lower().endswith(STICK_EXTS):      # a stick file joins the library list
-                return say(f"Added {os.path.basename(target)} to the Search match and view list", [os.path.abspath(target)])
+                return say(f"Added {os.path.basename(target)} to the Search match list", [os.path.abspath(target)])
             try:
                 if target and os.path.abspath(target) != ds.source:
                     ds.open(target)
@@ -887,7 +604,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         that are not in the Model list yet and were not deleted from it, once TOPAS has finished
         writing them (auto-rescan: unchanged for settle s, as a half-written .riet would not read;
         the button: settle 0). [] when the list is not that folder's (a single file opened, or
-        Clear all patterns). An empty folder opened (waiting) is looked at too."""
+        New). An empty folder opened (waiting) is looked at too."""
         picked = self.picked
         models, mine = self.models_now()
         if not (picked["folder"] and (mine or picked["waiting"])):
@@ -959,10 +676,6 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
             sel, on = set(r.get("keys") or ()), bool(r.get("on"))
             return [(["on"] if on else []) if o["id"]["key"] in sel else no_update for o in outs]
 
-        @app.callback(Output("app_root", "className"), Input("theme", "value"), prevent_initial_call=True)
-        def set_theme(theme):
-            return theme_class({"theme": theme})
-
         @app.callback([Output(k, "value") for k in STYLE_KEYS], Input("preset", "value"),
                       prevent_initial_call=True)
         def apply_preset(name):
@@ -1005,7 +718,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
                       Output("mp_xoffset", "value", allow_duplicate=True),
                       Input("model_clear", "n_clicks"), State("xunit", "value"), prevent_initial_call=True)
         def clear_zoom(_n, unit):
-            """Clear all patterns also undoes the zoom (and the range boxes) and the waterfall step."""
+            """New also undoes the zoom (and the range boxes) and the waterfall step."""
             return {"unit": unit}, None, None, None, None, DEFAULTS["mp_offset"], DEFAULTS["mp_xoffset"]
 
         @app.callback(Output("graph", "figure"), Output("graph", "style"), Output("lib_status", "children"),
@@ -1017,10 +730,12 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
                       Input({"type": "lib_fac", "key": ALL}, "value"), Input("show_ph", "value"),
                       Input({"type": "mp_tick", "key": ALL}, "value"),
                       Input({"type": "mp_fac", "key": ALL}, "value"),
-                      Input("colour_range", "data"), Input("mp_selection", "data"),
+                      Input("colour_range", "data"), Input("mp_selection", "data"), Input("plot_size", "data"),
                       *[Input(c, "value") for c in CONTROLS])
-        def update(_v, zoom, _t, _f, show_ph, _mt, _mf, colour, selection, *vals):
+        def update(_v, zoom, _t, _f, show_ph, _mt, _mf, colour, selection, size, *vals):
             fired = set(ctx.triggered_prop_ids)
+            if fired == {"plot_size.data"} and is_on(vals[CONTROLS.index("export_size")]):
+                raise PreventUpdate                 # drawn at the export size: the window does not matter
             if "mp_selection.data" in fired:        # the list's selection: drawn by surface only
                 self.mp_selected = {self.mp_keys[h] for h in (selection or {}).get("keys") or ()
                                     if h in self.mp_keys}
@@ -1041,7 +756,7 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
             changed = {i["key"] for i in trig if i.get("type") == "lib_tick"}
             s = self.gather(vals, zoom, ctx.inputs_list[2], ctx.inputs_list[3], changed, show_ph)
             self.mp_sel(ctx.inputs_list[5], ctx.inputs_list[6], {i["key"] for i in trig if i.get("type") == "mp_tick"})
-            fig, cols, note = self.figure(s)
+            fig, cols, note = self.figure(self.fit_window(s, size))
             swatches = [_swatch(cols.get(self.mp_keys.get(o["id"]["key"]))) for o in ctx.outputs_list[3]]
             libc = lib_colors(self.ds, s, self.ds.library(s)) if ctx.outputs_list[7] else {}
             lib_sw = [_swatch(libc.get(self.lib_keys.get(o["id"]["key"]))) for o in ctx.outputs_list[7]]
@@ -1056,29 +771,32 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
         app.clientside_callback(ClientsideFunction("tplot", "click"), Output("mp_click", "data"), Input("graph", "clickData"),
                                 State("cursor_info", "data"))
 
-        @app.callback(Output({"type": "dim", "key": ALL}, "style"), Output({"type": "dim", "key": ALL}, "title"),
-                      Input("dim_state", "data"))
+        @app.callback(Output({"type": "dim", "key": ALL}, "style"), Input("dim_state", "data"))
         def dim(state):
             """Grey out the controls that do nothing in the view drawn (they stay usable and keep
-            their values for the views where they apply)."""
-            outs = ctx.outputs_list[0]
+            their values for the views where they apply). No hover text of their own: the
+            controls' own hover texts say where they work."""
+            outs = ctx.outputs_list
             if not state:
-                return [None] * len(outs), [None] * len(outs)
-            on, view = state["on"], state["view"]
-            styles, titles = [], []
-            for o in outs:
-                rule = o["id"]["key"].split(":")[0]
-                live = on.get(rule, True)
-                styles.append(None if live else {"opacity": 0.45})
-                titles.append(None if live else f"No effect in the {view} view (kept for the views where it "
-                                                f"applies){DIM_HINT.get(rule, '')}")
-            return styles, titles
+                return [None] * len(outs)
+            on = state["on"]
+            return [None if on.get(o["id"]["key"].split(":")[0], True) else {"opacity": 0.45} for o in outs]
 
         @app.callback(Output("title", "placeholder"), Input("version", "data"), Input("pattern", "value"),
                       Input("title_file", "value"))
         def title_hint(_v, pattern, title_file):
             """The Title box shows the file name it stands for while it is blank."""
             return file_title(ds, {"pattern": pattern}) if is_on(title_file) else ""
+
+    def fit_window(self, s, size):
+        """The screen plot drawn for its real size: settings s with width_mm and height_mm set from
+        the plot area's size in px (plot_size, sent by layout.js once a resize has settled), so
+        fonts, lanes and peak labels are worked out for the size shown. Not with Show at export
+        size, nor before the page has sent a size; exports never come through here."""
+        self.fitted = bool(size and size.get("w") and size.get("h") and not is_on(s.get("export_size")))
+        if not self.fitted:
+            return s
+        return dict(s, width_mm=max(size["w"], 200) / MM2PX, height_mm=max(size["h"], 150) / MM2PX)
 
     def cursor_info(self, s):
         """What the cursor readout needs (tplot.cursor in callbacks.js): the x units shown, the pattern's axis and
@@ -1103,16 +821,6 @@ class RietApp(MultiPatterns, SearchMatch, SaveExport):
                            Input(key, "value"), Input(key + "_pick", "value"), prevent_initial_call=True)
         def _sync(text, picked):
             return colour_pair(text, picked, ctx.triggered_id == key + "_pick")
-
-    def help_callbacks(self):
-        """Show the manual beside the plot, or hide it."""
-
-        @self.app.callback(Output("help_panel", "style"), Output("help_btn", "children"),
-                           Input("help_btn", "n_clicks"), Input("help_close", "n_clicks"),
-                           State("help_panel", "style"), prevent_initial_call=True)
-        def help_toggle(_n, _c, style):
-            show = ctx.triggered_id == "help_btn" and (style or {}).get("display") == "none"
-            return (HELP_STYLE if show else HELP_STYLE_HIDDEN), ("Hide the manual" if show else "Show the manual")
 
 KEEP = object()          # zoom_from_relayout: leave this range box as it is
 
@@ -1156,8 +864,11 @@ def zoom_from_relayout(rd, z, obs_max, ysc):
 
 
 def run_app(ds, st, port, open_browser, idle_exit=IDLE_EXIT_MIN, folder=None, rescan=False, files=None,
-            url_file=None):
-    RietApp(ds, st, folder=folder, rescan=rescan, files=files).run(port, open_browser, idle_exit, url_file)
+            url_file=None, session=None):
+    app = RietApp(ds, st, folder=folder, rescan=rescan, files=files)
+    if session:                                   # a session zip on the command line
+        print("topasaid_plotter: " + app.open_session(session))
+    app.run(port, open_browser, idle_exit, url_file)
 
 
 def open_in_browser(url):
@@ -1250,6 +961,11 @@ def main():
         a.inp = files[0]
     else:
         a.inp = a.inp[0] if a.inp else None
+    session = None
+    if a.inp and is_session(a.inp):                             # a session zip: opened once the app runs
+        if a.export or a.html or a.list:
+            ap.error("a session opens in the app only (no --export, --html or --list)")
+        session, a.inp = os.path.abspath(a.inp), None
     a.sticks = (a.sticks or []) + (a.peaks or []) or None     # both kinds are files in the library list
     if a.trends and os.path.isdir(a.trends) and not a.inp:      # "--trends folder": the folder was meant
         a.inp, a.trends = a.trends, ""
@@ -1264,7 +980,7 @@ def main():
         ap.error("--subfolders goes with a folder")
     if a.trends and not os.path.isfile(a.trends):
         print(f"topasaid_plotter: {a.trends} does not exist yet; the trends view shows it once it does")
-    if not a.inp and not (a.lib or a.sticks) and not folder:
+    if not a.inp and not (a.lib or a.sticks) and not folder and not session:
         if a.export or a.html or a.list:
             ap.error("give an .inp or data file, or --lib/--sticks/--peaks for sticks only")
         print("topasaid_plotter: no file given; use Open / import in the app to open one")
@@ -1284,7 +1000,7 @@ def main():
     if a.trends is not None:                         # before --set, which can still change them
         st["view"] = "trends"
         if a.trends:
-            st["tr_file"], st["tr_file_on"] = os.path.abspath(a.trends), ["on"]
+            st["tr_file"], st["tr_file_on"] = os.path.abspath(a.trends), True
     parse_set(a.set, st)
     wavelength = a.wavelength
     if wavelength is None and not a.inp and a.sticks and not a.lib:   # sticks only, from files
@@ -1325,7 +1041,7 @@ def main():
             print(f"wrote {out} ({how})")
         return
     run_app(ds, st, free_port(a.port), not a.no_browser, a.idle_exit, folder=folder, rescan=a.rescan,
-            files=files, url_file=a.url_file)
+            files=files, url_file=a.url_file, session=session)
 
 
 if __name__ == "__main__":

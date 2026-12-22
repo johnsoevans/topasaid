@@ -1,6 +1,6 @@
 """RietApp's Multiple patterns part (a mixin of topasaid_plotter.RietApp): the pattern list of
 the multi views (overlay, waterfall, surface, trends), its rows, ticks, scale boxes and colours,
-the Multiple pattern options section and its callbacks, and clicks on the surface map.
+the Multiple patterns panel and its callbacks, and clicks on the surface map.
 
 Uses RietApp's state: self.multi (ticks, factors, colours), self.mp_keys, self.mp_cache,
 self.mp_selected, self.picked (the Model list), self.ds, self.app.
@@ -8,12 +8,13 @@ self.mp_selected, self.picked (the Model list), self.ds, self.app.
 
 import os
 
-from dash import ALL, ctx, dcc, html, Input, no_update, Output, State
+import dash_bootstrap_components as dbc
+from dash import ALL, ctx, html, Input, no_update, Output, State
 
 from topasaid_plotter_figure import MP_PALETTES, MP_SOFT_CAP
 from topasaid_plotter_data import Dataset, file_kind
-from topasaid_plotter_ui import (_dim, _dropdown, _note, _num, _radio, _row, _section, _sub, _text, GREY,
-                                 list_row, LIST_BOX, NARROW, read_row_boxes, short_key, show_box_style, view_box_style)
+from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _note, _num, _radio, _row, _section, _sub, _text, _tip,
+                                 list_row, LIST_BOX, read_row_boxes, short_key, ends_style, view_options)
 
 
 class MultiPatterns:
@@ -91,7 +92,7 @@ class MultiPatterns:
             return None, ("No unticked patterns to delete" if keys is None else None)
         if len(gone) == len(items):
             return None, ("Every pattern is unticked: tick the ones to keep first" if keys is None
-                          else "That would empty the list: use Clear all patterns")
+                          else "That would empty the list: use New (the page icon in the top bar)")
         for it in gone:
             mem["hidden"].add(it["key"])
             mem["scale"].pop(it["key"], None)
@@ -114,7 +115,7 @@ class MultiPatterns:
         return None, None
 
     def mp_reset(self):
-        """A new list (Clear all patterns, an open that replaces the list): forget the old list's
+        """A new list (New, an open that replaces the list): forget the old list's
         ticks, scales, colours and deletions, which are kept by file path and would otherwise
         come back on files of the same name (a sequential run writing its .riet files again)."""
         m = self.multi
@@ -164,93 +165,80 @@ class MultiPatterns:
                              "with several patterns (xdd or ranges).")
 
     def multi_section(self):
-        """Multiple patterns: the pattern list and how overlay / waterfall draw it."""
+        """Multiple patterns: the pattern list and how overlay / waterfall / surface draw it."""
         st = self.st
-        tip = lambda text, row: html.Div(row, title=text)        # noqa: E731  (details on hover)
-        return _section("Multiple pattern options", children=[
-            _note("Pick overlay, waterfall or surface under View (top). The thick line is the pattern Model / "
-                  "Pattern show; ◀ ▶ move it."),
-            html.Div([html.Button("Tick all", id="mp_tick_all"),
-                      html.Button("Tick 1 in", id="mp_tick_nth",
-                                  title="tick the first row and every nth after it, untick the rows between: the "
-                                        "whole list, or only the selected rows when two or more are selected "
-                                        "(Shift-click a block)"),
-                      html.Span(dcc.Input(id="mp_nth", type="number", min=1, step=1, value=2, debounce=True,
-                                          style={"width": "40px"}), title="n: every nth row is ticked"),
-                      html.Button("Untick all", id="mp_untick_all"),
-                      html.Button("Delete unticked", id="mp_del",
-                                  title="remove the unticked patterns from this list and the Model list "
-                                        "(the files are not changed)")],
-                     style={"marginTop": "6px", "display": "flex", "flexWrap": "wrap", "gap": "4px",
-                            "alignItems": "center"}),
-            html.Div([html.Button("Colour selected…", id="mp_colour_sel",
-                                  title="one colour for every selected row (click a name, Shift-click or "
-                                        "Ctrl-click more); used by overlay and waterfall, and by surface's Shade"),
-                      html.Button("Auto colours", id="mp_colour_auto",
-                                  title="back to the Colours palette: the selected rows, or every row when none "
-                                        "is selected")],
-                     style={"marginTop": "4px", "display": "flex", "gap": "4px"}),
-            html.Div(id="mp_note", style={"margin": "3px 0", **GREY}),
+        tip = lambda key, text, row: html.Div([row, _tip(key + "_box", text)], id=key + "_box")    # noqa: E731
+        return _section(children=[
+            _bar(_btn("Tick all", "mp_tick_all"), _btn("Tick 1 in", "mp_tick_nth"),
+                 dbc.Input(id="mp_nth", type="number", min=1, step=1, value=2, debounce=True, size="sm",
+                           style={"width": "48px"}),
+                 _btn("Untick all", "mp_untick_all")),
+            _tip("mp_tick_nth", "tick the first row and every nth after it (n: the box), untick the rows between: "
+                 "the whole list, or only the selected rows when two or more are selected (Shift-click a block)"),
+            _bar(_btn("Delete unticked", "mp_del"), _btn("Colour selected…", "mp_colour_sel"),
+                 _btn("Auto colours", "mp_colour_auto")),
+            _tip("mp_del", "remove the unticked patterns from this list and the Model list (the files are not changed)"),
+            _tip("mp_colour_sel", "one colour for every selected row (click a name, Shift-click or Ctrl-click more); "
+                 "used by overlay and waterfall, and by Surface shading"),
+            _tip("mp_colour_auto", "back to the Colour palette: the selected rows, or every row when none is selected"),
+            html.Div(id="mp_note", className="rp-note"),
             html.Div(id="mp_rows", style=LIST_BOX,
                      title="click a name to show it; Shift-click selects a block, Ctrl-click one more; Esc clears. "
                            "Ticking a selected row's box, or picking a selected row's colour, sets them all"),
-            _dim("m_show", _row("Show", _radio("mp_show", [("obs", "Yobs"), ("calc", "Yobs + Ycalc")], st["mp_show"]))),
-            _dim("m_calc", tip("red: red is then left out of the distinct colours",
+            _dim("m_show", tip("mp_show", "what each ticked pattern draws in Overlay and Waterfall: its Yobs "
+                               "only, or its Yobs with its Ycalc as a solid line (fits only)",
+                _row("Show", _radio("mp_show", [("obs", "Yobs"), ("calc", "Yobs + Ycalc")], st["mp_show"])))),
+            _dim("m_calc", tip("mp_calc", "the colour of the Ycalc lines in Overlay and Waterfall (Show: Yobs + "
+                               "Ycalc): red for all of them (red is then left out of the patterns' colours), or "
+                               "each pattern's own colour",
                 _row("Ycalc colour", _radio("mp_calc", [("red", "red"), ("same", "pattern's colour")],
                                             st["mp_calc"])))),
-            _dim("m_pal", tip("auto: distinct colours up to 9 patterns (10 when Ycalc is not red), viridis above",
-                _row("Colours", _dropdown("mp_palette", st["mp_palette"] if st["mp_palette"] in dict(MP_PALETTES)
-                                          else "viridis", [{"label": l, "value": v} for v, l in MP_PALETTES])))),
-            _dim("m_ticks", tip("off at start (quicker with many patterns); auto: each in waterfall, off in overlay and surface; shown pattern: its phases in lanes under the plot (choose them in Rietveld phases); "
-                "each: every pattern's under its own baseline, waterfall only (height: Style's tick height)",
+            _dim("m_pal", tip("mp_palette", "auto: distinct colours up to 9 patterns (10 when Ycalc is not red), "
+                              "viridis above",
+                _row("Colour palette", _dropdown("mp_palette", st["mp_palette"] if st["mp_palette"] in dict(MP_PALETTES)
+                                                 else "viridis", [{"label": l, "value": v} for v, l in MP_PALETTES])))),
+            _dim("m_ticks", tip("mp_ticks", "off at start (quicker with many patterns); auto: each in waterfall, off in "
+                "overlay and surface; shown pattern: its phases in lanes under the plot (choose them in Rietveld "
+                "phases); each: every pattern's under its own baseline, waterfall only (height: Style's tick height)",
                 _row("hkl ticks", _radio("mp_ticks", [("auto", "auto"), ("off", "off"), ("current", "shown pattern"),
-                                                      ("each", "each (waterfall)")], st["mp_ticks"])))),
-            _dim("m_shade", tip("surface: a see-through band in each row's picked colour (Colour selected… or "
-                "the row's colour box); rows on auto colours are not shaded. Opacity 0-1",
-                html.Div([html.Span("Shading"),             # one line: label, off / picked colours, opacity
-                          dcc.RadioItems(id="mp_shade", value=st["mp_shade"], inline=True,
-                                         options=[{"label": "off", "value": "off"},
-                                                  {"label": "picked colours", "value": "on"}],
-                                         inputStyle={"marginRight": "3px", "marginLeft": "6px"}),
-                          html.Span("opacity", style={"marginLeft": "6px"}),
-                          html.Span(_num("mp_shade_alpha", st["mp_shade_alpha"], 0.05, "60px"),
-                                    style={"flex": "none", "width": "60px"})],
-                         style={"display": "flex", "alignItems": "center", "gap": "4px",
-                                "whiteSpace": "nowrap", "margin": "3px 0"}))),
-            _dim("m_norm", tip("max: the same highest point; mean: the same mean intensity",
+                                                      ("each", "each (waterfall)")], st["mp_ticks"]), stack=True))),
+            _dim("m_shade", tip("mp_shade", "surface: a see-through band in each row's picked colour (Colour "
+                "selected… or the row's colour box); rows on auto colours are not shaded. Opacity 0-1",
+                _row("Surface shading", _bar(_radio("mp_shade", [("off", "off"), ("on", "picked colours")], st["mp_shade"]),
+                                     _num("mp_shade_alpha", st["mp_shade_alpha"], 0.05, "84px", before="α")),
+                     stack=True))),
+            _dim("m_norm", tip("mp_norm", "max: the same highest point; mean: the same mean intensity",
                 _row("Normalise", _radio("mp_norm", [("none", "none"), ("max", "max"), ("area", "mean")],
                                          st["mp_norm"])))),
-            _dim("m_step", tip("y: % of the tallest pattern between neighbours; x: % of the x range each pattern sits "
-                "right of the one below (negative: left), for a pseudo-3D look. Or drag on the plot with "
-                "the middle mouse button (wheel) held down: the top pattern follows the mouse",
-                _row("Waterfall step", html.Div([html.Span("y "), _num("mp_offset", st["mp_offset"], 1, NARROW),
-                                                 html.Span(" %  x "),
-                                                 _num("mp_xoffset", st["mp_xoffset"], 0.5, NARROW),
-                                                 html.Span(" %")], style={"display": "inline-block"})))),
-            _dim("m_names", tip("auto: legend in overlay, at the right-hand end in waterfall",
+            _dim("m_step", tip("mp_offset", "y: % of the tallest pattern between neighbours; x: % of the x range each "
+                "pattern sits right of the one below (negative: left), for a pseudo-3D look. Or drag on the plot "
+                "with the middle mouse button (wheel) held down: the top pattern follows the mouse",
+                _row("Waterfall step", _bar(_num("mp_offset", st["mp_offset"], 1, "88px", before="y", unit="%"),
+                                            _num("mp_xoffset", st["mp_xoffset"], 0.5, "88px", before="x", unit="%"))))),
+            _dim("m_names", tip("mp_labels", "auto: legend in overlay, at the right-hand end in waterfall",
                 _row("Names", _radio("mp_labels", [("auto", "auto"), ("legend", "legend"), ("end", "at right"),
                                                    ("off", "off")], st["mp_labels"])))),
             _sub("Series"),
-            _dim("m_order", tip("list order: as listed above. first / last number: a number in each file name (e.g. "
-                "run_300K_0012: 300 first, 12 last) orders the patterns, spaces the waterfall and the "
-                "surface rows by it",
+            _dim("m_order", tip("mp_var", "list order: as listed above. first / last number: a number in each file name "
+                "(e.g. run_300K_0012: 300 first, 12 last) orders the patterns, spaces the waterfall and the surface "
+                "rows by it",
                 _row("Order by", _radio("mp_var", [("order", "list order"), ("first", "first number"),
-                                                   ("last", "last number")], st.get("mp_var") or "order")))),
+                                                   ("last", "last number")], st.get("mp_var") or "order"), stack=True))),
             _dim("m_varname", _row("Its name", _text("mp_var_label", st.get("mp_var_label") or "",
                                                      placeholder="e.g. T (K)"))),
         ])
 
     def multi_callbacks(self):
-        """Multiple patterns: the rows, Tick all / Untick all, and when the View row shows.
+        """Multiple patterns: the rows, Tick all / Untick all, and which views can be picked.
         (Delete unticked is in navigate: it can change the Model list and the file shown; the
         ticks and scales reach the figure in update.)"""
         app = self.app
 
-        @app.callback(Output("mp_rows", "children"), Output("view_box", "style"),
+        @app.callback(Output("mp_rows", "children"), Output("view", "options"),
                       Input("version", "data"), Input("pattern", "value"))
         def mp_list(_v, pidx):
             items = self.mp_items()
-            return self.mp_rows(items, self.mp_current(pidx)), view_box_style(len(items))
+            return self.mp_rows(items, self.mp_current(pidx)), view_options(len(items))
 
         @app.callback(Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
                       Input("graph", "relayoutData"), State("view", "value"), prevent_initial_call=True)
@@ -306,16 +294,17 @@ class MultiPatterns:
                       Output("pattern", "value", allow_duplicate=True),
                       Input("show_first", "n_clicks"), Input("show_last", "n_clicks"), prevent_initial_call=True)
         def mp_show_end(_f, _l):
-            """Show first / Show last: the first or last pattern of the list, as a click on its row."""
+            """|◀ / ▶| (show_first / show_last): the first or last pattern of the list, as a click on its row."""
             items = self.mp_items()
             if not items:
                 return no_update, no_update
             it = items[0] if ctx.triggered_id == "show_first" else items[-1]
             return (it["path"] if self.mp_files() else no_update), int(it["key"].rsplit("|", 1)[1])
 
-        @app.callback(Output("show_box", "style"), Input("view", "value"), Input("version", "data"))
-        def mp_show_box(view, _v):
-            return show_box_style(view, len(self.mp_items()))
+        @app.callback(Output("show_first_box", "style"), Output("show_last_box", "style"), Input("version", "data"))
+        def mp_show_box(_v):
+            style = ends_style(len(self.mp_items()))
+            return style, style
 
         @app.callback(Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
                       Input("tick_range", "data"), prevent_initial_call=True)

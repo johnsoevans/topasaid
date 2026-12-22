@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Part of topasaid_plotter.py: what the plot draws, without the app (no Dash here).
 
-- The settings every plot reads: DEFAULTS (one entry per sidebar control, with its meaning) and
+- The settings every plot reads: DEFAULTS (one entry per panel control, with its meaning) and
   the style PRESETS; setting() and is_on() read them.
 - The colours, and text helpers (chemical formula subscripts, value(esd)).
 - The background of plain data files (AsLS or rolling) and Write patterns as shown (write_shown).
@@ -105,7 +105,8 @@ DEFAULTS = dict(
     mag_f=5,
     x_min=None, x_max=None,  # manual x range in the units shown (None = auto / mouse zoom)
     y_min=None, y_max=None,  # main-panel y limits in counts (None = auto)
-    auto_y=["on"],           # ["on"]: Y max = Yobs max in view on every zoom (box-zoom y ignored)
+    # on/off settings: True / False from the app's switches (older files' ["on"] / []: read with is_on)
+    auto_y=True,             # Y max = Yobs max in view on every zoom (box-zoom y ignored)
     obs_color=OBS_COLOR, calc_color=CALC_COLOR, diff_color=DIFF_COLOR, bkg_color=BKG_COLOR,
     frame_color=INK,         # plot outline box (and axis tick marks)
     frame_pt=0.75,           # outline box line width
@@ -115,6 +116,8 @@ DEFAULTS = dict(
     colors="",               # "name = #hex" lines
     preset="screen",
     theme="light",           # light | dark (the plot and the app on screen)
+    export_size=False,       # True: the screen plot is drawn at width_mm x height_mm (as exported);
+                             # False: at the size of the app's plot area (the app only)
     export_dark=[],          # ["on"]: with theme dark, exports are dark too (else exports are light)
     dpi=600,
     legend_pos="top-right",  # top-right | top-left | outside-right | bottom
@@ -123,12 +126,13 @@ DEFAULTS = dict(
     pie_pos="auto",          # auto (under legend) | top-right | mid-right | top-left | mid-left
     pie_size=0.12,           # pie height as a fraction of the figure width
     title="", xlabel="", ylabel="",
-    title_file=["on"],       # ["on"]: a blank Title shows the name of the file plotted (no extension)
+    title_file=True,         # a blank Title shows the name of the file plotted (no extension)
     lib_ids="",              # library entry ids or stick-file paths, one per line
     lib_min_rel=1.0,         # library sticks below this % of the strongest are not drawn/exported
     lib_dir="",              # library folder (blank = $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)
-    lib_show=["on"],         # ["on"]: draw the library entries and stick files (Search match and view)
-    pk_show=["on"],          # ["on"]: draw the peak lists (Peak search)
+    lib_show=True,           # draw the library entries and stick files (Search match)
+    pk_show=True,            # draw the peak lists (Peak search)
+    pk_labels=True,          # write each peak list's positions at the top of its sticks
     lib_mode="sticks",       # sticks (main panel) | lanes (hkl tick lanes) | both
     lib_dash="solid",        # line style of the library sticks and lanes: solid | dash
     lib_on=[],               # ticked library entries (always drawn)
@@ -146,14 +150,14 @@ DEFAULTS = dict(
                              # order (list order) | first | last (that number in the file name)
     mp_var_label="",         # its axis title, e.g. "T (K)" (blank: "number in file name"; also the
                              # trends x title for the first / last number)
-    tr_common=["on"],        # trends: every plot uses plot 1's x
-    tr_file_on=[],           # trends: ["on"] = from a results file, else from the .riet files
+    tr_common=True,          # trends: every plot uses plot 1's x
+    tr_file_on=False,        # trends: True = from a results file, else from the .riet files
     tr_file="",              # trends: that file (blank: results.txt beside the .inp)
     tr_n=4,                  # trends: number of plots
     tr_cols=2,               # trends: plots per row
     **{f"tr_{k}_{i}": None for i in range(1, TREND_MAX + 1) for k in ("x", "y1", "y2")},   # per plot (None: default)
-    **{f"tr_esd_{i}": [] for i in range(1, TREND_MAX + 1)},                                  # per plot: esd bars
-    **{f"tr_norm_{i}": [] for i in range(1, TREND_MAX + 1)},                                 # per plot: ÷ first value
+    **{f"tr_esd_{i}": False for i in range(1, TREND_MAX + 1)},                               # per plot: esd bars
+    **{f"tr_norm_{i}": False for i in range(1, TREND_MAX + 1)},                              # per plot: ÷ first value
     mp_show="calc",          # obs | calc (Yobs as Display's Observed says, + Ycalc as a solid line;
                              # a plain pattern has no Ycalc, so it shows Yobs only either way)
     mp_calc="red",           # Ycalc colour: red (Style's Calculated colour; red left out of the
@@ -706,6 +710,7 @@ class FigureBuilder(PlotBase):
         self._lib_scales()
 
         self.main_y = []        # visible, transformed values that set the automatic y range
+        self.pk_cands = []      # peak-list sticks to label (pk_labels): (x, top y, colour) arrays
         self.obs_y = None       # visible, transformed Yobs
         self.legend = []        # legend entries (see add_legend)
         self.drawn = {}         # phase name -> colour, for phases with something drawn
@@ -856,6 +861,7 @@ class FigureBuilder(PlotBase):
         lane_h = (0.06 if single else 0.045) * setting(self.st, "tick_h")
         heights = {"main": 1.0, "ticks": lane_h * n, "diff": 0.22 * setting(self.st, "diff_h")}
         hs = [heights[r] for r in rows]
+        self.main_frac = 1.0 / sum(hs)              # the main panel's share of the plot height
         self.fig = make_subplots(rows=len(rows), cols=1, shared_xaxes=True, vertical_spacing=0.0,
                                  row_heights=[h / sum(hs) for h in hs])
         self.rows, self.R = rows, {r: i + 1 for i, r in enumerate(rows)}
@@ -963,6 +969,7 @@ class FigureBuilder(PlotBase):
             y0, y1 = self.T(b), self.T(b + top)
             self._refl_marks(lp, idx, xs[idx], y0, y1, w, 1, hover_y=y1, dash=self.lib_dash)
             self.main_y.append(y1[np.isfinite(y1)])
+            self._label_cand(lp, xs[idx], y1)
 
     def _browse_sticks(self, yr):
         """The unticked current library entry: its strongest stick in view reaches lib_view_pct %
@@ -991,6 +998,61 @@ class FigureBuilder(PlotBase):
             top = lp.I[idx] * lp.scale * mag
             y0, y1 = self.T(b), self.T(b + top)
             self._refl_marks(lp, idx, xs[idx], y0, y1, w, 1, hover_y=y1, dash=self.lib_dash)
+            self._label_cand(lp, xs[idx], y1)
+
+    def _label_cand(self, lp, x, y1):
+        """Keep a peak list's drawn sticks (x, top) for _peak_labels, when pk_labels is on."""
+        if getattr(lp, "peaks", False) and is_on(self.st.get("pk_labels", ["on"])) and len(x):
+            self.pk_cands.append((np.asarray(x, float), np.asarray(y1, float), self.cmap[lp.name]))
+
+    def _peak_labels(self, yr):
+        """Each peak list's positions, written vertically at the top of its sticks in the stick's
+        colour. A label that would overlap a stronger one's is left out (the stick's hover still
+        gives the position); one that would run past the top of the view hangs down beside its
+        stick instead. Sizes in pixels are estimated from the figure size (width_mm, height_mm)."""
+        if not self.pk_cands:
+            return
+        x = np.concatenate([c[0] for c in self.pk_cands])
+        y = np.concatenate([c[1] for c in self.pk_cands])
+        col = np.concatenate([[c[2]] * len(c[0]) for c in self.pk_cands])
+        if self.ysc == "log":
+            with np.errstate(divide="ignore", invalid="ignore"):
+                y = np.log10(y)
+        ok = np.isfinite(x) & np.isfinite(y)
+        x, y, col = x[ok], y[ok], col[ok]
+        fpx = self.font["size"] * 0.85
+        plot_w = max(self.W * 0.85, 200.0)
+        plot_h = max(self.H * 0.8 * getattr(self, "main_frac", 1.0), 100.0)
+        dx_min = (self.xr[1] - self.xr[0]) * 1.3 * fpx / plot_w     # one label's width, in x units
+        span = (yr[1] - yr[0]) or 1.0
+        # start each label above the highest curve drawn near its stick (Yobs, Ycalc), not only
+        # above the stick, so the peak's own profile does not cross it
+        curves = [self.T(c) for c in (self.yobs, self.ycalc if "calc" in self.show else None) if c is not None]
+        if curves:
+            cx = np.asarray(self.X, float)
+            for i in range(len(x)):
+                near = np.abs(cx - x[i]) <= dx_min / 2
+                if near.any():
+                    top = max(np.nanmax(np.where(near, c, np.nan)) for c in curves)
+                    if self.ysc == "log":
+                        top = np.log10(top) if top > 0 else np.nan
+                    if np.isfinite(top) and top > y[i]:
+                        y[i] = top
+        kept = []                                                   # strongest first
+        for i in np.argsort(-y, kind="stable"):
+            if all(abs(x[i] - x[j]) >= dx_min for j in kept):
+                kept.append(i)
+                if len(kept) >= 200:
+                    break
+        for i in kept:
+            text = f"{x[i]:.3f}" if abs(x[i]) < 10 else f"{x[i]:.2f}"
+            h = (len(text) * 0.6 * fpx + 4) / plot_h * span        # the label's height, in y units
+            hang = y[i] + h > yr[1]
+            self.annotations.append(dict(
+                xref="x", yref="y", x=float(x[i]), y=float(min(y[i], yr[1])), text=text, textangle=-90,
+                showarrow=False, font=dict(family=self.font["family"], size=fpx, color=col[i]),
+                xanchor="left" if hang else "center", yanchor="top" if hang else "bottom",
+                xshift=0.3 * fpx if hang else 0, yshift=0 if hang else 4))
 
     def _obs_calc_bkg(self):
         st, pat, X = self.st, self.pat, self.X
@@ -1146,6 +1208,7 @@ class FigureBuilder(PlotBase):
         st, ysc, fig = self.st, self.ysc, self.fig
         yr = self._y_range()
         self._browse_sticks(yr)
+        self._peak_labels(yr)
         unit = "counts" if self.pat.has_obs else "% of strongest"
         ylab = st.get("ylabel") or (f"Intensity ({unit}" + (", √ scale)" if ysc == "sqrt" else ")"))
         ykw = dict(title=dict(text=ylab, font=self.tfont), ticks="outside", showline=False,

@@ -1,42 +1,201 @@
 /* Styles for topasaid_plotter.py. Dash serves this folder (assets_folder) and loads every
-   .css and .js file in it, in name order. */
+   .css and .js file in it, in name order: Bootstrap 5.3 (bootstrap.min.css) and its icons
+   (bootstrap-icons.min.css, fonts/) first, then this file, which uses Bootstrap's CSS variables
+   only, so the light / dark modes (data-bs-theme on <html>) carry it along. */
 
-/* Dash 4 makes text and number boxes and closed drop-downs 34 px high; match the browser's
-   buttons (about 24 px). The open drop-down lists keep Dash's own option heights. */
+/* the colours the panels' inline styles use (var(--rp-*)), from Bootstrap's own */
+:root, [data-bs-theme] { --rp-grey: var(--bs-secondary-color); --rp-sub: var(--bs-emphasis-color);
+                         --rp-line: var(--bs-border-color); --rp-current: #ffe8a3; }
+
+/* ---- the page: top bar; rail, side panel, plot, manual -------------------------------------- */
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
+#app_root { display: flex; flex-direction: column; height: 100vh; }
+.rp-grow { flex: 1 1 auto; }
+
+.rp-top { display: flex; align-items: center; gap: 6px; height: 38px; flex: none; padding: 0 8px;
+          white-space: nowrap; overflow: hidden; border-bottom: 1px solid var(--bs-border-color);
+          background: var(--bs-tertiary-bg); }
+.rp-step { display: flex; align-items: center; gap: 2px; }
+.rp-model-dd { width: 260px; }
+.rp-pattern-dd { width: 170px; }
+.rp-file { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+#model_box:not([style*="none"]) ~ #ds_label { display: none; }     /* the drop-down names the file */
+/* the name over the rail and the side panel (8 px bar padding + 336 = the rail's 40 + the panel's
+   304), ending in a line that continues the panel's edge; 'Models:' starts at the plot's left edge.
+   With the panel hidden, the name only as wide as it is */
+.rp-lead { flex: none; align-self: stretch; width: 336px; display: flex; align-items: center;
+           border-right: 1px solid var(--bs-border-color); margin-right: 4px; }
+.rp-app:has(.rp-side.rp-hidden) .rp-lead { width: auto; padding-right: 12px; }
+.rp-brand { display: flex; align-items: baseline; gap: 5px; }
+.rp-brand-main { font-size: 16px; font-weight: 700; letter-spacing: .01em;
+                 background: linear-gradient(90deg, #2563eb, #7c3aed); -webkit-background-clip: text;
+                 background-clip: text; color: transparent; }
+[data-bs-theme=dark] .rp-brand-main { background-image: linear-gradient(90deg, #60a5fa, #a78bfa); }
+.rp-brand-sub { font-size: 13px; font-weight: 400; color: var(--bs-secondary-color); letter-spacing: .03em; }
+.rp-navlab { color: var(--bs-secondary-color); }
+.rp-nav { display: flex; align-items: center; gap: 2px; flex: none; }
+.rp-clear { display: flex; align-items: center; gap: 4px; margin-left: 4px; }
+/* segmented choices (the panels' and the View buttons): grey outlines, the chosen one a soft grey
+   fill with darker, semibold text; blue is kept for tick boxes and each panel's main button */
+.rp-seg .btn-outline-secondary { --bs-btn-border-color: var(--bs-border-color); --bs-btn-color: var(--bs-secondary-color);
+  --bs-btn-hover-bg: var(--bs-tertiary-bg); --bs-btn-hover-color: var(--bs-emphasis-color);
+  --bs-btn-hover-border-color: var(--bs-border-color); }
+.rp-seg .btn-check:checked + .btn { color: var(--bs-emphasis-color); background-color: var(--bs-secondary-bg);
+  border-color: var(--bs-border-color); font-weight: 600; }
+.rp-seg .btn-check:focus + .btn, .rp-seg .btn-check:focus-visible + .btn { box-shadow: none; }
+/* Delete this (✕) and New (a blank page) */
+.rp-icon-btn { padding: 1px 6px !important; line-height: 20px; }
+
+/* the View switch (.rp-seg); a narrow window tightens it, then drops the name */
+.rp-top .rp-seg .btn { padding: 1px 9px; }
+@media (max-width: 1100px) { .rp-top .rp-seg .btn { padding: 1px 6px; } .rp-model-dd { width: 200px; } }
+@media (max-width: 1000px) { .rp-lead { display: none; } .rp-model-dd { width: 160px; } }
+
+.rp-main { display: flex; flex: 1 1 auto; min-height: 0; }
+
+.rp-rail { width: 40px; flex: none; display: flex; flex-direction: column; align-items: center;
+           padding: 4px 0; border-right: 1px solid var(--bs-border-color); background: var(--bs-tertiary-bg); }
+.rp-rail-btn { position: relative; width: 40px; height: 38px; padding: 0; border: none; background: none;
+               color: var(--bs-secondary-color); font-size: 19px; line-height: 1; opacity: 0.75; }
+.rp-rail-btn:hover { color: var(--bs-emphasis-color); opacity: 1; }
+.rp-rail-btn.active { color: var(--bs-emphasis-color); opacity: 1; }
+.rp-rail-btn.active::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px;
+                              background: var(--bs-primary); }
+
+.rp-side { width: 304px; flex: none; display: flex; flex-direction: column; min-height: 0;
+           border-right: 1px solid var(--bs-border-color); }
+.rp-side.rp-hidden { display: none; }
+.rp-panels { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 6px 10px 10px; }
+.rp-panel-title { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+                  color: var(--bs-secondary-color); margin: 2px 0 6px; }
+/* the status area (status.js): a running job, the newest message, the messages so far on a click */
+.rp-status { position: relative; flex: none; padding: 3px 10px; min-height: 24px; font-size: 12px;
+             color: var(--bs-secondary-color); border-top: 1px solid var(--bs-border-color);
+             background: var(--bs-tertiary-bg); }
+.rp-status-src { display: none; }
+.rp-status-line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+                   overflow: hidden; cursor: pointer; min-height: 34px; line-height: 17px; }
+.rp-status-line:hover { color: var(--bs-body-color); }
+.rp-status-hist { display: none; position: absolute; left: 0; right: 0; bottom: 100%; max-height: 50vh;
+                  overflow-y: auto; padding: 4px 10px; font-size: 12px; white-space: pre-line;
+                  background: var(--bs-body-bg); color: var(--bs-body-color);
+                  border-top: 1px solid var(--bs-border-color); box-shadow: 0 -4px 10px rgba(0,0,0,.12); }
+.rp-status-hist > div { padding: 2px 0; border-bottom: 1px solid var(--bs-border-color-translucent); }
+.rp-hist-open .rp-status-hist:not(:empty) { display: block; }
+.rp-hist-time { color: var(--bs-secondary-color); margin-right: 6px; font-variant-numeric: tabular-nums; }
+.rp-job { padding: 3px 0 4px; color: var(--bs-body-color); }
+.rp-job-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rp-prog { height: 5px; margin: 3px 0 4px; }
+#rail_status.busy i::before { content: "\f130"; display: inline-block; animation: rp-spin 1.2s linear infinite; }
+#rail_status.busy { color: var(--bs-primary); opacity: 1; }
+@keyframes rp-spin { to { transform: rotate(360deg); } }
+
+/* ---- the panels' controls: today's density, not Bootstrap's larger sizes --------------------- */
+.rp-panels { scrollbar-width: thin; }
+.rp-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; min-height: 24px; }
+.rp-row > .rp-lab { flex: none; width: 88px; margin: 0; color: var(--bs-body-color); }
+.rp-row > :not(.rp-lab) { flex: 1 1 auto; min-width: 0; }
+.rp-row > .rp-seg, .rp-row > .rp-ig { flex: 0 1 auto; }
+.rp-row > input.form-control[type=number] { flex: none; }
+.rp-row.rp-stack { flex-direction: column; align-items: stretch; gap: 2px; }
+.rp-row.rp-stack > .rp-lab { width: auto; }
+.rp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0; }
+.rp-bar > .rp-seg, .rp-bar > .rp-ig { flex: none; }
+.rp-sub { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+          color: var(--bs-secondary-color); margin: 12px 0 4px; padding-bottom: 2px;
+          border-bottom: 1px solid var(--bs-border-color); }
+.rp-note { font-size: 12px; color: var(--bs-secondary-color); margin: 2px 0; }
+.rp-step-no { display: inline-block; width: 16px; height: 16px; margin-right: 6px; border-radius: 50%;
+              background: var(--bs-primary); color: #fff; font-size: 10px; line-height: 16px; text-align: center;
+              letter-spacing: 0; }
+.rp-indent { margin-left: 94px; }
+.rp-nowrap { flex-wrap: nowrap; }
+.rp-off { opacity: 0.45; }               /* boxes that do nothing with the other choices */
+
+.rp-panels .btn-sm, .rp-status .btn-sm, .rp-top .btn-sm, .rp-help .btn-sm {
+  padding: 1px 8px; font-size: 12px; line-height: 20px; border-radius: 4px; }
+.rp-arrow { padding: 1px 5px !important; }
+.rp-panels .form-control-sm, .rp-panels .input-group-sm > .form-control, .rp-panels .input-group-sm > .input-group-text {
+  height: 24px; min-height: 24px; padding: 1px 6px; font-size: 12px; line-height: 20px; }
+.rp-panels .input-group-sm > .input-group-text { color: var(--bs-secondary-color); }
+.rp-ig { flex-wrap: nowrap; }
+.rp-pick { width: 30px; height: 24px; padding: 1px 2px; border: 1px solid var(--bs-border-color);
+           border-left: none; border-radius: 0 4px 4px 0; background: var(--bs-body-bg); cursor: pointer; }
+
+/* segmented choices (dbc.RadioItems as a button group): the panels and the top bar's View */
+.rp-seg { flex-wrap: nowrap; }
+.rp-seg .form-check { padding-left: 0; margin: 0; min-height: 0; }
+.rp-seg.btn-group > .form-check:not(:last-child) > .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.rp-seg.btn-group > .form-check:not(:first-child) > .btn { border-top-left-radius: 0; border-bottom-left-radius: 0;
+                                                           margin-left: -1px; }
+.rp-seg .btn { padding: 1px 7px; font-size: 12px; line-height: 20px; white-space: nowrap; }
+
+/* tick boxes */
+.rp-tick, .rp-check .form-check { min-height: 0; margin: 2px 0; }
+.rp-tick .form-check-label, .rp-check .form-check-label, .rp-checks .form-check-label { font-size: 12.5px; }
+.rp-checks .form-check-inline { margin-right: .7rem; min-height: 0; }
+.rp-bar .rp-tick, .rp-bar .rp-check .form-check { margin: 0 0 0 4px; }
+
+/* Dash's drop-downs at the size of a small input */
+.rp-dd { font-size: 12px; min-width: 0; }
+
+/* hover texts */
+.rp-tip .tooltip-inner { max-width: 320px; text-align: left; font-size: 12px; }
+
+.rp-plot { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 2px 6px 6px; }
+.rp-plot { position: relative; }
+.rp-empty { position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%); width: 340px;
+            padding: 22px 24px 16px; text-align: center; border: 1px solid var(--bs-border-color);
+            border-radius: 8px; background: var(--bs-body-bg); box-shadow: 0 4px 18px rgba(0,0,0,.08); }
+.rp-empty > .bi { font-size: 34px; color: var(--bs-secondary-color); }
+.rp-empty-title { font-size: 16px; font-weight: 600; margin: 4px 0 2px; }
+.rp-empty .rp-bar { justify-content: center; margin-top: 10px; }
+.rp-empty .btn-sm { padding: 1px 10px; font-size: 12px; line-height: 20px; }
+.rp-readout { height: 18px; white-space: nowrap; overflow: hidden; font-size: 12px;
+              font-family: Arial, Helvetica, sans-serif; color: var(--bs-secondary-color); }
+
+.rp-help { width: 460px; flex: none; overflow-y: auto; padding: 8px 14px;
+           border-left: 1px solid var(--bs-border-color); }
+.rp-help-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+#help_panel table { border-collapse: collapse; margin: 6px 0; }
+#help_panel th, #help_panel td { border-bottom: 1px solid var(--bs-border-color); padding: 3px 6px;
+                                 text-align: left; vertical-align: top; }
+#help_panel pre { overflow-x: auto; }
+
+/* ---- Dash's own controls -------------------------------------------------------------------- */
+/* Dash 4 makes text and number boxes and closed drop-downs 34 px high; match the buttons (about
+   24 px). The open drop-down lists keep Dash's own option heights. */
 .dash-input-container { height: 24px; vertical-align: middle; }
 .dash-input-element { padding-top: 0; padding-bottom: 0; }
 .dash-dropdown-trigger { min-height: 22px; padding: 0 8px; }
-#help_panel table { border-collapse: collapse; margin: 6px 0; }
-#help_panel th, #help_panel td { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left;
-                                 vertical-align: top; }
-#help_panel pre { overflow-x: auto; }
 
-/* The dark theme (Style settings → Theme): the app root gets class 'dark'. The sidebar's own
-   colours are CSS variables whose fallbacks are the light theme's (so light is unchanged);
-   Dash 4's components read the --Dash-* variables. */
-body:has(#app_root.dark) { background: #1b1d21; }
-#app_root.dark { background: #1b1d21; color: #dcdcdc; color-scheme: dark;
-  --rp-grey: #a8a8a8; --rp-sub: #c8c8c8; --rp-current: #5c4a12; --rp-line: #3c3f45;
+/* Bootstrap does not style Dash's controls, plain inputs and buttons, or the list rows: their
+   dark colours are here. Dash 4's components read the --Dash-* variables. */
+[data-bs-theme=dark] { --rp-current: #5c4a12;
   --Dash-Fill-Inverse-Strong: #26292e; --Dash-Text-Strong: #e4e4e4; --Dash-Text-Primary: #dcdcdc;
   --Dash-Text-Weak: #a8a8a8; --Dash-Text-Disabled: #7a7a7a; --Dash-Stroke-Strong: #6a6e76;
   --Dash-Stroke-Weak: #3c3f45; --Dash-Fill-Interactive-Weak: rgba(255,255,255,0.06);
   --Dash-Fill-Primary-Hover: rgba(255,255,255,0.08); --Dash-Fill-Primary-Active: rgba(255,255,255,0.14);
   --Dash-Fill-Disabled: rgba(255,255,255,0.08); --Dash-Fill-Interactive-Strong: #a982e0;
   --Dash-Tooltip-Background-Color: #2c2f35; --Dash-Tooltip-Border-Color: #4a4e56; }
-#app_root.dark input, #app_root.dark textarea, #app_root.dark select, #app_root.dark button {
+[data-bs-theme=dark] input:not(.form-check-input):not(.btn-check):not(.form-control),
+[data-bs-theme=dark] textarea:not(.form-control), [data-bs-theme=dark] select:not(.form-select),
+[data-bs-theme=dark] button:not(.btn):not(.rp-rail-btn) {
   background-color: #26292e; color: #e4e4e4; border: 1px solid #555a62; }
-#app_root.dark input[type=checkbox], #app_root.dark input[type=radio] { accent-color: #8ab4f8; }
-#app_root.dark input[type=color] { background: none; border: none; }
-#app_root.dark button:hover { background-color: #33373d; }
-#app_root.dark button:disabled { color: #777; }
-#app_root.dark a { color: #8ab4f8; }
-#app_root.dark #help_panel code, #app_root.dark #help_panel pre { background: #26292e; }
+[data-bs-theme=dark] input[type=checkbox]:not(.form-check-input),
+[data-bs-theme=dark] input[type=radio]:not(.form-check-input):not(.btn-check) { accent-color: #8ab4f8; }
+[data-bs-theme=dark] input[type=color] { background: none; border: none; }
+[data-bs-theme=dark] button:not(.btn):not(.rp-rail-btn):hover { background-color: #33373d; }
+[data-bs-theme=dark] button:not(.btn):disabled { color: #777; }
+[data-bs-theme=dark] #help_panel code, [data-bs-theme=dark] #help_panel pre { background: #26292e; }
 
+/* ---- the lists ------------------------------------------------------------------------------ */
 /* Row selection in the pattern and entries lists (rows.js). */
 .rp-sel { background-image: linear-gradient(rgba(42,125,225,0.22), rgba(42,125,225,0.22));
           box-shadow: inset 3px 0 0 #2a7de1; }
 #mp_rows [data-key], #lib_rows [data-key] { cursor: default; user-select: none; }
 
 /* a list row's delete cross (rows.js: row_delete) */
-.rp-del { cursor: pointer; color: var(--rp-grey, #888); padding: 0 3px; font-size: 11px; user-select: none; }
-.rp-del:hover { color: #c0392b; }
+.rp-del { cursor: pointer; color: var(--bs-secondary-color); padding: 0 3px; font-size: 11px; user-select: none; }
+.rp-del:hover { color: var(--bs-danger); }

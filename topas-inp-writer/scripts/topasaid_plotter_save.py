@@ -9,57 +9,46 @@ written. PDF goes through a headless browser (topasaid_plotter_export).
 
 import os
 
-from dash import ALL, ClientsideFunction, ctx, dcc, html, Input, no_update, Output, State
+from dash import ALL, ClientsideFunction, ctx, html, Input, no_update, Output, State
 
 from topasaid_plotter_figure import (build_figure, export_settings, is_on, MultiFigureBuilder, with_title,
                                      write_shown)
 from topasaid_plotter_export import export_figure, IMG_FORMATS, write_data_url
 from topasaid_plotter_data import MANIPULATED, save_settings, save_user_defaults, settings_path, USER_DEFAULTS
-from topasaid_plotter_ui import (_checked, _note, _num, _row, _section, _sub, _text, ask_save_path, CONTROLS,
-                                 GREY, MULTI_VIEWS)
+from topasaid_plotter_ui import (_bar, _btn, _check, _num, _row, _section, _sub, _text, _tip, ask_save_path,
+                                 CONTROLS, MULTI_VIEWS)
 
 
 class SaveExport:
     def save_section(self):
         st = self.st
-        return _section("Save / export", [
-            _sub("Settings"),
-            html.Button("Save settings", id="save", style={"marginRight": "6px"},
-                        title="for this file: <stem>_rplot.json next to it"),
-            html.Button("Save as my defaults", id="save_defaults",
-                        title="style and display choices used for every plot (~/.topas_rplot_defaults.json)"),
+        return _section([
             _sub("Plots"),
-            _row("File", html.Div([_text("export_name", (os.path.splitext(self.ds.label)[0].replace(" ", "_") + "_"
-                                                         if self.ds.source else "") + "rietveld.png", "130px"),
-                                   html.Button("Save as…", id="export_browse", style={"marginLeft": "4px"},
-                                               title="choose the folder and name in a dialog (else the file is "
-                                                     "saved next to the data)")],
-                                  style={"display": "inline-flex", "alignItems": "center"})),
-            _row("PNG dpi", _num("dpi", st["dpi"], 50)),
-            html.Div(dcc.Checklist(id="export_dark", options=[{"label": " export dark (dark theme only)",
-                                                               "value": "on"}],
-                                   value=_checked(st.get("export_dark"))), style={"margin": "3px 0"},
-                     title="Ticked: with Theme dark (Style settings), exports are drawn dark as on "
-                                "screen. Unticked: exports are always drawn light (white background), as "
-                                "journals and most slides need. With Theme light it does nothing."),
-            html.Button("Export", id="export", style={"marginRight": "6px"}),
-            html.Button("Export all models as PNG", id="export_all",
-                        title="one PNG per file in the Model list (or the file shown), named after the "
-                              ".riet or pattern file and saved next to it; single view, current style, "
-                              "zoom and dpi"),
-            _note("Extension sets the format: .png .svg .jpg (instant), .pdf (vector, via "
-                  "headless Chrome/Edge, ~30 s), .html. Saved next to the data file. "
-                  "Export all models: <name>.png next to each file of the Model list "
-                  "(an existing PNG of that name is replaced)."),
-            html.Div(id="export_status", style={"marginTop": "4px", **GREY}),
+            _row("File", _text("export_name", (os.path.splitext(self.ds.label)[0].replace(" ", "_") + "_"
+                                               if self.ds.source else "") + "rietveld.png")),
+            _bar(_btn("Save", "export", primary=True), _btn("Save as…", "export_browse"),
+                 _num("dpi", st["dpi"], 50, "100px", unit="dpi")),
+            _tip("export_browse", "choose the folder and name in a dialog (else the file is saved next to the data)"),
+            _tip("export", "the extension sets the format: .png .svg .jpg (instant), .pdf (vector, via headless "
+                 "Chrome/Edge, ~30 s), .html; drawn at Style's Width × Height. Saved next to the data file"),
+            html.Div(_check("export_dark", "export dark (dark theme only)", st.get("export_dark")), id="export_dark_box"),
+            _tip("export_dark_box", "Ticked: with the dark theme, exports are drawn dark as on screen. Unticked: "
+                 "exports are always drawn light (white background), as journals and most slides need. With the "
+                 "light theme it does nothing."),
+            _bar(_btn("Save all models as PNG", "export_all")),
+            _tip("export_all", "one PNG per file in the Model list (or the file shown), named after the .riet or "
+                 "pattern file and saved next to it (an existing PNG of that name is replaced); single view, "
+                 "current style, zoom and dpi"),
             _sub("Patterns"),
-            html.Div([html.Button("Write patterns as shown", id="write_shown", style={"marginRight": "6px"},
-                                  title="the shown pattern (overlay / waterfall: every ticked one) as "
-                                        "<file>_manipulated.xye next to its data file: background subtracted, "
-                                        "normalised and scaled as on screen; not the waterfall offset or Magnify"),
-                      dcc.Checklist(id="write_x_shown", value=[], style={"display": "inline-block"},
-                                    options=[{"label": " x in the units shown (else 2θ)", "value": "on"}])]),
-            html.Div(id="write_status", style={"marginTop": "4px", **GREY}),
+            _bar(_btn("Write patterns as shown", "write_shown"), _check("write_x_shown", "x in the units shown", False)),
+            _tip("write_shown", "the shown pattern (overlay / waterfall: every ticked one) as "
+                 "<file>_manipulated.xye next to its data file: background subtracted, normalised and scaled as on "
+                 "screen; not the waterfall offset or Magnify. Unticked x: 2θ"),
+            _sub("Settings"),
+            _bar(_btn("Save settings", "save"), _btn("Save as my defaults", "save_defaults")),
+            _tip("save", "for this file: <stem>_rplot.json next to it"),
+            _tip("save_defaults", "style and display choices used for every plot (~/.topas_rplot_defaults.json)"),
+            self.session_section(),
         ])
 
     # ---- callbacks: save and export --------------------------------------------------------------
@@ -155,8 +144,11 @@ class SaveExport:
                 req = {"n": n_exp, "fmt": fmt, "name": os.path.basename(path),
                        "token": self.export_job([path], float(s["dpi"])),
                        "scale": 1.0 if ext == "svg" else float(s["dpi"]) / 96.0}
-                if es is not s or (self.mp_selected and getattr(self, "eff_view", "") == "surface"):
-                    with self.lock:                   # no selection boxes
+                # the screen's figure is drawn for the plot area (fit_window): the export is
+                # drawn at Width × Height instead, as is one in the other theme or without the
+                # surface's selection boxes
+                if es is not s or self.fitted or (self.mp_selected and getattr(self, "eff_view", "") == "surface"):
+                    with self.lock:
                         req["fig"] = self.figure(es, show_sel=False)[0].to_plotly_json()
                 return "Rendering…", req
             try:
@@ -204,7 +196,7 @@ class SaveExport:
             s, (ph_opts,) = self.shown_settings(states)
             paths, make = self.all_model_figures(export_settings(s), ph_opts)
             if not paths:
-                return "Export all: no file shown or in the Model list", no_update
+                return "Save all models: no file shown or in the Model list", no_update
             pngs = [os.path.splitext(os.path.abspath(p))[0] + ".png" for p in paths]
             return (f"Rendering {len(pngs)} PNG{'s' if len(pngs) > 1 else ''}…",
                     {"n": len(pngs), "names": [os.path.basename(p) for p in pngs],

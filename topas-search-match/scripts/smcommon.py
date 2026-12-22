@@ -46,6 +46,27 @@ import topas_install  # noqa: E402  (topas-inp-writer)
 TC_TIMEOUT = 600          # default seconds for one tc.exe run
 DB_NAME = "pxrd_library.sqlite"   # inside the library folder (pxrd_library/ by convention)
 CONVENTIONS = SKILL_DIR / "references" / "search-match-conventions.md"
+CIF_ZIP = "cif.zip"       # inside the library folder: library.py pack-cifs moves cif/*.cif into it
+_open_zips: dict = {}
+
+
+def cif_file(lib, rel) -> Path:
+    """Absolute path of a library CIF (rel: the entry's cif_path, 'cif/<stem>.cif'). The loose
+    file when it exists; else the member of the same name in lib/cif.zip, extracted to that path
+    first (so it is read from the zip once and then reused). The zip is opened once a process.
+    A CIF in neither gives the path anyway: the caller's open reports it missing."""
+    lib = Path(lib)
+    p = lib / rel
+    if not p.exists() and (lib / CIF_ZIP).exists():
+        import zipfile
+        z = _open_zips.get(lib) or _open_zips.setdefault(lib, zipfile.ZipFile(lib / CIF_ZIP))
+        try:
+            data = z.read(Path(rel).name)
+        except KeyError:
+            return p.resolve()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    return p.resolve()
 
 
 # --------------------------------------------------------------------------

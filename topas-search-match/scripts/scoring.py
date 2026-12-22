@@ -49,7 +49,7 @@ prints a table. The
 weights and limits come from the Thresholds table of
 references/search-match-conventions.md.
 
-screen() is also called from topasaid_plotter (Score entries, Score search): there
+screen() is also called from topasaid_plotter (Score entries, Search+score): there
 it takes the pattern as xy, only the listed entry_ids, sig_mult (the Find peaks
 threshold instead of the default), rounds, write=False and readonly=True (nothing
 written, the library opened read-only), and progress(stage, done, total), called
@@ -522,17 +522,16 @@ def uniaxial_form(conn, cand, inst):
     so a and c can scale apart."""
     import library as L
     r = cand["row"]
-    rows = conn.execute("SELECT d, hkl, i_no_scale_pks, rel FROM peaks WHERE entry_id = ? ORDER BY rowid",
-                        (r["entry_id"],)).fetchall()
-    if not rows:
+    ref = L.entry_reflections(conn, r["entry_id"])
+    if ref is None:
         return cand
-    d = np.array([x["d"] for x in rows])
-    rel = np.array([x["rel"] for x in rows]) if L.stored_hash(conn) == inst["hash"] else \
-        L.derived_peaks(d, [x["i_no_scale_pks"] for x in rows], inst)[1]
+    d = ref["d"]
+    rel = ref["rel"] if ref["rel"] is not None and L.stored_hash(conn) == inst["hash"] else \
+        L.relative_intensity(d, ref["i"], inst)[1]
     keep = rel > 0.5
     if not keep.any():
         return cand
-    l = np.array([float(x["hkl"].split(";")[0].split()[2]) for x, k in zip(rows, keep) if k])
+    l = np.array([float(x.split(";")[0].split()[2]) for x, k in zip(ref["hkl"], keep) if k])
     d = d[keep]
     C = l ** 2 / r["c"] ** 2
     return dict(cand, d=d, I=rel[keep], A=1 / d ** 2 - C, C=C)
@@ -651,7 +650,7 @@ def is_preferred(m):
     return "preferred" in r.keys() and bool(r["preferred"])
 
 
-def group(scored, obs, sample_t, tick=None, cache=None, best_only=False):
+def group(scored, obs, sample_t, tick=None, cache=None, best_only=False, limit=None):
     """Greedy grouping of entries whose stick patterns look alike: best score first, each joins
     the first group whose leader (best member) it resembles, else leads a new one. An entry the
     user flagged preferred (library.py prefer) is its group's representative; otherwise the
@@ -660,7 +659,13 @@ def group(scored, obs, sample_t, tick=None, cache=None, best_only=False):
     to stop. cache: a dict kept by the caller for one pattern, holding each entry's smeared
     pattern between calls. best_only: return only the best group (the first: its leader has the
     top score, and every entry like that leader joins it, as in the full grouping), for the
-    residual rounds after the first, which use nothing else."""
+    residual rounds after the first, which use nothing else.
+    limit: build only the first `limit` groups (the best: groups are made in score order). They
+    come out exactly as in the full grouping, members included, since an entry joins the first
+    group (in that order) whose leader it resembles: once `limit` groups exist, the other entries
+    are compared with those leaders only, and the ones like none of them are left out. Without it
+    every entry is compared with every group so far, which grows with the square of the number
+    of entries (tens of thousands: minutes)."""
     tt = np.array([max(obs.x[0], 1.0), obs.x[-1]])      # data from 2θ = 0 would give d = ∞
     d_hi, d_lo = (float(v) for v in obs.lam / (2 * np.sin(np.radians(tt) / 2)))
     n = len(scored)
@@ -720,6 +725,8 @@ def group(scored, obs, sample_t, tick=None, cache=None, best_only=False):
                 hit = int(maybe[ok[0]]) if len(ok) else None
         if hit is not None:
             groups[hit]["members"].append(c)
+            continue
+        if limit is not None and len(groups) >= limit:     # would lead a group past the limit
             continue
         if lead is None or len(groups) == len(lead):
             size = max(64, 2 * len(groups))
@@ -898,7 +905,7 @@ class Workers:
 def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
            shortlist=20, rounds=3, echo=True, include_molecular=False,
            xy=None, entry_ids=None, write=True, readonly=False, sig_mult=None, progress=None,
-           parallel=True, instrument=None, slits=None, wavelength=None):
+           parallel=True, instrument=None, slits=None, wavelength=None, fixed=None, round_done=None):
     """The screen. xy: (x, y) arrays instead of reading `pattern` (then only its name is used);
     entry_ids: score only these entries (no analogue search outside them); write: write
     <stem>_screen.json; readonly: open the library read-only (open_readonly); sig_mult: the peak
@@ -907,19 +914,25 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
     parallel: score PARALLEL_MIN or more entries at once in N_WORKERS processes (same results).
     instrument, slits, wavelength: the pattern's instrument (sm.load_instrument): an entry of
     topas-inp-writer's instrument_descriptions.toml, fixed / variable slits, and λ for an entry
-    that needs one; default the skill's instrument.toml."""
+    that needs one; default the skill's instrument.toml.
+    fixed: entry ids taken as found before the rounds (the plotter's More rounds: the phases
+    already picked or ticked), in order: each is scored on what is still unexplained and its
+    matched peaks explained; it leads the shortlist with round 'fixed'. `rounds` then counts the
+    rounds after them. round_done: called as round_done(n) after residual round n; when it
+    returns False the rounds end there and the wide-cell pass is skipped (Stop after this round)."""
     workers = Workers(lib) if parallel else None
     try:
         return _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
                        include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers,
-                       sm.load_instrument(instrument, slits, wavelength))
+                       sm.load_instrument(instrument, slits, wavelength), fixed, round_done)
     finally:
         if workers is not None:
             workers.close()
 
 
 def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
-            include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst):
+            include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst,
+            fixed=None, round_done=None):
     lib = Path(lib)
     if not (lib / sm.DB_NAME).is_file():   # open_db would create an empty one
         raise SystemExit(f"No library in {lib}: build one with library.py fetch / import_cifs.py, "
@@ -952,7 +965,10 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
     sat = obs.satellite != ""
     active = ~sat
     masked = np.zeros(0)
-    picked, all_first = [], None
+    picked, all_first, first_scored = [], None, None
+    # round 1's groups: the shortlist's slots, plus a margin for the groups that later picks take
+    # (a group sharing an entry with a pick is skipped); more are built below if it runs short
+    first_limit = shortlist + 2 * (rounds + 2) + len(fixed or ())
     smear_cache = {}                     # each entry's smeared stick pattern, for group()
     remaining = {c["row"]["entry_id"]: c for c in cands}
 
@@ -993,16 +1009,30 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
         obs.area = np.where(active, np.maximum(area_left, 1e-9), obs.area)
         obs.net = np.where(active, obs.net * np.clip(area_left / np.maximum(obs.area, 1e-9), 0, 1), obs.net)
 
+    for eid in fixed or ():                  # found already (More rounds): explained first, kept
+        c = remaining.get(eid)
+        s = score_phase(c, obs, inst, active, masked) if c is not None else None
+        if s is None:                        # not a candidate, or no lines match: nothing to explain
+            continue
+        m = dict(id=eid, cand=c, **s)
+        g = dict(members=[m], rep=m, score=m["score"], round="fixed")
+        picked.append(g)
+        remaining.pop(eid)
+        explain(g)
+
+    stopped = False
     for rnd in range(rounds):
         scored = [dict(id=eid, cand=c, **s)
                   for eid, c, s in score_all("normal", list(remaining.items()), f"round {rnd + 1}")]
         if not scored:
             break
-        # after the first round only the best group is used (all_first keeps round 1's groups)
+        # after the first round only the best group is used (all_first keeps round 1's groups,
+        # only as many as the shortlist can need: see the shortlist below)
+        first = all_first is None
         groups = group(scored, obs, sample_t, lambda w, i, n: tick(f"round {rnd + 1} {w}", i, n), smear_cache,
-                       best_only=all_first is not None)
-        if all_first is None:
-            all_first = groups
+                       best_only=not first, limit=first_limit if first else None)
+        if first:
+            all_first, first_scored = groups, scored
         best = max(groups, key=lambda g: g["score"])
         if best["score"] <= 0:
             break
@@ -1011,13 +1041,16 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
         for m in best["members"]:
             remaining.pop(m["id"], None)
         explain(best)
+        if round_done is not None and round_done(rnd + 1) is False:
+            stopped = True
+            break
 
     # Wide-cell pass: much of the pattern still unexplained -> the phase may be in the library
     # with a cell further off (temperature, composition; a and c apart for uniaxial cells).
     warnings = []
     frac = unexplained_fraction(obs, active, area0)
     wide_note = None
-    if frac > WIDE_TRIGGER and (remaining or picked):
+    if frac > WIDE_TRIGGER and (remaining or picked) and not stopped:
         wide_note = f"wide-cell pass run: {100 * frac:.0f}% of the peak area unexplained after {len(picked)} rounds"
         for wr in range(2):
             # the remaining entries, and the representatives already picked: a phase found with
@@ -1067,14 +1100,23 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
             analogues.append(g)
 
     # shortlist: residual-round picks first, then the first round's best other groups
-    short, seen = list(picked), {m["id"] for g in picked for m in g["members"]}
-    for g in sorted(all_first or [], key=lambda g: -g["score"]):
-        if len(short) >= shortlist:
-            break
-        if g["score"] <= 0 or any(m["id"] in seen for m in g["members"]):
-            continue
-        short.append(g)
-        seen |= {m["id"] for m in g["members"]}
+    def build_short(first_groups):
+        short, seen = list(picked), {m["id"] for g in picked for m in g["members"]}
+        for g in sorted(first_groups or [], key=lambda g: -g["score"]):
+            if len(short) >= shortlist:
+                break
+            if g["score"] <= 0 or any(m["id"] in seen for m in g["members"]):
+                continue
+            short.append(g)
+            seen |= {m["id"] for m in g["members"]}
+        return short
+
+    short, lim = build_short(all_first), first_limit
+    while len(short) < shortlist and all_first is not None and len(all_first) >= lim:
+        lim *= 4                         # round 1's grouping stopped at lim: more groups exist
+        all_first = group(first_scored, obs, sample_t, lambda w, i, n: tick(f"shortlist {w}", i, n),
+                          smear_cache, limit=lim)
+        short = build_short(all_first)
 
     def entry(m):
         r = m["cand"]["row"]
@@ -1082,7 +1124,7 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
         if r["temperature"] is not None and r["temperature"] > HIGH_T_K:
             flags.append(f"measured at {r['temperature']:g} K")
         e = dict(entry_id=r["entry_id"], stem=r["stem"], formula=r["formula"], sg=r["sg"],
-                 name=r["name"], cif_path=str((lib / r["cif_path"]).resolve()),
+                 name=r["name"], cif_path=str(sm.cif_file(lib, r["cif_path"])),
                  temperature=r["temperature"], score=round(m["score"], 4),
                  cell_scale=m["cell_scale"], displacement=m["displacement"],
                  n_hit=m["n_hit"], n_absent=m["n_absent"], flags=flags,

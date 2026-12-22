@@ -2,7 +2,7 @@
 refined values against a common or own x axis, from the ticked .riet files (per pattern and
 per phase) or from a results file (ResultsTable).
 
-Here: the sidebar section (trends_section), its callbacks (register_trends) and the figure
+Here: the side panel (trends_section), its callbacks (register_trends) and the figure
 (build_trends_figure). Settings: the tr_* keys of DEFAULTS; per plot i tr_x_i, tr_y1_i, tr_y2_i
 (None: the source's default), tr_esd_i, tr_norm_i.
 """
@@ -11,11 +11,13 @@ import os
 
 import numpy as np
 import plotly.graph_objects as go
+import dash_bootstrap_components as dbc
 from dash import Input, Output, State, ctx, dcc, html, no_update
 from plotly.colors import qualitative
 from plotly.subplots import make_subplots
 
 from topasaid_plotter_figure import PHASE_COLORS, TREND_MAX, MultiFigureBuilder, is_on, name_number
+from topasaid_plotter_ui import _dim, _note, _tick, _tip
 
 # ---- what can be plotted ----------------------------------------------------------------------
 # .riet values: key -> (label, unit, where); where 'pat' = the pattern's own value, else a phase's
@@ -403,7 +405,7 @@ def build_trends_figure(items, st, ds, thin=True, n_listed=None):
         none_open = n_listed == 0 and not is_on(st.get("tr_file_on"))
         note = (f"Trends from {path} ({table.n} rows)" if table
                 else f"Trends: no results file found ({path or 'results.txt'}); "
-                     + ("Browse… for one under Plot trends" if none_open
+                     + ("Browse… for one under Trends" if none_open
                         else "tick off 'plot from a file' or Browse… for one"))
     else:
         note = f"Trends of {len(items)} ticked patterns"
@@ -414,68 +416,62 @@ def build_trends_figure(items, st, ds, thin=True, n_listed=None):
     return fig, note
 
 
-# ---- sidebar ----------------------------------------------------------------------------------
+# ---- side panel ---------------------------------------------------------------------------------
 def _opts(pairs):
     return [{"label": l, "value": v} for v, l in pairs]
 
 
 def trends_section(st):
-    """The Trends sidebar section (collapsible, closed at start), greyed out outside the trends view
-    (dim rule 'tr')."""
+    """The Trends side panel's body, greyed out outside the trends view (dim rule 'tr')."""
     small = {"fontSize": "12px"}
-    grey = {"color": "var(--rp-grey, #666)", **small}
-    check = lambda id_, label, val, tip: html.Div(dcc.Checklist(                    # noqa: E731
-        id=id_, value=val if isinstance(val, list) else (["on"] if val else []),
-        options=[{"label": " " + label, "value": "on"}]), title=tip, style={"marginTop": "4px"})
     rows = []
     for i in range(1, TREND_MAX + 1):
         dd = lambda key, ph, multi: dcc.Dropdown(                                      # noqa: E731
             id=f"tr_{key}_{i}", value=st.get(f"tr_{key}_{i}"), multi=multi, placeholder=ph,
-            clearable=multi, options=[], optionHeight=28, style={"width": "250px", **small})
+            clearable=multi, options=[], optionHeight=28, className="rp-dd", style=small)
         line = lambda label, comp: html.Div(                                           # noqa: E731
-            [html.Span(label, style={"display": "inline-block", "width": "24px"}), comp],
+            [html.Span(label, style={"display": "inline-block", "width": "24px", "flex": "none"}),
+             html.Div(comp, style={"flex": "1", "minWidth": 0})],
             style={"display": "flex", "alignItems": "center", "margin": "2px 0"})
         rows.append(html.Div(id=f"tr_row_{i}", style={"margin": "6px 0 2px", "display": "block" if i <= 4 else "none"},
                              children=[
             html.Div([html.B(f"Plot {i}"),
-                      html.Span(dcc.Checklist(id=f"tr_norm_{i}", value=st.get(f"tr_norm_{i}") or [],
-                                              options=[{"label": " ÷ first", "value": "on"}]),
-                                style={"marginLeft": "auto"},
-                                title="divide each line by its first value (along x), esds too"),
-                      html.Span(dcc.Checklist(id=f"tr_esd_{i}", value=st.get(f"tr_esd_{i}") or [],
-                                              options=[{"label": " show esds", "value": "on"}]),
-                                style={"marginLeft": "8px"},
-                                title="error bars where the value has one (.riet: wt%, cell and volume; "
-                                      "results file: the column to the right when its name contains "
-                                      "'esd'). TOPAS writes esds only with do_errors")],
+                      html.Span(_tick(f"tr_norm_{i}", "÷ first", st.get(f"tr_norm_{i}")), id=f"tr_norm_box_{i}",
+                                style={"marginLeft": "auto"}),
+                      html.Span(_tick(f"tr_esd_{i}", "esds", st.get(f"tr_esd_{i}")), id=f"tr_esd_box_{i}",
+                                style={"marginLeft": "10px"})],
                      style={"display": "flex", "alignItems": "center"}),
+            _tip(f"tr_norm_box_{i}", "divide each line by its first value (along x), esds too"),
+            _tip(f"tr_esd_box_{i}", "error bars where the value has one (.riet: wt%, cell and volume; results file: "
+                "the column to the right when its name contains 'esd'). TOPAS writes esds only with do_errors"),
             line("X", dd("x", "x axis", False)),
             line("y1", dd("y1", "left axis: one or more", True)),
             line("y2", dd("y2", "right axis (optional)", True))]))
-    return html.Details(open=False, children=[html.Summary(html.B("Plot trends")), html.Div(
-        id={"type": "dim", "key": "tr"}, children=[
-            html.Div("Pick trends under View (top). Each plot draws its y1 (left axis) and y2 (right axis, "
-                     "dashed) values against X. Click a point to make its file the Model shown.", style=grey),
-            check("tr_common", "common x axis (set by plot 1)", st.get("tr_common"),
-                  "every plot uses plot 1's X, and their x zooms move together"),
-            check("tr_file_on", "plot from a file (e.g. results.txt)", st.get("tr_file_on"),
-                  "unticked: the values in the ticked .riet files; ticked: the columns of a results file. "
-                  "With nothing open the results file is used either way"),
+    return html.Div(children=[_dim(
+        "tr",
+            _note("Pick Trends in the top bar. Each plot draws its y1 (left axis) and y2 (right axis, "
+                  "dashed) values against X. Click a point to make its file the Model shown."),
+            html.Div(_tick("tr_common", "common x axis (set by plot 1)", st.get("tr_common")), id="tr_common_box"),
+            _tip("tr_common_box", "every plot uses plot 1's X, and their x zooms move together"),
+            html.Div(_tick("tr_file_on", "plot from a file (e.g. results.txt)", st.get("tr_file_on")), id="tr_file_on_box"),
+            _tip("tr_file_on_box", "off: the values in the ticked .riet files; on: the columns of a results file. "
+                "With nothing open the results file is used either way"),
             html.Div(id="tr_file_box", style={"display": "none"}, children=[
-                html.Div([dcc.Input(id="tr_file", value=st.get("tr_file") or "", debounce=True,
-                                    placeholder="blank: results.txt beside the .inp",
-                                    style={"width": "220px", **small}),
-                          html.Button("Browse…", id="tr_browse", style={"marginLeft": "4px"})],
-                         style={"marginTop": "4px"})]),
-            html.Div([html.Span("Plots", style={"display": "inline-block", "width": "44px"}),
-                      dcc.Input(id="tr_n", type="number", min=1, max=TREND_MAX, step=1,
-                                value=st.get("tr_n") or 4, debounce=True, style={"width": "52px"}),
-                      html.Span("per row", style={"margin": "0 6px 0 12px"}),
-                      dcc.Input(id="tr_cols", type="number", min=1, max=6, step=1,
-                                value=st.get("tr_cols") or 2, debounce=True, style={"width": "46px"})],
-                     style={"marginTop": "6px"}, title=f"up to {TREND_MAX} plots, 1-6 per row"),
-            html.Div(id="tr_status", style={"margin": "3px 0", **grey}),
-            *rows])])
+                dbc.InputGroup([dbc.Input(id="tr_file", value=st.get("tr_file") or "", debounce=True, size="sm",
+                                          placeholder="blank: results.txt beside the .inp"),
+                                dbc.Button("Browse…", id="tr_browse", size="sm", color="secondary", outline=True)],
+                               size="sm", className="rp-ig")]),
+            html.Div([dbc.InputGroup([dbc.InputGroupText("plots"),
+                                      dbc.Input(id="tr_n", type="number", min=1, max=TREND_MAX, step=1,
+                                                value=st.get("tr_n") or 4, debounce=True, size="sm")],
+                                     size="sm", className="rp-ig", style={"width": "112px"}),
+                      dbc.InputGroup([dbc.InputGroupText("per row"),
+                                      dbc.Input(id="tr_cols", type="number", min=1, max=6, step=1,
+                                                value=st.get("tr_cols") or 2, debounce=True, size="sm")],
+                                     size="sm", className="rp-ig", style={"width": "124px"})],
+                     id="tr_grid", className="rp-bar"),
+            _tip("tr_grid", f"up to {TREND_MAX} plots, 1-6 per row"),
+            *rows)])
 
 
 def register_trends(rapp, ask_open_paths):
@@ -494,9 +490,9 @@ def register_trends(rapp, ask_open_paths):
                   Output("tr_file_box", "style"), Output("tr_status", "children"),
                   Input("version", "data"), Input("tr_file_on", "value"), Input("tr_file", "value"),
                   Input("tr_n", "value"), Input("tr_common", "value"), Input("tr_x_1", "value"),
-                  *[State(k, "value") for trio in ids for k in trio],
+                  Input("view", "value"), *[State(k, "value") for trio in ids for k in trio],
                   prevent_initial_call="initial_duplicate")
-    def trend_controls(_v, file_on, path, n, common, _x1, *vals):
+    def trend_controls(_v, file_on, path, n, common, _x1, view, *vals):
         st = {"tr_file_on": file_on, "tr_file": path, "tr_common": common}
         for (x, y1, y2), k in zip(ids, range(0, len(vals), 3)):
             st[x], st[y1], st[y2] = vals[k], vals[k + 1], vals[k + 2]
@@ -504,7 +500,7 @@ def register_trends(rapp, ask_open_paths):
         src = source_of(st, len(items))
         table, status = None, ""
         if src == "riet":
-            status = f"From the {len(items)} .riet files listed under Multiple pattern options (ticked ones)"
+            status = f"From the {len(items)} .riet files listed under Multiple patterns (ticked ones)"
         else:
             f = results_path(st, rapp.ds, [it["path"] for it in items])
             table = read_table(f)
@@ -524,7 +520,9 @@ def register_trends(rapp, ask_open_paths):
             res += [_opts(xo), p["x"], on and i > 0, _opts(yo), p["y1"], _opts(yo), p["y2"]]
         n = max(1, min(int(n or 4), TREND_MAX))
         res += [{"margin": "6px 0 2px", "display": "block" if i < n else "none"} for i in range(TREND_MAX)]
-        res += [{"display": "block" if src == "file" else "none"}, status]
+        # the status line only in Trends, or when a results file is being set up (it says what was read)
+        quiet = view != "trends" and ctx.triggered_id not in ("tr_file", "tr_file_on")
+        res += [{"display": "block" if src == "file" else "none"}, no_update if quiet else status]
         return res
 
     @app.callback(Output("model", "value", allow_duplicate=True), Input("graph", "clickData"),
@@ -550,4 +548,4 @@ def register_trends(rapp, ask_open_paths):
             return no_update, no_update
         if not got:
             return no_update, no_update
-        return got[0], ["on"]
+        return got[0], True

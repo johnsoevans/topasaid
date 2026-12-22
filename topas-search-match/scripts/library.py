@@ -17,7 +17,9 @@ Commands
                    [--precursors Fe2O3 TiO2] [--cod-ids 1011258 ...]
                    [--dry-run] [--yes] [--confirm-above N] [--pause S]
                    [--refresh] [--include-organics] [--include-high-pressure]
-  library.py process [--batch N]          convert + simulate pending entries
+  library.py process [--batch N] [--check-syntax]
+                                          convert + simulate pending entries (batches go
+                                          straight to tc.exe; --check-syntax checks each first)
 
 fetch queries COD once per chemical subsystem and keeps each answer (the searches table): a
 subsystem searched within SEARCH_MAX_AGE_DAYS is not queried again (--refresh forces it), an
@@ -41,6 +43,12 @@ exceeds it is rejected): the Thresholds table of references/search-match-convent
   library.py export-sticks ENTRY_ID ... --out DIR [--min-rel 1]
   library.py clean                        remove leftover stick, batch and .str files (not
                                           during a process run)
+  library.py pack-cifs                    move the cif/ files of finished entries into cif.zip
+                                          (deflated; not during a process run). Every reader
+                                          goes through smcommon.cif_file, which extracts a CIF
+                                          back to cif/ when it is needed; pack-cifs again
+                                          removes such copies. labels and rename-stems skip
+                                          zipped CIFs; remove leaves its zip member (unused)
   library.py drop-high-pressure [--dry-run]
                                           delete entries above HIGH_PRESSURE_KPA; their ids
                                           stay marked in the stored searches, so not refetched
@@ -57,6 +65,17 @@ exceeds it is rejected): the Thresholds table of references/search-match-convent
   library.py instrument                   show the instrument row (recomputes
                                           intensities/merged peaks if it changed)
   library.py timing --n 100               time TOPAS batches of n, n/10 and 1 structures
+  library.py settings [--compact on|off] [--organic-tth-max DEG|none] [--organic-cut PCT|none]
+                                          show or set the library settings, which apply to
+                                          entries simulated from then on (fetch, import_cifs,
+                                          process): compact = one blob per entry (16 B a
+                                          reflection, first hkl label only); organic (C and H
+                                          in the formula) entries simulated to DEG 2-theta and
+                                          only the reflections of merged peaks >= PCT % of the
+                                          strongest kept. Each entry records its range and cut
+                                          (lines_tth_max, lines_cut). Unset = as before
+  library.py compact                      move every row-stored entry into a blob (no range
+                                          or cut applied), set compact on, VACUUM
 
 Nothing here re-implements CIF->str, background, peak search or tc.exe
 location: those are topas-inp-writer's cif_to_str.py, peak_search.py and
@@ -69,6 +88,7 @@ import csv
 import io
 import itertools
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -120,7 +140,30 @@ CREATE TABLE IF NOT EXISTS instrument (
 CREATE TABLE IF NOT EXISTS searches (
   system TEXT PRIMARY KEY, date TEXT, ids TEXT
 );
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY, value TEXT
+);
+CREATE TABLE IF NOT EXISTS peak_blobs (
+  entry_id TEXT PRIMARY KEY, n INTEGER, refl BLOB, merged BLOB, inst_hash TEXT
+);
 """
+
+# Compact storage (setting 'compact'): one peak_blobs row per entry instead of peaks and
+# merged_peaks rows. refl: one record per stored reflection (coincident reflections joined, as in
+# peaks), d descending, the first hkl label only and the summed multiplicity; merged: the merged
+# peaks for the instrument of inst_hash, in 2-theta order. Readers take blobs first, then rows,
+# so a library may hold both.
+REFL_DT = np.dtype([("d", "<f4"), ("i", "<f4"), ("h", "<i2"), ("k", "<i2"), ("l", "<i2"), ("m", "<i2")])
+MERGED_DT = np.dtype([("tth", "<f4"), ("d", "<f4"), ("i", "<f4")])
+
+# Library settings (the settings table; a library without them behaves as before):
+#   compact          '1': new entries are stored as blobs
+#   organic_tth_max  2-theta limit (deg, at the library instrument's wavelength) for simulating
+#                    organic entries (C and H in the formula); unset = sim_max
+#   organic_cut_pct  keep only the reflections of merged peaks >= this % of the strongest merged
+#                    peak (library instrument), organic entries only; unset = no cut
+SETTINGS = ("compact", "organic_tth_max", "organic_cut_pct")
+SQL_CHUNK = 30000                   # ids per IN (...) query (SQLite's variable limit is 32766)
 
 # Standard atomic weights (IUPAC abridged), for the formula x Z mass check.
 ATOMIC_WEIGHTS = dict(
@@ -163,9 +206,61 @@ def open_db(lib: Path | str, inst: dict | None = None) -> sqlite3.Connection:
     if "label" not in cols:
         conn.execute("ALTER TABLE entries ADD COLUMN label TEXT")
         conn.commit()
+    # organic: 1 when the formula has C and H (decides the organic library rules; for a later
+    # organics filter). lines_tth_max / lines_cut: the range and cut an entry was stored with
+    # (NULL = sim_max, no cut).
+    for col in ("organic INTEGER", "lines_tth_max REAL", "lines_cut REAL"):
+        if col.split()[0] not in cols:
+            conn.execute(f"ALTER TABLE entries ADD COLUMN {col}")
+            conn.commit()
+    fill_organic(conn)
     if inst is not None:
         sync_instrument(conn, inst)
     return conn
+
+
+def has_c_and_h(formula) -> bool:
+    """The library's organic class: C and H (or D) in the formula. Not sm.is_organic (fetch's
+    filter, which also keeps hydrated carbonates): MOFs and coordination compounds count here."""
+    f = parse_formula(formula or "")
+    return f.get("C", 0) > 0 and (f.get("H", 0) > 0 or f.get("D", 0) > 0)
+
+
+def fill_organic(conn):
+    """Set entries.organic where it is not set yet (new entries, older libraries)."""
+    rows = conn.execute("SELECT entry_id, formula FROM entries WHERE organic IS NULL").fetchall()
+    if rows:
+        conn.executemany("UPDATE entries SET organic = ? WHERE entry_id = ?",
+                         [(int(has_c_and_h(r[1])), r[0]) for r in rows])
+        conn.commit()
+
+
+def get_settings(conn) -> dict:
+    """The library settings: compact (bool), organic_tth_max and organic_cut_pct (float or None)."""
+    raw = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+    num = lambda k: float(raw[k]) if raw.get(k) not in (None, "") else None
+    return dict(compact=raw.get("compact") == "1", organic_tth_max=num("organic_tth_max"),
+                organic_cut_pct=num("organic_cut_pct"))
+
+
+def set_setting(conn, key, value):
+    """Set (value) or clear (None) one library setting."""
+    if key not in SETTINGS:
+        raise SystemExit(f"unknown setting {key}; known: {', '.join(SETTINGS)}")
+    if value is None:
+        conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, str(value)))
+    conn.commit()
+
+
+def entry_rules(conn, eid, st=None) -> tuple:
+    """(tth_max or None, cut_pct or None) for one entry: the organic settings when it is organic."""
+    st = st or get_settings(conn)
+    r = conn.execute("SELECT organic FROM entries WHERE entry_id = ?", (eid,)).fetchone()
+    if r is not None and r[0]:
+        return st["organic_tth_max"], st["organic_cut_pct"]
+    return None, None
 
 
 def sync_instrument(conn, inst):
@@ -180,6 +275,7 @@ def sync_instrument(conn, inst):
     conn.commit()
     if row is not None and row["hash"] != inst["hash"]:
         ids = [r[0] for r in conn.execute("SELECT entry_id FROM entries WHERE status = 'ok'")]
+        # (blob entries: their merged peaks are recomputed; the stored cut stays as it was)
         print(f"Instrument changed: recomputing intensities and merged peaks for {len(ids)} entries.")
         for eid in ids:
             refresh_intensities(conn, eid, inst)
@@ -585,8 +681,8 @@ def ingest(conn, lib: Path, raw: bytes, original: str, source: str, prefix: str,
              meta["z"], meta["temperature"], meta["pressure"], meta["density"], meta["reference"],
              meta["name"], cif_path.as_posix(), datetime.now().isoformat(timespec="seconds"),
              formula_source))
-        conn.execute("UPDATE entries SET label = ? WHERE entry_id = ?",
-                     (entry_label(trimmed, meta["formula"], meta["z"]), eid))
+        conn.execute("UPDATE entries SET label = ?, organic = ? WHERE entry_id = ?",
+                     (entry_label(trimmed, meta["formula"], meta["z"]), int(has_c_and_h(meta["formula"])), eid))
         if outcome == "updated":
             conn.execute("UPDATE entries SET preferred = ?, note = ? WHERE entry_id = ?",
                          (kept["preferred"], kept["note"], eid))
@@ -608,7 +704,7 @@ def delete_entry(conn, lib, eid):
         for p in row:
             if p and (lib / p).exists():
                 (lib / p).unlink()
-    for t in ("entries", "peaks", "merged_peaks"):
+    for t in ("entries", "peaks", "merged_peaks", "peak_blobs"):
         conn.execute(f"DELETE FROM {t} WHERE entry_id = ?", (eid,))
 
 
@@ -619,7 +715,7 @@ def convert_pending(conn, lib: Path) -> int:
     rows = conn.execute("SELECT entry_id, stem, cif_path FROM entries WHERE status = 'pending'").fetchall()
     for r in rows:
         try:
-            text, warns = cif_to_str.convert(str(lib / r["cif_path"]))
+            text, warns = cif_to_str.convert(str(sm.cif_file(lib, r["cif_path"])))
         except (Exception, SystemExit) as e:  # a bad CIF must not stop the batch
             conn.execute("UPDATE entries SET status='failed', reason=? WHERE entry_id=?",
                          (f"cif_to_str: {type(e).__name__}: {e}"[:500], r["entry_id"]))
@@ -632,9 +728,36 @@ def convert_pending(conn, lib: Path) -> int:
         head = "".join(f"' cif_to_str warning: {w}\n" for w in warns)
         (lib / str_path).write_text(head + text + "\n", encoding="utf-8")
         conn.execute("UPDATE entries SET status='converted', str_path=?, warnings=? WHERE entry_id=?",
-                     (str_path.as_posix(), json.dumps(warns), r["entry_id"]))
+                     (str_path.as_posix(), json.dumps(summarize_warnings(warns)), r["entry_id"]))
     conn.commit()
     return len(rows)
+
+
+_WARN_SITE = re.compile(r"^[A-Za-z0-9_'+\-()]+:\s+")
+_WARN_NUM = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def summarize_warnings(warns, max_chars=2000):
+    """cif_to_str's warnings as stored in the library: per-site messages that differ only in the
+    site label and numbers are kept once, with how many sites gave them ('... [and 33 more
+    sites]'); the whole list cut to max_chars. cif_to_str writes one message per atom site, which
+    in a large library is gigabytes of repeated text."""
+    groups = {}
+    for w in warns:
+        key = _WARN_NUM.sub("#", _WARN_SITE.sub("", w))
+        if key in groups:
+            groups[key][1] += 1
+        else:
+            groups[key] = [w, 1]
+    out, n = [], 0
+    for w, k in groups.values():
+        s = w if k == 1 else f"{w} [and {k - 1} more site{'s' if k > 2 else ''}]"
+        if n + len(s) > max_chars:
+            out.append(f"[{len(groups) - len(out)} more kinds of warning not stored]")
+            break
+        out.append(s)
+        n += len(s)
+    return out
 
 
 def _str_body(lib, row):
@@ -643,7 +766,7 @@ def _str_body(lib, row):
     if row["str_path"] and (lib / row["str_path"]).exists():
         text = (lib / row["str_path"]).read_text(encoding="utf-8")
     else:
-        text, _ = cif_to_str.convert(str(lib / row["cif_path"]))
+        text, _ = cif_to_str.convert(str(sm.cif_file(lib, row["cif_path"])))
     text = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("'"))
     return re.sub(r"^\s*str\s*\n", "", text, count=1)
 
@@ -676,9 +799,20 @@ def write_batch(lib: Path, inst: dict, rows, name: str) -> Path:
     return path
 
 
-def simulate(conn, lib: Path, inst: dict, batch: int = 100, timeout_per=6.0, echo=True) -> dict:
+def simulate(conn, lib: Path, inst: dict, batch: int = 100, timeout_per=6.0, echo=True,
+             check_syntax=False) -> dict:
+    """Simulate every converted entry in batches. A batch goes straight to tc.exe; one that fails
+    is halved until the failing entry is alone, which is marked failed with TOPAS's message and,
+    for that one-entry file only, check_inp_syntax's (cheap there; on whole batches it is slow
+    and grows faster than the file). check_syntax=True checks every batch first (the old way)."""
+    st = get_settings(conn)
+    org_max = st["organic_tth_max"]
     rows = conn.execute("SELECT * FROM entries WHERE status = 'converted' ORDER BY entry_id").fetchall()
-    queue = [rows[i:i + batch] for i in range(0, len(rows), batch)]
+    # With an organic range set, organic and other entries go in separate batches (different
+    # simulation ranges); otherwise one class.
+    classes = [[r for r in rows if not r["organic"]], [r for r in rows if r["organic"]]] \
+        if org_max is not None else [rows]
+    queue = [c[i:i + batch] for c in classes for i in range(0, len(c), batch)]
     stats = dict(ok=0, rejected=0, failed=0, runs=0)
     k = 0
     while queue:
@@ -688,8 +822,10 @@ def simulate(conn, lib: Path, inst: dict, batch: int = 100, timeout_per=6.0, ech
             for p in (lib / "sticks" / f"{r['stem']}.txt", lib / "batches" / f"{r['stem']}_mass.txt"):
                 if p.exists():
                     p.unlink()
-        inp = write_batch(lib, inst, chunk, f"b{k:04d}")
-        chk = sm.check_syntax([inp]).get(str(inp.resolve()), ("?", []))
+        b_inst = dict(inst, sim_max=min(inst["sim_max"], org_max)) \
+            if org_max is not None and chunk[0]["organic"] else inst
+        inp = write_batch(lib, b_inst, chunk, f"b{k:04d}")
+        chk = sm.check_syntax([inp]).get(str(inp.resolve()), ("?", [])) if check_syntax else ("skip", [])
         if chk[0] == "FAIL":
             res = sm.TcResult(False, None, "\n".join(chk[1]), "check_inp_syntax FAIL")
         else:
@@ -702,13 +838,18 @@ def simulate(conn, lib: Path, inst: dict, batch: int = 100, timeout_per=6.0, ech
                 queue[:0] = [chunk[:h], chunk[h:]]
                 continue
             r = chunk[0]
+            reason = (res.error or "") + ": " + res.tail()
+            if not check_syntax:              # the one-entry file: the checker's message too
+                c1 = sm.check_syntax([inp]).get(str(inp.resolve()), ("?", []))
+                if c1[0] == "FAIL":
+                    reason += " | check_inp_syntax: " + "; ".join(c1[1])
             conn.execute("UPDATE entries SET status='failed', reason=? WHERE entry_id=?",
-                         ((res.error or "") + ": " + res.tail(), r["entry_id"]))
+                         (reason[:2000], r["entry_id"]))
             stats["failed"] += 1
             conn.commit()
             continue
         for r in chunk:
-            stats[store_simulation(conn, lib, inst, r)] += 1
+            stats[store_simulation(conn, lib, inst, r, st)] += 1
         conn.commit()
         if echo:
             print(f"  batch {k}: {len(chunk)} structures simulated", flush=True)
@@ -895,7 +1036,10 @@ def reject(conn, eid: str, reason: str) -> None:
     conn.commit()
 
 
-def store_simulation(conn, lib, inst, row) -> str:
+def store_simulation(conn, lib, inst, row, st=None) -> str:
+    """Read one entry's TOPAS output; mass and ADP checks; store its reflections (rows, or a
+    blob in a compact library, with the organic range and cut there). st: get_settings(conn)."""
+    st = st or get_settings(conn)
     stick = lib / "sticks" / f"{row['stem']}.txt"
     massf = lib / "batches" / f"{row['stem']}_mass.txt"
     if not stick.exists() or not massf.exists():
@@ -920,13 +1064,29 @@ def store_simulation(conn, lib, inst, row) -> str:
                      "WHERE entry_id=?", (msg, mass, json.dumps(warns), row["entry_id"]))
         drop_str(conn, lib, row)
         return "rejected"
-    data = []
+    data, bad = [], 0
     for ln in stick_text.splitlines():
         t = ln.split()
         if len(t) >= 7:
-            data.append([int(round(float(t[0]))), int(round(float(t[1]))), int(round(float(t[2]))),
-                         int(round(float(t[3]))), float(t[4]), float(t[6])])
+            try:                                  # TOPAS writes NaN as e.g. '-nan(ind)'
+                v = [float(x) for x in (t[0], t[1], t[2], t[3], t[4], t[6])]
+            except ValueError:
+                bad += 1
+                continue
+            if not all(math.isfinite(x) for x in v):
+                bad += 1
+                continue
+            data.append([int(round(v[0])), int(round(v[1])), int(round(v[2])), int(round(v[3])), v[4], v[5]])
+    if bad:                                       # e.g. one site with beq ~1e4, which the
+        msg = (f"TOPAS gave {bad} reflections a non-finite intensity (NaN or inf): absurd "  # mean
+               f"displacement parameters or a broken structure in the CIF")                  # beq misses
+        conn.execute("UPDATE entries SET status='rejected', reason=?, cell_mass=?, warnings=? "
+                     "WHERE entry_id=?", (msg, mass, json.dumps(warns), row["entry_id"]))
+        drop_str(conn, lib, row)
+        return "rejected"
     conn.execute("DELETE FROM peaks WHERE entry_id = ?", (row["entry_id"],))
+    conn.execute("DELETE FROM merged_peaks WHERE entry_id = ?", (row["entry_id"],))
+    conn.execute("DELETE FROM peak_blobs WHERE entry_id = ?", (row["entry_id"],))
     if not data:
         conn.execute("UPDATE entries SET status='failed', reason=? WHERE entry_id=?",
                      ("no reflections in the simulation range", row["entry_id"]))
@@ -943,14 +1103,44 @@ def store_simulation(conn, lib, inst, row) -> str:
             g["i"] += inten
         else:
             groups.append(dict(d=d, hkl=[f"{h} {k} {l}"], m=m, i=inten))
-    for n, g in enumerate(groups):
-        conn.execute("INSERT INTO peaks (entry_id, idx, d, hkl, m, i_no_scale_pks) VALUES (?,?,?,?,?,?)",
-                     (row["entry_id"], n, g["d"], ";".join(g["hkl"]), g["m"], g["i"]))
-    conn.execute("UPDATE entries SET status='ok', reason=NULL, cell_mass=?, warnings=?, stick_path=NULL "
-                 "WHERE entry_id=?", (mass, json.dumps(warns), row["entry_id"]))
+    tth_max, cut = (st["organic_tth_max"], st["organic_cut_pct"]) if row["organic"] else (None, None)
+    if st["compact"]:
+        refl = np.zeros(len(groups), REFL_DT)
+        refl["d"] = [g["d"] for g in groups]
+        refl["i"] = [g["i"] for g in groups]
+        hkl = np.array([[int(x) for x in g["hkl"][0].split()] for g in groups])
+        refl["h"], refl["k"], refl["l"] = hkl.T
+        refl["m"] = [g["m"] for g in groups]
+        refl, merged = _cut_blob(refl, inst, cut)
+        conn.execute("INSERT INTO peak_blobs VALUES (?,?,?,?,?)",
+                     (row["entry_id"], len(refl), refl.tobytes(), merged.tobytes(), inst["hash"]))
+    else:
+        for n, g in enumerate(groups):
+            conn.execute("INSERT INTO peaks (entry_id, idx, d, hkl, m, i_no_scale_pks) VALUES (?,?,?,?,?,?)",
+                         (row["entry_id"], n, g["d"], ";".join(g["hkl"]), g["m"], g["i"]))
+    conn.execute("UPDATE entries SET status='ok', reason=NULL, cell_mass=?, warnings=?, stick_path=NULL, "
+                 "lines_tth_max=?, lines_cut=? WHERE entry_id=?",
+                 (mass, json.dumps(warns), tth_max, cut, row["entry_id"]))
     drop_str(conn, lib, row)
-    refresh_intensities(conn, row["entry_id"], inst)
+    if not st["compact"]:
+        refresh_intensities(conn, row["entry_id"], inst)
     return "ok"
+
+
+def _cut_blob(refl, inst, cut_pct=None):
+    """(refl, merged) for a blob: the merged peaks for inst, and with cut_pct only the
+    reflections of merged peaks >= cut_pct % of the strongest merged peak (the merged peaks
+    below it dropped too; those kept are as computed from the whole list)."""
+    tth, rel, merged, grp = _merge(refl["d"].astype(float), refl["i"].astype(float), inst)
+    mp = np.array([m[:3] for m in merged], float).reshape(-1, 3)
+    if cut_pct and len(mp):
+        big = mp[:, 2] >= cut_pct / 100 * mp[:, 2].max()
+        refl = refl[(grp >= 0) & big[np.maximum(grp, 0)]]
+        mp = mp[big]
+    out = np.zeros(len(mp), MERGED_DT)
+    if len(mp):
+        out["tth"], out["d"], out["i"] = mp.T
+    return refl, out
 
 
 def drop_str(conn, lib, row):
@@ -997,6 +1187,36 @@ def clean(conn, lib: Path) -> dict:
     return n
 
 
+def pack_cifs(conn, lib: Path) -> dict:
+    """Move loose cif/*.cif into lib/cif.zip (member name = file name), except the CIFs of
+    entries still pending or converted (the build reads them). A file whose member is already in
+    the zip (a copy smcommon.cif_file extracted) is only removed. Appends; safe to re-run."""
+    import zipfile
+    busy = {Path(r[0]).name for r in conn.execute(
+        "SELECT cif_path FROM entries WHERE status IN ('pending', 'converted') AND cif_path IS NOT NULL")}
+    files = sorted((lib / "cif").glob("*.cif"))
+    zpath = lib / sm.CIF_ZIP
+    sm._open_zips.pop(lib, None)
+    out = dict(added=0, removed=0, kept=0, bytes=0)
+    with zipfile.ZipFile(zpath, "a", zipfile.ZIP_DEFLATED) as z:
+        have = set(z.namelist())
+        done = []
+        for p in files:
+            if p.name in busy:
+                out["kept"] += 1
+                continue
+            if p.name not in have:
+                z.write(p, p.name)
+                have.add(p.name)
+                out["added"] += 1
+            done.append(p)
+    for p in done:                     # only after the zip is closed and complete
+        out["bytes"] += p.stat().st_size
+        p.unlink()
+        out["removed"] += 1
+    return out
+
+
 def drop_high_pressure(conn, lib: Path, dry_run=False) -> list:
     """Delete entries recorded above HIGH_PRESSURE_KPA (their CIF, files, peaks), and move their
     COD ids into the high-pressure list of every stored search that holds them, so a later fetch
@@ -1020,21 +1240,27 @@ def drop_high_pressure(conn, lib: Path, dry_run=False) -> list:
     return gone
 
 
-def derived_peaks(d, inten, inst):
-    """The instrument-dependent peaks of one entry, from its raw peaks (d, i_no_scale_pks, in
-    any order): 2-theta at the instrument's Ka1 wavelength (NaN beyond 180 deg), LP-corrected
-    relative intensity (0-100), and merged peaks [(tth, d, intensity, n)] (reflections within
-    merge_fraction x FWHM joined, intensity-weighted position, in 2-theta order)."""
+def relative_intensity(d, inten, inst):
+    """(tth, rel): 2-theta at the instrument's Ka1 wavelength (NaN beyond 180 deg) and the
+    LP-corrected relative intensity (0-100) of each reflection."""
     d, inten = np.asarray(d, float), np.asarray(inten, float)
     tth = sm.d_to_tth(d, inst["wavelength"])
     ok = np.isfinite(tth)
     corr = np.where(ok, inten * sm.lp_factor(np.where(ok, tth, 90.0), inst["mono_deg"], inst["slits"]), 0)
     rel = 100 * corr / corr.max() if corr.max() > 0 else corr
-    sel = np.where(ok & (rel > 0))[0]
-    t = tth[sel[np.argsort(tth[sel])]]
-    w = rel[sel[np.argsort(tth[sel])]]
+    return tth, rel
+
+
+def _merge(d, inten, inst):
+    """derived_peaks plus, per reflection (input order), the index of its merged peak (-1: none)."""
+    tth, rel = relative_intensity(d, inten, inst)
+    grp = np.full(len(tth), -1)
+    sel = np.where(np.isfinite(tth) & (rel > 0))[0]
+    order = sel[np.argsort(tth[sel])]
+    t = tth[order]
+    w = rel[order]
     if not len(t):
-        return tth, rel, []
+        return tth, rel, [], grp
     # a reflection joins the previous one's group when closer than merge_fraction x FWHM at it
     new_grp = np.ones(len(t), bool)
     new_grp[1:] = np.diff(t) >= inst["merge_fraction"] * sm.tchz_fwhm(t[1:], inst["tchz"])
@@ -1044,11 +1270,28 @@ def derived_peaks(d, inten, inst):
     n = np.diff(np.append(starts, len(t)))
     merged = [(float(a), float(inst["wavelength"] / (2 * np.sin(np.radians(a / 2)))), float(b), int(c))
               for a, b, c in zip(tg, sw, n)]
-    return tth, rel, merged
+    grp[order] = np.cumsum(new_grp) - 1
+    return tth, rel, merged, grp
+
+
+def derived_peaks(d, inten, inst):
+    """The instrument-dependent peaks of one entry, from its raw peaks (d, i_no_scale_pks, in
+    any order): 2-theta at the instrument's Ka1 wavelength (NaN beyond 180 deg), LP-corrected
+    relative intensity (0-100), and merged peaks [(tth, d, intensity, n)] (reflections within
+    merge_fraction x FWHM joined, intensity-weighted position, in 2-theta order)."""
+    return _merge(d, inten, inst)[:3]
 
 
 def refresh_intensities(conn, eid, inst):
-    """Store derived_peaks for the library's instrument: peaks.tth, peaks.rel, merged_peaks."""
+    """Store derived_peaks for the library's instrument: peaks.tth, peaks.rel, merged_peaks; for
+    a blob entry its merged peaks (from the reflections it kept; no further cut)."""
+    b = conn.execute("SELECT refl FROM peak_blobs WHERE entry_id = ?", (eid,)).fetchone()
+    if b is not None:
+        refl = np.frombuffer(b[0], REFL_DT)
+        _, merged = _cut_blob(refl, inst)
+        conn.execute("UPDATE peak_blobs SET merged = ?, inst_hash = ? WHERE entry_id = ?",
+                     (merged.tobytes(), inst["hash"], eid))
+        return
     rows = conn.execute("SELECT rowid, d, i_no_scale_pks FROM peaks WHERE entry_id = ? ORDER BY d DESC",
                         (eid,)).fetchall()
     if not rows:
@@ -1068,26 +1311,60 @@ def stored_hash(conn):
     return row[0] if row else None
 
 
+def _chunks(eids):
+    eids = list(eids)
+    return [eids[i:i + SQL_CHUNK] for i in range(0, len(eids), SQL_CHUNK)]
+
+
+def _has_blobs(conn) -> bool:
+    """True when the library has blob entries (read-only connections to older libraries may
+    lack the peak_blobs table altogether)."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'peak_blobs'").fetchone():
+        return False
+    return conn.execute("SELECT 1 FROM peak_blobs LIMIT 1").fetchone() is not None
+
+
+def _blobs(conn, eids, cols="refl"):
+    """{entry_id: (col, ...)} from peak_blobs for those of eids stored as blobs."""
+    out = {}
+    if not _has_blobs(conn):
+        return out
+    cur = conn.cursor()
+    cur.row_factory = None
+    for ch in _chunks(eids):
+        q = ",".join("?" * len(ch))
+        for r in cur.execute(f"SELECT entry_id, {cols} FROM peak_blobs WHERE entry_id IN ({q})", ch):
+            out[r[0]] = r[1:]
+    return out
+
+
 def _raw_peaks(conn, eids):
-    """{entry_id: (d, i_no_scale_pks, rel) arrays, d descending} in one query."""
+    """{entry_id: (d, i_no_scale_pks, rel) arrays, d descending}, entry_id order. rel is the
+    stored value (library instrument) for row entries, None for blob entries."""
     eids = list(eids)
     if not eids:
         return {}
+    out = {}
+    for e, (b,) in _blobs(conn, eids).items():
+        refl = np.frombuffer(b, REFL_DT)
+        out[e] = (refl["d"].astype(float), refl["i"].astype(float), None)
+    rest = [e for e in eids if e not in out]
     cur = conn.cursor()
     cur.row_factory = None                       # plain tuples: sqlite3.Row is slow for 10^6 rows
-    q = ",".join("?" * len(eids))
-    rows = cur.execute(f"SELECT entry_id, d, i_no_scale_pks, rel FROM peaks WHERE entry_id IN ({q}) "
-                       "ORDER BY entry_id, d DESC", eids).fetchall()
-    if not rows:
-        return {}
-    ids = [r[0] for r in rows]
-    vals = np.array([r[1:] for r in rows], dtype=float)
-    out, i0 = {}, 0
-    for i in range(1, len(ids) + 1):
-        if i == len(ids) or ids[i] != ids[i0]:
-            out[ids[i0]] = vals[i0:i].T
-            i0 = i
-    return out
+    for ch in _chunks(rest):
+        q = ",".join("?" * len(ch))
+        rows = cur.execute(f"SELECT entry_id, d, i_no_scale_pks, rel FROM peaks WHERE entry_id IN ({q}) "
+                           "ORDER BY entry_id, d DESC", ch).fetchall()
+        if not rows:
+            continue
+        ids = [r[0] for r in rows]
+        vals = np.array([r[1:] for r in rows], dtype=float)
+        i0 = 0
+        for i in range(1, len(ids) + 1):
+            if i == len(ids) or ids[i] != ids[i0]:
+                out[ids[i0]] = vals[i0:i].T
+                i0 = i
+    return dict(sorted(out.items()))
 
 
 def rel_for(conn, eids, inst):
@@ -1095,36 +1372,97 @@ def rel_for(conn, eids, inst):
     intensity for inst; stored values when the library was computed for inst, else computed
     from the raw peaks (the library is not changed)."""
     raw = _raw_peaks(conn, eids)
-    if stored_hash(conn) == inst["hash"]:
-        return {e: (v[0], v[2]) for e, v in raw.items()}
-    return {e: (v[0], derived_peaks(v[0], v[1], inst)[1]) for e, v in raw.items()}
+    same = stored_hash(conn) == inst["hash"]
+    return {e: (v[0], v[2] if same and v[2] is not None else relative_intensity(v[0], v[1], inst)[1])
+            for e, v in raw.items()}
 
 
 def merged_for(conn, eids, inst):
     """{entry_id: (tth, d, intensity) arrays}: the merged peaks for inst, in 2-theta order; stored
-    when the library was computed for inst, else computed from the raw peaks (library unchanged)."""
+    when computed for inst (merged_peaks rows: the library's instrument; blobs: their own
+    inst_hash), else computed from the raw peaks (library unchanged)."""
     out = {}
+    eids = list(eids)
+    blobs = _blobs(conn, eids, "refl, merged, inst_hash")
+    for e in eids:
+        if e not in blobs:
+            continue
+        refl, merged, h = blobs[e]
+        if h == inst["hash"]:
+            mp = np.frombuffer(merged, MERGED_DT)
+        else:
+            r = np.frombuffer(refl, REFL_DT)
+            mp = _cut_blob(r, inst)[1]
+        if len(mp):
+            out[e] = (mp["tth"].astype(float), mp["d"].astype(float), mp["i"].astype(float))
+    rest = [e for e in eids if e not in blobs]
     if stored_hash(conn) == inst["hash"]:
         cur = conn.cursor()
         cur.row_factory = None
-        for e in eids:
+        for e in rest:
             v = cur.execute("SELECT tth, d, intensity FROM merged_peaks WHERE entry_id = ? ORDER BY tth",
                             (e,)).fetchall()
             if v:
                 out[e] = tuple(np.array(v, dtype=float).T)
         return out
-    for e, v in _raw_peaks(conn, eids).items():
+    for e, v in _raw_peaks(conn, rest).items():
         mp = derived_peaks(v[0], v[1], inst)[2]
         if mp:
             out[e] = tuple(np.array([m[k] for m in mp]) for k in range(3))
     return out
 
 
-def process(conn, lib, inst, batch=100, echo=True):
+def entry_reflections(conn, eid):
+    """One entry's stored reflections, d descending: dict(d, i, hkl, m, rel) with hkl the label
+    strings ('h k l;h k l' for joined reflections in rows, the first only in blobs) and rel the
+    stored relative intensity (None for blobs: compute it with relative_intensity). None if
+    the entry has no reflections."""
+    b = conn.execute("SELECT refl FROM peak_blobs WHERE entry_id = ?", (eid,)).fetchone() \
+        if _has_blobs(conn) else None
+    if b is not None:
+        r = np.frombuffer(b[0], REFL_DT)
+        return dict(d=r["d"].astype(float), i=r["i"].astype(float),
+                    hkl=[f"{h} {k} {l}" for h, k, l in zip(r["h"], r["k"], r["l"])],
+                    m=r["m"].astype(int), rel=None)
+    rows = conn.execute("SELECT d, hkl, m, i_no_scale_pks, rel FROM peaks WHERE entry_id = ? ORDER BY rowid",
+                        (eid,)).fetchall()
+    if not rows:
+        return None
+    return dict(d=np.array([r[0] for r in rows], float), i=np.array([r[3] for r in rows], float),
+                hkl=[r[1] for r in rows], m=np.array([r[2] for r in rows], int),
+                rel=np.array([np.nan if r[4] is None else r[4] for r in rows], float))
+
+
+def compact_library(conn, inst) -> int:
+    """Move every row-stored entry's peaks into a blob (first hkl label kept; no range or cut
+    applied) and set 'compact'. Returns the number moved; VACUUM afterwards to shrink the file."""
+    ids = [r[0] for r in conn.execute("SELECT DISTINCT entry_id FROM peaks")]
+    for k, eid in enumerate(ids, 1):
+        rows = conn.execute("SELECT d, hkl, m, i_no_scale_pks FROM peaks WHERE entry_id = ? ORDER BY d DESC",
+                            (eid,)).fetchall()
+        refl = np.zeros(len(rows), REFL_DT)
+        refl["d"] = [r[0] for r in rows]
+        refl["i"] = [r[3] for r in rows]
+        hkl = np.array([[int(float(x)) for x in r[1].split(";")[0].split()] for r in rows])
+        refl["h"], refl["k"], refl["l"] = hkl.T
+        refl["m"] = [r[2] for r in rows]
+        _, merged = _cut_blob(refl, inst)
+        conn.execute("INSERT OR REPLACE INTO peak_blobs VALUES (?,?,?,?,?)",
+                     (eid, len(refl), refl.tobytes(), merged.tobytes(), inst["hash"]))
+        conn.execute("DELETE FROM peaks WHERE entry_id = ?", (eid,))
+        conn.execute("DELETE FROM merged_peaks WHERE entry_id = ?", (eid,))
+        if k % 500 == 0:
+            conn.commit()
+    set_setting(conn, "compact", 1)
+    conn.commit()
+    return len(ids)
+
+
+def process(conn, lib, inst, batch=100, echo=True, check_syntax=False):
     n = convert_pending(conn, lib)
     if echo and n:
         print(f"Converted {n} pending CIF(s) with cif_to_str.py.")
-    stats = simulate(conn, lib, inst, batch=batch, echo=echo)
+    stats = simulate(conn, lib, inst, batch=batch, echo=echo, check_syntax=check_syntax)
     if echo:
         print(f"Simulation: {stats['ok']} ok, {stats['rejected']} rejected by the mass check, "
               f"{stats['failed']} failed ({stats['runs']} tc.exe runs).")
@@ -1320,10 +1658,11 @@ def export_sticks(conn, eid, out_dir: Path, wavelength=None, min_rel=1.0, inst=N
         raise SystemExit(f"{eid}: not a simulated library entry")
     inst_row = conn.execute("SELECT * FROM instrument WHERE id = 1").fetchone()
     lam = wavelength or inst_row["wavelength"]
-    rows = conn.execute("SELECT * FROM peaks WHERE entry_id = ? ORDER BY d DESC", (eid,)).fetchall()
-    d = np.array([r["d"] for r in rows])
+    ref = entry_reflections(conn, eid)
+    if ref is None:
+        raise SystemExit(f"{eid}: no reflections stored")
+    d, inten = ref["d"], ref["i"]
     tth = sm.d_to_tth(d, lam)
-    inten = np.array([r["i_no_scale_pks"] for r in rows])
     ok = np.isfinite(tth)
     corr = np.where(ok, inten * sm.lp_factor(np.where(ok, tth, 90), inst_row["mono_deg"], inst_row["slits"]), 0)
     rel = 100 * corr / corr.max() if corr.max() > 0 else corr
@@ -1332,11 +1671,11 @@ def export_sticks(conn, eid, out_dir: Path, wavelength=None, min_rel=1.0, inst=N
     lines = [f"# entry_id {eid}", f"# formula {e['formula']}", f"# wavelength {lam}",
              "# intensity I_no_scale_pks", f"# lp_form {inst_row['lp_form']}",
              f"# mono_deg {inst_row['mono_deg']}", f"# slits {inst_row['slits']}"]
-    for r, t, x in zip(rows, tth, rel):
+    for lab, m, dd, ii, t, x in zip(ref["hkl"], ref["m"], d, inten, tth, rel):
         if not np.isfinite(t) or x < min_rel:
             continue
-        h, k, l = r["hkl"].split(";")[0].split()
-        lines.append(f"{h:>3} {k:>3} {l:>3} {r['m']:>3} {r['d']:11.5f} {t:11.5f} {r['i_no_scale_pks']:11.5f}")
+        h, k, l = lab.split(";")[0].split()
+        lines.append(f"{h:>3} {k:>3} {l:>3} {int(m):>3} {dd:11.5f} {t:11.5f} {ii:11.5f}")
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -1391,6 +1730,8 @@ def main(argv=None):
     f.add_argument("--batch", type=int, default=sm.threshold("BATCH"))
     p = sub.add_parser("process")
     p.add_argument("--batch", type=int, default=sm.threshold("BATCH"))
+    p.add_argument("--check-syntax", action="store_true",
+                   help="check_inp_syntax on every batch before tc.exe (slow on large batches)")
     l = sub.add_parser("list")
     l.add_argument("--status")
     l.add_argument("--elements", nargs="*")
@@ -1412,6 +1753,7 @@ def main(argv=None):
     x.add_argument("--wavelength", type=float)
     sub.add_parser("instrument")
     sub.add_parser("clean")
+    sub.add_parser("pack-cifs")
     sub.add_parser("drop-high-pressure").add_argument("--dry-run", action="store_true")
     sub.add_parser("check-adp").add_argument("--dry-run", action="store_true")
     sub.add_parser("rename-stems").add_argument("--dry-run", action="store_true")
@@ -1421,6 +1763,11 @@ def main(argv=None):
     rj.add_argument("--reason", required=True)
     t = sub.add_parser("timing")
     t.add_argument("--n", type=int, default=100)
+    se = sub.add_parser("settings")
+    se.add_argument("--compact", choices=["on", "off"])
+    se.add_argument("--organic-tth-max", help="deg 2-theta (library instrument), or 'none'")
+    se.add_argument("--organic-cut", help="%% of the strongest merged peak, or 'none'")
+    sub.add_parser("compact")
     args = ap.parse_args(argv)
 
     lib = sm.lib_dir(args.lib)
@@ -1429,7 +1776,7 @@ def main(argv=None):
     if args.cmd == "fetch":
         fetch(conn, lib, inst, args)
     elif args.cmd == "process":
-        process(conn, lib, inst, batch=args.batch)
+        process(conn, lib, inst, batch=args.batch, check_syntax=args.check_syntax)
     elif args.cmd == "remove":
         for eid in args.entry_ids:
             if conn.execute("SELECT 1 FROM entries WHERE entry_id = ?", (eid,)).fetchone() is None:
@@ -1489,6 +1836,10 @@ def main(argv=None):
         n = clean(conn, lib)
         print(f"Removed {n['files']} files ({n['bytes'] / 1e6:.1f} MB): stick files, batches/, and the .str "
               "of simulated and rejected entries. Kept cif/, the database and the .str of failed entries.")
+    elif args.cmd == "pack-cifs":
+        n = pack_cifs(conn, lib)
+        print(f"cif.zip: {n['added']} CIFs added, {n['removed']} loose CIFs removed "
+              f"({n['bytes'] / 1e6:.1f} MB freed); kept loose: {n['kept']} of entries not yet simulated.")
     elif args.cmd == "drop-high-pressure":
         gone = drop_high_pressure(conn, lib, args.dry_run)
         for eid, p in gone:
@@ -1530,6 +1881,24 @@ def main(argv=None):
             print(f"{eid}: rejected ({args.reason})")
     elif args.cmd == "timing":
         timing(conn, lib, inst, args.n)
+    elif args.cmd == "settings":
+        num = lambda v: None if v.lower() == "none" else float(v)
+        if args.compact:
+            set_setting(conn, "compact", 1 if args.compact == "on" else None)
+        if args.organic_tth_max:
+            set_setting(conn, "organic_tth_max", num(args.organic_tth_max))
+        if args.organic_cut:
+            set_setting(conn, "organic_cut_pct", num(args.organic_cut))
+        for k, v in get_settings(conn).items():
+            print(f"{k:16} {v}")
+        n_org = conn.execute("SELECT COUNT(*) FROM entries WHERE organic = 1").fetchone()[0]
+        n_blob = conn.execute("SELECT COUNT(*) FROM peak_blobs").fetchone()[0]
+        print(f"organic entries  {n_org}\nblob entries     {n_blob}")
+    elif args.cmd == "compact":
+        n = compact_library(conn, inst)
+        print(f"{n} entries moved to blobs; compact on. Running VACUUM ...", flush=True)
+        conn.execute("VACUUM")
+        print("done.")
 
 
 if __name__ == "__main__":

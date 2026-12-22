@@ -18,19 +18,22 @@ Uses topas-inp-writer's scripts (`cif_to_str.py`, `peak_search.py`, `topas_insta
 ## Setup
 
 - `TOPAS_DIR`: the TOPAS install, with topas-inp-writer's `topasaid_macros.inc` installed.
-- **The library** (`pxrd_library.sqlite`, `cif/`; `str/`, `sticks/`, `batches/` for work in
+- **The library** (`pxrd_library.sqlite`, and the CIFs in `cif/` and/or `cif.zip`, where
+  `library.py pack-cifs` moves finished entries' CIFs; `str/`, `sticks/`, `batches/` for work in
   progress) is the user's own. Its folder is `--lib DIR`, else `$TOPAS_SEARCH_LIB`, else
   `~/topasaid/pxrd_library` (in the user's home folder, never inside the skill, which an update
   replaces). If the user wants another folder, set it for them with `setx TOPAS_SEARCH_LIB DIR`
   (it applies to new shells; pass `--lib DIR` until then). If there is no library yet, offer
   to build one: `fetch` for the user's chemistry (previewed) and `import_cifs.py` for their own
-  CIFs.
+  CIFs. Before the first screen, say which library is used (its folder and number of usable
+  entries). If none is given and none is found, or the user may mean another one, ask: an
+  existing library, or build a new one.
 - **The starter library** (`starter_library/` in this skill: 8 COD entries, ZnO, Al2O3, CaF2,
   rutile, anatase, quartz, ZrO2, SnO2) is only an example, for a one-off test of the skill
   (e.g. topas-inp-writer's `test_examples/quantitative_analysis/CPD-1D.xy`), used where it is
   with `--lib <skill>/starter_library`. It is not the user's library: never `fetch` or
   `import_cifs.py` into it, and never copy it as the start of one.
-- Python with numpy and scipy (plotly and dash for the plotter). If either is missing, offer
+- Python with numpy and scipy (plotly, dash and dash-bootstrap-components for the plotter). If any is missing, offer
   `pip install`.
 - **The instrument is the user's** (see "The instrument" below): give each pattern's radiation
   to the screen with `--instrument`.
@@ -63,6 +66,12 @@ Three things describe the instrument, from three places:
   `I_no_scale_pks` (no LP); intensities and merged peaks for `instrument.toml`'s entry are
   stored too. For any other instrument they are computed in memory for that run (a few seconds
   for the whole library); the library is not changed.
+- **A library may limit organic entries** (C and H in the formula) by its settings
+  (`library.py settings`): e.g. lines only to 70° 2θ at Cu Kα1 (d ≥ 1.34 Å), and only those of
+  merged peaks ≥ 0.5 % of the strongest. Each entry records its own range and cut
+  (`lines_tth_max`, `lines_cut`; empty = full). Above its range an organic entry predicts no
+  lines: it is neither penalised for missing ones nor credited with explaining peaks there.
+  Mention this when an organic phase is a candidate and the pattern goes past the range.
 - `scoring.py` writes the instrument it used into `<stem>_screen.json` (`instrument`, `slits`,
   `wavelength`, `emission`, `mono_deg`, `instrument_file`); `verify.py` uses the same one. The
   verification template must describe the same instrument (its emission, LP and slits): give

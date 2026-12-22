@@ -9,3 +9,6 @@ remain Copyright (c) Alan A. Coelho and are included with permission. They are
 not covered by the MIT License.
 
 CIF files in test_examples/ marked "ICSD-for-WWW" are Copyright FIZ-Karlsruhe.
+
+scripts/topasaid_plotter_assets/ in topas-inp-writer includes Bootstrap 5.3.6 and Bootstrap
+Icons 1.11.3, Copyright (c) The Bootstrap Authors, licensed under the MIT License.

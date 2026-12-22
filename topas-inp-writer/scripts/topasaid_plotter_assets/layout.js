@@ -1,0 +1,33 @@
+/* The plot drawn for its real size, for topasaid_plotter.py. Dash serves this folder
+   (assets_folder) and loads every .css and .js file in it, in name order. */
+
+// The server draws the plot at a size in px (fonts, hkl lanes and peak labels are worked out for
+// it), so it is not stretched here: the page watches the plot area and, once a resize has been
+// still for 0.3 s, sends its size once (the plot_size store); the server redraws at that size
+// (RietApp.fit_window). Nothing is sent during a drag, nor when the size has not changed.
+(function () {
+  var last = null, timer = null;
+  var measure = function (el) {
+    var cs = getComputedStyle(el), ro = document.getElementById('cursor_readout');
+    var w = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    var h = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+            - (ro ? ro.offsetHeight : 0);
+    return {w: Math.floor(w) - 1, h: Math.floor(h) - 1};
+  };
+  var send = function (el) {
+    var s = measure(el);
+    if (s.w < 100 || s.h < 80) { return; }                // hidden, or a window too small to draw in
+    if (last && Math.abs(last.w - s.w) < 3 && Math.abs(last.h - s.h) < 3) { return; }
+    last = s;
+    window.dash_clientside.set_props('plot_size', {data: s});
+  };
+  var start = function () {
+    var el = document.getElementById('plot_area'), dc = window.dash_clientside;
+    if (!el || !window.ResizeObserver || !dc || !dc.set_props) { setTimeout(start, 200); return; }
+    new ResizeObserver(function () {
+      if (timer) { clearTimeout(timer); }
+      timer = setTimeout(function () { timer = null; send(el); }, 300);
+    }).observe(el);
+  };
+  start();
+})();

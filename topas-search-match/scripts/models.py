@@ -188,8 +188,9 @@ def apply_values(block, vals):
 
 
 def first_reflection_tth(conn, eids, lam):
-    dmax = conn.execute(f"SELECT MAX(d) FROM peaks WHERE entry_id IN ({','.join('?' * len(eids))})",
-                        eids).fetchone()[0]
+    import library as L
+    ds = [ref["d"].max() for e in eids if (ref := L.entry_reflections(conn, e)) is not None]
+    dmax = float(max(ds)) if ds else None
     return float(sm.d_to_tth(dmax, lam)) if dmax else None
 
 

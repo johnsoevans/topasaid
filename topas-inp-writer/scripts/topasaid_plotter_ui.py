@@ -1,6 +1,6 @@
-"""Sidebar building blocks and small helpers of topasaid_plotter.py's app (no app state here).
+"""Side-panel building blocks and small helpers of topasaid_plotter.py's app (no app state here).
 
-- Constants the sections share: CONTROLS (one sidebar control per DEFAULTS key), file types for
+- Constants the sections share: CONTROLS (one panel control per DEFAULTS key), file types for
   the dialogs, styles (HEAD, GREY, SMALL, WIDE), ASSETS (the page's JavaScript and CSS).
 - The file dialogs (ask_open_paths, ask_save_path): Tk in a child process.
 - Widgets (_radio, _num, _text, _dropdown, _row, _dim, _section, _note, _colour, ...) and row
@@ -14,11 +14,11 @@ import sys
 import threading
 import time
 
+import dash_bootstrap_components as dbc
 from dash import dcc, html, no_update
 
 from read_riet import FIT_EXT, fnum
-from topasaid_plotter_figure import DEFAULTS, PRESETS, to_hex
-from topasaid_plotter_trends import uses_phases
+from topasaid_plotter_figure import DEFAULTS, is_on, PRESETS, to_hex
 from plot_library import lib_specs, PEAKS_SUFFIX, STICK_EXTS
 
 
@@ -34,13 +34,14 @@ RESCAN_SETTLE_S = 2        # ... and a new file joins once unchanged this long (
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "topasaid_plotter_assets")
 MULTI_VIEWS = ("overlay", "waterfall", "surface", "trends")   # views drawn by MultiFigureBuilder
 LIB_SEL_KEYS = ("lib_on", "lib_scale", "lib_color")   # set by the per-entry tick, scale and colour boxes
-CONTROLS = [k for k in DEFAULTS if k != "zoom" and k not in LIB_SEL_KEYS]   # one sidebar control each
+CONTROLS = [k for k in DEFAULTS if k != "zoom" and k not in LIB_SEL_KEYS]   # one panel control each
 STYLE_KEYS = list(PRESETS["screen"].keys())
 FONTS = ["Arial", "Helvetica", "Calibri", "Segoe UI", "Times New Roman", "Georgia",
          "Courier New", "DejaVu Sans"]
 OPEN_TYPES = [("Fits and patterns", "*.inp *" + FIT_EXT + " *.xy *.xye *.raw"),
               ("Peak lists", "*" + PEAKS_SUFFIX),
-              ("Stick files", " ".join("*" + e for e in STICK_EXTS)), ("All files", "*.*")]
+              ("Stick files", " ".join("*" + e for e in STICK_EXTS)), ("TopasAId sessions", "*.zip"),
+              ("All files", "*.*")]
 PEAK_TYPES = [("Peak lists", "*" + PEAKS_SUFFIX), ("Text files", "*.txt *.dat *.pks"), ("All files", "*.*")]
 _DIALOG = threading.Lock()
 HITS_HINT = "search above then pick match here to add"
@@ -170,37 +171,73 @@ def colour_pair(text, picked, from_picker):
 
 
 # --------------------------------------------------------------------------
-# Sidebar widgets
+# Panel widgets (Dash Bootstrap Components; their look is in plotter.css)
 # --------------------------------------------------------------------------
 HEAD = {"fontWeight": 600, "marginTop": "8px", "display": "block"}
 SMALL = {"fontSize": "12px"}
 GREY = {"color": "var(--rp-grey, #666)", **SMALL}
 NARROW = "62px"                          # two number boxes on one row
-WIDE = "178px"                           # a drop-down or text box beside a label
+WIDE = "100%"                            # a drop-down or text box beside a label: the rest of the row
 COLOUR_KEYS = ("obs_color", "calc_color", "diff_color", "bkg_color", "frame_color")
+TIP_DELAY = {"show": 500, "hide": 0}
 
 
 def _radio(id_, opts, val):
-    return dcc.RadioItems(id=id_, options=[{"label": l, "value": v} for v, l in opts], value=val,
-                          inline=True, inputStyle={"marginRight": "3px", "marginLeft": "8px"})
+    """A choice of a few: a small segmented button group (dbc.RadioItems; the value as before)."""
+    return dbc.RadioItems(id=id_, options=[{"label": l, "value": v} for v, l in opts], value=val,
+                          className="btn-group btn-group-sm rp-seg", inputClassName="btn-check",
+                          labelClassName="btn btn-outline-secondary", labelCheckedClassName="active")
 
 
-def _num(id_, val, step=0.1, w="70px"):
-    return dcc.Input(id=id_, type="number", value=val, step=step, debounce=True, style={"width": w})
+def _num(id_, val, step=0.1, w="70px", unit=None, before=None, **kw):
+    """A number box; with unit (after) or before (a word in front): a dbc.InputGroup."""
+    box = dbc.Input(id=id_, type="number", value=val, step=step, debounce=True, size="sm",
+                    style=None if unit or before else {"width": w}, **kw)
+    if not (unit or before):
+        return box
+    return dbc.InputGroup(([dbc.InputGroupText(before)] if before else []) + [box]
+                          + ([dbc.InputGroupText(unit)] if unit else []), size="sm", className="rp-ig",
+                          style={"width": w})
 
 
 def _text(id_, val, w=WIDE, **kw):
-    return dcc.Input(id=id_, value=val, debounce=True, style={"width": w}, **kw)
+    return dbc.Input(id=id_, value=val, debounce=kw.pop("debounce", True), size="sm", style={"width": w}, **kw)
 
 
 def _dropdown(id_, val, options):
-    return dcc.Dropdown(id=id_, clearable=False, value=val, options=options,
-                        style={"width": WIDE, "display": "inline-block"})
+    return dcc.Dropdown(id=id_, clearable=False, value=val, options=options, className="rp-dd")
 
 
-def _row(label, comp):
-    return html.Div([html.Span(label, style={"display": "inline-block", "width": "120px"}), comp],
-                    style={"margin": "3px 0"})
+def _row(label, comp, stack=False):
+    """A labelled row: the label in a narrow column and the control beside it, or (stack) above it."""
+    return html.Div([html.Label(label, className="rp-lab"), comp], className="rp-row rp-stack" if stack else "rp-row")
+
+
+def _tick(id_, label, value):
+    """An on/off setting: a tick box, value True/False (is_on reads old ["on"] values too)."""
+    return dbc.Checkbox(id=id_, label=label, value=is_on(value), className="rp-tick")
+
+
+def _check(id_, label, value):
+    """A tick box for an option a button uses: value ["on"] / [] as before."""
+    return dbc.Checklist(id=id_, options=[{"label": label, "value": "on"}], value=_checked(value),
+                         className="rp-check")
+
+
+def _btn(text, id_, primary=False, **kw):
+    """A small button: the panel's main one solid (primary), the others outlined."""
+    return dbc.Button(text, id=id_, size="sm", color="primary" if primary else "secondary",
+                      outline=not primary, **kw)
+
+
+def _tip(target, text):
+    """A hover text for the control with id target (a long one, beside it)."""
+    return dbc.Tooltip(text, target=target, placement="right", delay=TIP_DELAY, className="rp-tip")
+
+
+def _bar(*children, cls="", **kw):
+    """Controls side by side on one line, wrapping when the panel is too narrow."""
+    return html.Div(list(children), className=("rp-bar " + cls).strip(), **kw)
 
 
 def _dim(key, *children):
@@ -217,6 +254,7 @@ def active_in(s, view):
     ticks = (O or W or F) and mt != "off" and (mt != "auto" or W)
     lab = s.get("mp_labels", "auto")
     calc = (O or W) and s.get("mp_show") == "calc"
+    from topasaid_plotter_trends import uses_phases     # here: that module imports this one
     phase_trend = T and uses_phases(s)
     return {
         "xunit": not T, "yscale": not T, "auto_y": S or O or W, "obs": S or O or W, "bkg": not T,
@@ -232,33 +270,21 @@ def active_in(s, view):
     }
 
 
-# where a greyed-out control does its job instead (dim_state's hover text)
-DIM_HINT = {
-    "ph_show": "; in overlay, waterfall and surface use hkl ticks under Multiple pattern options",
-    "ph_rows": "; set hkl ticks under Multiple pattern options to use them here",
-    "st_ticks": "; set hkl ticks under Multiple pattern options to use them here",
-    "show": "; Multiple pattern options set what overlay and waterfall draw",
-    "c_obs": "; Multiple pattern options' Colours set the pattern colours",
-    "tr": "; pick trends under View (top) to use them",
-}
+def _sub(text, step=None):
+    """A group heading inside a panel: small capitals over a line; step: a number in a circle in
+    front, for a panel whose groups are steps done in turn (Search match)."""
+    return html.Div(([html.Span(str(step), className="rp-step-no")] if step else []) + [text], className="rp-sub")
 
 
-def _sub(text):
-    """A group heading inside a sidebar section."""
-    return html.Div(text, style={"margin": "7px 0 1px", "fontWeight": "600", "color": "var(--rp-sub, #444)"})
-
-
-def _note(text):
-    return html.Div(text, style=GREY)
+def _note(text, **kw):
+    return html.Div(text, className="rp-note", **kw)
 
 
 def _colour(id_, val):
     """A colour box (#hex or a name) and the browser's colour picker beside it, kept in step."""
-    return html.Div([_text(id_, val, "110px"),
-                     dcc.Input(id=id_ + "_pick", type="color", value=to_hex(val, "#000000"), debounce=0.4,
-                               style={"width": "34px", "height": "22px", "padding": "0", "marginLeft": "4px",
-                                      "verticalAlign": "middle", "border": "none"})],
-                    style={"display": "inline-block"})
+    return dbc.InputGroup([dbc.Input(id=id_, value=val, debounce=True, size="sm"),
+                           dcc.Input(id=id_ + "_pick", type="color", value=to_hex(val, "#000000"), debounce=0.4,
+                                     className="rp-pick")], size="sm", className="rp-ig", style={"width": "150px"})
 
 
 def pattern_box_style(n):
@@ -278,12 +304,30 @@ def load_status(msgs):
 
 
 def _arrow(id_, text, tip):
-    return html.Button(text, id=id_, title=tip, style={"padding": "0 7px"})
+    """A step button (◀ ▶ |◀ ▶|): a chevron icon."""
+    icon = {"◀": "chevron-left", "▶": "chevron-right", "|◀": "chevron-bar-left", "▶|": "chevron-bar-right"}[text]
+    return dbc.Button(html.I(className="bi bi-" + icon), id=id_, title=tip, size="sm", color="secondary",
+                      outline=True, className="rp-arrow")
 
 
-def _section(title, children, open=False, **kw):     # noqa: A002 - Details' own name
-    """A collapsible sidebar section, closed at start unless open."""
-    return html.Details(open=open, children=[html.Summary(html.B(title))] + children, **kw)
+def _section(children, **kw):
+    """A side panel's body (its title and place come from PANELS)."""
+    return html.Div(children=children, **kw)
+
+
+# The side panels, in the rail's order: (key, title, Bootstrap icon, pinned to the bottom). The
+# panel's div is panel_<key>, its rail button rail_<key>; RietApp.page() builds them all at start
+# and tplot.panel (callbacks.js) shows one at a time.
+PANELS = [("files", "Open / import", "folder2-open", False), ("display", "Display", "sliders", False),
+          ("multi", "Multiple patterns", "water", False), ("peaks", "Peak search", "activity", False),
+          ("search", "Search match", "search", False), ("phases", "Rietveld phases", "gem", False),
+          ("trends", "Trends", "graph-up-arrow", False), ("save", "Save / Export", "floppy", False),
+          ("rietveld", "Run Rietveld", "play-circle", True), ("style", "Style settings", "palette", True)]
+PANEL_KEYS = [k for k, *_ in PANELS]
+# the message elements the status area shows (newest first; each keeps its own latest message)
+STATUS_SOURCES = ["status", "lib_status", "pk_status", "export_status", "write_status", "rr_status", "tr_status"]
+STOP_ROUND_T = ("end after the round going on: the phases picked so far are kept (ticked, best first, with "
+                "scores) as if Rounds had been that number; the wide-cell pass is skipped")
 
 
 def _checked(v):
@@ -336,31 +380,25 @@ LIST_BOX = {"maxHeight": "240px", "minHeight": "20px", "overflowY": "auto", "mar
             "border": "1px solid var(--rp-line, #ddd)", "padding": "2px 4px", "fontSize": "12px"}
 
 
-def theme_class(st):
-    """The app root's class: 'dark' for the dark theme (plotter.css), else none."""
-    return "dark" if st.get("theme") == "dark" else ""
+def ends_style(n):
+    """The |◀ ▶| buttons (show_first, show_last: the ends of the pattern list): shown when the list
+    has two or more patterns."""
+    return {} if n > 1 else {"display": "none"}
 
 
-def show_box_style(view, n):
-    """Show first / Show last: in the single view with two or more patterns in the list."""
-    on = (view or "single") == "single" and n > 1
-    return {"display": "flex" if on else "none", "gap": "4px", "marginTop": "4px"}
+VIEWS = [("single", "Single"), ("overlay", "Overlay"), ("waterfall", "Waterfall"), ("surface", "Surface"),
+         ("trends", "Trends")]
 
 
-def view_box_style(n):
-    """The View row is shown when there are two or more patterns to compare, or none (nothing open:
-    trends from a results file); hidden with a single pattern."""
-    return {"display": "none" if n == 1 else "block"}
+def view_options(n):
+    """The View buttons. With a single pattern Overlay, Waterfall and Surface are greyed out
+    (there is nothing to compare)."""
+    return [{"label": label, "value": v, "disabled": n == 1 and v in ("overlay", "waterfall", "surface")}
+            for v, label in VIEWS]
 
 
 MANUAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "docs",
                       "topasaid_plotter_manual.md")
-HELP_STYLE = {"display": "block", "width": "460px", "minWidth": "460px", "padding": "10px 14px",
-              "overflowY": "auto", "height": "96vh", "borderLeft": "1px solid var(--rp-line, #ddd)",
-              "fontFamily": "Segoe UI, Arial", "fontSize": "13px"}
-HELP_STYLE_HIDDEN = dict(HELP_STYLE, display="none")
-
-
 def manual_text():
     """The user manual (docs/topasaid_plotter_manual.md in the skill), or a note if it is missing."""
     try:

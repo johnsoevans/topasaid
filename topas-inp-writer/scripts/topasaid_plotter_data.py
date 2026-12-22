@@ -16,7 +16,8 @@ import re
 from read_riet import find_outputs, FIT_EXT, Pattern, riet_header, xdd_files
 from read_pattern import header_wavelength
 from topasaid_plotter_figure import DEFAULTS
-from plot_library import is_tick_file, lib_specs, lib_wavelength, LibPhase, load_lib_file
+from plot_library import (default_lib_dir, is_tick_file, LIB_DEFAULT_KEY, lib_specs, lib_wavelength, LibPhase,
+                          load_lib_file, USER_DEFAULTS)
 
 
 # --------------------------------------------------------------------------
@@ -327,7 +328,6 @@ def settings_path(inp):
     return os.path.splitext(os.path.abspath(inp))[0] + "_rplot.json"
 
 
-USER_DEFAULTS = os.path.join(os.path.expanduser("~"), ".topas_rplot_defaults.json")
 # settings that belong to one refinement and never go into the user-wide defaults
 INP_ONLY_KEYS = {"pattern", "phases", "view", "colors", "zoom", "title", "xlabel", "ylabel",
                  "lib_ids", "lib_min_rel", "lib_dir", "lib_show", "pk_show", "lib_mode", "lib_dash", "lib_on", "lib_scale", "lib_color", "lib_pos"}
@@ -346,8 +346,14 @@ def load_settings(inp, extra=None):
 
 
 def save_user_defaults(st):
+    """Save as my defaults: the style and display settings (the default library folder,
+    saved by Set as default, stays)."""
+    out = {k: st.get(k) for k in DEFAULTS if k not in INP_ONLY_KEYS}
+    lib = default_lib_dir()
+    if lib:
+        out[LIB_DEFAULT_KEY] = lib
     with open(USER_DEFAULTS, "w", encoding="utf-8") as fh:
-        json.dump({k: st.get(k) for k in DEFAULTS if k not in INP_ONLY_KEYS}, fh, indent=1)
+        json.dump(out, fh, indent=1)
 
 
 def save_settings(inp, st):
