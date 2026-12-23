@@ -131,10 +131,9 @@ DEFAULTS = dict(
     lib_min_rel=1.0,         # library sticks below this % of the strongest are not drawn/exported
     lib_dir="",              # library folder (blank = $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)
     lib_show=True,           # draw the library entries and stick files (Search match)
-    pk_show=True,            # draw the peak lists (Peak search)
     pk_labels=True,          # write each peak list's positions at the top of its sticks
     lib_mode="sticks",       # sticks (main panel) | lanes (hkl tick lanes) | both
-    lib_dash="solid",        # line style of the library sticks and lanes: solid | dash
+    lib_dash="solid",        # line style of the library sticks (not lanes): solid | dash
     lib_on=[],               # ticked library entries (always drawn)
     lib_scale={},            # ticked entry -> height factor on its automatic scale (absent = 1)
     lib_color={},            # entry -> colour picked in the entries list (absent = lib_colors' palette)
@@ -164,6 +163,10 @@ DEFAULTS = dict(
                              # distinct colours) | same (the pattern's colour)
     mp_palette="auto",       # auto (distinct while they last, then viridis) | categorical | a series
                              # palette of MP_SERIES: viridis | cividis | plasma | blues | greys
+    mp_focus=False,          # "grey all but shown and selected": overlay / waterfall: the shown pattern and
+                             # the rows selected in the list (2+) in Style's Observed and Calculated
+                             # colours, none thicker, the rest pale grey (MP_FOCUS); surface: the shown
+                             # and selected rows in the palette, the rest on a dull grey scale
     mp_ticks="off",          # hkl ticks: off | auto (each in waterfall, off in overlay / surface) |
                              # current (the shown pattern's phases, lanes under the plot) |
                              # each (waterfall: every pattern's, under its own baseline)
@@ -638,7 +641,11 @@ class PlotBase:
             legend=legend_layout(st.get("legend_pos", "top-right"), self.lfont,
                                  setting(st, "legend_len_pt") * PT2PX, self.dark),
             margin=dict(l=10, r=10 + right, t=10 + (self.tfont["size"] * 1.8 if st.get("title") else 0), b=10),
-            hovermode="closest", shapes=self.shapes, annotations=self.annotations,
+            # bars: the sticks' hover areas (_refl_marks); a curve's points win the hover over a bar
+            # within hoverdistance, and a stick under a matched peak has the peak's flanks a few px
+            # away, so the distance is small (20, Plotly's default: the curve won along the whole stick)
+            hovermode="closest", barmode="overlay", hoverdistance=HOVER_PX,
+            shapes=self.shapes, annotations=self.annotations,
             plot_bgcolor=self.bg, paper_bgcolor=self.bg,
         )
         if self.dark:       # simple_white's axis lines and hover boxes are dark-on-white
@@ -666,10 +673,10 @@ class FigureBuilder(PlotBase):
         super().__init__(st, "native" if pat.axis == "other" else st.get("xunit", "native"), thin)
         set_bkg_estimate(pat, st)
         self.show = set(st.get("show") or [])
-        show_lib, show_pk = is_on(st.get("lib_show", ["on"])), is_on(st.get("pk_show", ["on"]))
-        self.lib = ([lp.placed(pat) for lp in lib_shown(ds.library(st), st)
-                     if (show_pk if getattr(lp, "peaks", False) else show_lib)]
-                    if (show_lib or show_pk) and lib_specs(st) else [])
+        # the entries list's ticked rows and its highlighted one (peak lists too); 'show the entries'
+        # hides them all
+        self.lib = ([lp.placed(pat) for lp in lib_shown(ds.library(st), st)]
+                    if is_on(st.get("lib_show", ["on"])) and lib_specs(st) else [])
         on, by_view = set(st.get("lib_on") or []), pat.has_obs and setting(st, "lib_view_pct") > 0
         for lp in self.lib:
             lp.ticked = lp.spec in on
@@ -784,7 +791,7 @@ class FigureBuilder(PlotBase):
 
     @property
     def lib_dash(self):
-        """Plotly dash of the library sticks, lanes and legend lines (None = solid)."""
+        """Plotly dash of the library sticks and legend lines (None = solid); lanes stay solid."""
         return LIB_DASH if self.st.get("lib_dash") == "dash" else None
 
     def lib_idx(self, lp, xs):
@@ -916,14 +923,29 @@ class FigureBuilder(PlotBase):
                 f"<br>{xname} = {ph.xo[j]:.4f}<br>I = {ph.I[j]:.4g}" for j in idx]
 
     def _refl_marks(self, ph, idx, x, y0, y1, width, row, hover_y, dash=None):
-        """Vertical marks for reflections idx of ph, plus invisible markers carrying the hkl hover."""
+        """Vertical marks for reflections idx of ph, carrying the hkl hover along their whole
+        length: an invisible bar under each mark, STICK_HOVER_PX wide (hovermode 'closest' hovers
+        a bar anywhere inside it; a line only at its points). A mark with no foot (y0 not finite:
+        zero counts on a log axis) has its hover at hover_y, an invisible marker."""
         col = self.cmap[ph.name]
         lx, ly = segments(x, y0, y1)
         self.add(row=row, x=lx, y=ly, mode="lines", line=dict(color=col, width=width, dash=dash),
                  legendgroup=ph.name, hoverinfo="skip")
-        self.add(row=row, x=x, y=hover_y, mode="markers", legendgroup=ph.name,
-                 marker=dict(color=col, size=max(self.ms * 2, 6), opacity=0.0),
-                 text=self.refl_text(ph, idx), hovertemplate="%{text}<extra></extra>")
+        text = np.array(self.refl_text(ph, idx), dtype=object)
+        x, y0, y1, hover_y = (np.asarray(v, dtype=float) for v in (x, y0, y1, hover_y))
+        bar = np.isfinite(y0) & np.isfinite(y1)
+        if bar.any():
+            span = abs(self.xr[1] - self.xr[0]) or 1.0
+            self.fig.add_trace(go.Bar(
+                x=x[bar], y=(y1 - y0)[bar], base=y0[bar], width=STICK_HOVER_PX * span / max(self.W * 0.85, 200.0),
+                marker=dict(color=col, opacity=0.0, line=dict(width=0)), showlegend=False,
+                legendgroup=ph.name, text=text[bar], textposition="none",
+                hovertemplate="%{text}<extra></extra>"), row=row, col=1)
+        tip = ~bar & np.isfinite(hover_y)
+        if tip.any():
+            self.add(row=row, x=x[tip], y=hover_y[tip], mode="markers", legendgroup=ph.name,
+                     marker=dict(color=col, size=max(self.ms * 2, 6), opacity=0.0),
+                     text=text[tip], hovertemplate="%{text}<extra></extra>")
         self.drawn[ph.name] = col
 
     def _sticks(self):
@@ -1102,7 +1124,7 @@ class FigureBuilder(PlotBase):
         for i, lp in enumerate(self.lib_drawn if self.lib_lanes else []):   # below the refined lanes
             xs = self.conv_refl(lp)
             lane = 0 if self.lib_lanes == 1 else self.lib_lanes - 1 - i      # one lane: all entries in it
-            self._lane(lp, self.lib_idx(lp, xs), xs, lane, r, w, dash=self.lib_dash)
+            self._lane(lp, self.lib_idx(lp, xs), xs, lane, r, w)     # lanes stay solid
         self.fig.update_yaxes(range=[0, n], row=r, col=1)
 
     def _difference(self):
@@ -1303,7 +1325,9 @@ def build_figure(ds, st, thin=True):
     return FigureBuilder(ds, with_title(ds, st), thin).build()
 
 
-# dashed library sticks and lanes (lib_dash): short dashes, small gaps (Plotly's "dash" is 9px,9px)
+# dashed library sticks (lib_dash): short dashes, small gaps (Plotly's "dash" is 9px,9px)
+STICK_HOVER_PX = 6             # width of a stick's (invisible) hover area, px (_refl_marks)
+HOVER_PX = 5                   # layout hoverdistance: how near a curve's point the mouse must be
 LIB_DASH_PX = (4, 2)
 LIB_DASH = f"{LIB_DASH_PX[0]}px,{LIB_DASH_PX[1]}px"
 
@@ -1336,6 +1360,10 @@ def outline_for(scale):
 # dark theme: the dark ends vanish on a dark background, so each series runs from its light end
 MP_SERIES_DARK = {"viridis": ("Viridis", 0.2, 1.0), "cividis": ("Cividis", 0.25, 1.0),
                   "plasma": ("Plasma", 0.2, 1.0), "blues": ("Blues", 0.25, 0.7), "greys": ("Greys", 0.0, 0.55)}
+# "grey all but shown and selected" (mp_focus): the other patterns in pale greys, so the shown and
+# selected ones stand out (overlay, waterfall; surface uses a dull grey scale of its own)
+MP_FOCUS = {"greys": ("Greys", 0.6, 0.35)}
+MP_FOCUS_DARK = {"greys": ("Greys", 0.45, 0.65)}
 MP_PALETTES = [("auto", "auto: distinct, a series above 9-10"), ("categorical", "distinct"),
                ("viridis", "series: viridis (purple-green)"),
                ("cividis", "series: cividis (blue-yellow, colour-blind safe)"),
@@ -1343,10 +1371,11 @@ MP_PALETTES = [("auto", "auto: distinct, a series above 9-10"), ("categorical", 
                ("blues", "series: blues (dark-light)"), ("greys", "series: greys (black-grey)")]
 
 
-def mp_colors(n, mode, no_red=False, dark=False):
+def mp_colors(n, mode, no_red=False, dark=False, focus=False):
     """n line colours: the plot's own distinct colours (without red when Ycalc is drawn red), or a
-    series palette (MP_SERIES; auto: distinct while they last, then viridis). dark: the dark
-    theme's versions (theme_color, MP_SERIES_DARK)."""
+    series palette (MP_SERIES; auto: distinct while they last, then viridis). dark: the dark theme's
+    versions (theme_color, MP_SERIES_DARK). focus: greys run paler (MP_FOCUS: the patterns "grey all
+    but shown and selected" greys)."""
     if n <= 0:
         return []
     cats = [c for c in MP_COLORS if not (no_red and c == CALC_COLOR)]
@@ -1354,6 +1383,8 @@ def mp_colors(n, mode, no_red=False, dark=False):
         return [theme_color(cats[i % len(cats)], dark) for i in range(n)]
     from plotly.colors import sample_colorscale
     series = MP_SERIES_DARK if dark else MP_SERIES
+    if focus:
+        series = dict(series, **(MP_FOCUS_DARK if dark else MP_FOCUS))
     scale, a, b = series.get(mode, series["viridis"])          # 'sequential' (old) = viridis
     return sample_colorscale(scale, [a + (b - a) * i / max(n - 1, 1) for i in range(n)])
 
@@ -1415,6 +1446,7 @@ class MultiFigureBuilder(PlotBase):
         self.ph_off = (set() if sel is None or cur is None
                        else {ph.name for ph in cur["pat"].phases} - set(sel))
         self.trace_keys = {}                    # figure trace index -> item 'key' (click to pick)
+        self.map_n = 1                          # surface: map traces (2: grey, then the coloured rows)
 
     def curves(self):
         """Per item: X shown, Yobs (and Ycalc) in counts after subtraction, normalisation, scale and
@@ -1489,12 +1521,27 @@ class MultiFigureBuilder(PlotBase):
         n = len(curves)
         calc_red = st.get("mp_calc", "red") == "red"
         shows_calc = any(c["calc"] is not None for c in curves)
-        self.colors = colors = mp_colors(n, st.get("mp_palette", "auto"), no_red=calc_red and shows_calc,
-                                         dark=self.dark)
+        focus = is_on(st.get("mp_focus")) and n > 1
+        c_calc = self.tc(to_hex(st.get("calc_color"), CALC_COLOR))
+        hi = set()
+        if focus:
+            # "grey all but shown and selected" (mp_focus): the shown pattern and the rows selected in
+            # the list (two or more; one is just the row clicked) drawn as in the single view: Yobs in
+            # Style's Observed colour (or the colour picked for the row), Ycalc in its Calculated colour;
+            # every other pattern pale grey (or its picked colour), Ycalc too. No thicker line: the
+            # colours mark them
+            picked = [i for i, c in enumerate(curves) if c.get("picked")]
+            hi = set(picked if len(picked) > 1 else []) | {i for i, c in enumerate(curves) if c["current"]}
+            colors = mp_colors(n, "greys", dark=self.dark, focus=True)
+            c_obs = self.tc(to_hex(st.get("obs_color"), OBS_COLOR))
+            for i in hi:
+                colors[i] = c_obs
+        else:
+            colors = mp_colors(n, st.get("mp_palette", "auto"), no_red=calc_red and shows_calc, dark=self.dark)
+        self.colors = colors
         for i, c in enumerate(curves):              # a colour picked in the pattern list wins
             if c.get("color"):
                 colors[i] = c["color"]
-        c_calc = self.tc(to_hex(st.get("calc_color"), CALC_COLOR))
         # hkl ticks: 'current' = lanes under the plot for the current pattern; 'each' = waterfall only
         tick_mode = st.get("mp_ticks", "auto")
         if tick_mode == "auto":
@@ -1548,13 +1595,14 @@ class MultiFigureBuilder(PlotBase):
                 self.xr = xr = [xr[0] + min(0.0, top * xstep), xr[1] + max(0.0, top * xstep)]
         om, ms = st.get("obs_mode", "line"), self.ms
         self.view_y, legend = [], []
-        order = [i for i, c in enumerate(curves) if not c["current"]] + \
-                [i for i, c in enumerate(curves) if c["current"]]       # the current one on top
+        # drawn last, on top: the highlighted patterns (mp_focus), then the current one
+        rank = lambda i: (2 if curves[i]["current"] else 1 if i in hi else 0)          # noqa: E731
+        order = sorted(range(n), key=rank)
         levels = {}                                 # trace index -> waterfall level (the drag moves it)
         for i in order:
             n0 = len(fig.data)
             c, col = curves[i], colors[i]
-            thick = 2.2 if c["current"] and n > 1 else 1.0
+            thick = 2.2 if c["current"] and n > 1 and not focus else 1.0
             width = self.lw * thick
             hov = f"{c['label']}<br>{self.hov_x} %{{x:.4f}}<extra></extra>"
             parts = []
@@ -1568,7 +1616,8 @@ class MultiFigureBuilder(PlotBase):
                     kw = dict(mode="lines", line=dict(color=col, width=width))
                 parts.append((c["obs"], kw))
             if c["calc"] is not None:
-                parts.append((c["calc"], dict(mode="lines", line=dict(color=c_calc if calc_red else col,
+                red = i in hi if focus else calc_red
+                parts.append((c["calc"], dict(mode="lines", line=dict(color=c_calc if red else col,
                                                                       width=width))))
             sh = self.pos[i] * xstep
             X = c["X"] + sh if sh else c["X"]
@@ -1613,7 +1662,8 @@ class MultiFigureBuilder(PlotBase):
             for i, c, col in legend:
                 fig.add_trace(go.Scatter(x=[None], y=[None], name=c["label"], legendrank=1000 - i if self.waterfall
                                          else i, showlegend=True, hoverinfo="skip", mode="lines",
-                                         line=dict(color=col, width=w * (2.2 if c["current"] and n > 1 else 1))),
+                                         line=dict(color=col, width=w * (2.2 if c["current"] and n > 1
+                                                                         and not focus else 1))),
                               row=1, col=1)
         elif self.labels == "end":                  # in the right margin, level with each baseline
             for i, c, col in legend:
@@ -1807,10 +1857,36 @@ class MultiFigureBuilder(PlotBase):
             lo_e, hi_e = np.array([-0.5]), np.array([0.5])
         self.row_y = ys                              # the app's zoom picks rows by these
         what = self.var_title if by_var else "pattern"
-        fig.add_trace(go.Heatmap(x=grid, y=ys, z=z, colorscale=scale, colorbar=cb,
-                                 zsmooth=False, hoverongaps=False, customdata=None,
-                                 hovertemplate=f"{what} %{{y:.4g}}<br>{self.hov_x} %{{x:.4f}}"
-                                               "<br>%{z:.4g}<extra></extra>"), row=mrow, col=1)
+        hov = f"{what} %{{y:.4g}}<br>{self.hov_x} %{{x:.4f}}<br>%{{z:.4g}}<extra></extra>"
+        # "grey all but shown" (mp_focus): every row on a dull grey scale, then the shown row and the
+        # rows selected in the list (two or more) drawn again on top in the palette, on the same z range.
+        # The second map holds only those rows (bounds given as edges, one blank row per gap), so it
+        # costs their size, not the map's
+        hi = []
+        if is_on(st.get("mp_focus")) and n > 1:
+            picked = [i for i, c in enumerate(curves) if c.get("picked")]
+            hi = sorted(set((picked if len(picked) > 1 else []) + ([cur_i] if cur_i is not None else [])))
+        if hi:
+            zr = [float(np.nanmin(fin)), float(np.nanmax(fin))] if fin.size else [0.0, 1.0]
+            dull = ([[0, "#26282c"], [1, "#a8a8a8"]] if self.dark else [[0, "#f4f4f4"], [1, "#5a5a5a"]])
+            fig.add_trace(go.Heatmap(x=grid, y=ys, z=z, colorscale=dull, showscale=False, zmin=zr[0], zmax=zr[1],
+                                     zsmooth=False, hoverongaps=False, hovertemplate=hov), row=mrow, col=1)
+            edges, rows, prev = [float(lo_e[hi[0]])], [], None
+            for i in hi:
+                if prev is not None and i != prev + 1:       # a gap: one blank row from the last edge to this row
+                    rows.append(np.full(len(grid), np.nan))
+                    edges.append(float(lo_e[i]))
+                rows.append(z[i])
+                edges.append(float(hi_e[i]))
+                prev = i
+            fig.add_trace(go.Heatmap(x=grid, y=edges, z=np.array(rows), colorscale=scale, colorbar=cb,
+                                     zmin=zr[0], zmax=zr[1], zsmooth=False, hoverongaps=False, hovertemplate=hov),
+                          row=mrow, col=1)
+            self.map_n = 2
+        else:
+            fig.add_trace(go.Heatmap(x=grid, y=ys, z=z, colorscale=scale, colorbar=cb,
+                                     zsmooth=False, hoverongaps=False, customdata=None, hovertemplate=hov),
+                          row=mrow, col=1)
         yref = "y2" if n_lanes else "y"
         if st.get("mp_shade", "off") == "on":       # rows with a picked colour: a see-through band
             alpha = min(max(fnum(st.get("mp_shade_alpha")) or 0.0, 0.0), 1.0)

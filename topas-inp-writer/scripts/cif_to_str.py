@@ -1063,7 +1063,25 @@ def convert(path, tol=0.0015, refine=False, refine_atoms=False):
 
     sg_fallback_warning = None
     if not symops and sg:
-        if parse_colon_suffix(sg)[1] is not None:
+        # The same axes-choice rule as above for a CIF WITHOUT an operator loop: a bare
+        # rhombohedral symbol on a rhombohedral-axes cell means the ':R' setting. Without this,
+        # the fallback resolved the bare symbol to the hexagonal-axes operators on the
+        # rhombohedral cell (e.g. COD 5910049 CuPt, 5910097 FeCl3: old Wyckoff-book CIFs with
+        # no operators), a silently wrong structure.
+        if (parse_colon_suffix(sg)[1] is None
+                and re.sub(r"[\s_]", "", sg).lower() in RHOMBOHEDRAL_BASE_SYMBOLS
+                and al is not None and be is not None and ga is not None
+                and is_rhombohedral_axes_cell((al, be, ga))):
+            sg_axes_suffix = ":R"
+            axes_choice_warning = (
+                f"Space group {sg!r} is a rhombohedral-lattice symbol stated without ':H'/':R', "
+                f"the CIF lists no operators, and its cell angles ({al:.2f}, {be:.2f}, {ga:.2f}) "
+                f"are the rhombohedral-axes pattern: writing space_group as "
+                f"{sg.replace(' ', '_') + sg_axes_suffix!r} (the bare symbol would make TOPAS use "
+                f"the hexagonal-axes operators on this rhombohedral cell)."
+            )
+            symops, sg_header, sg_message = resolve_colon_suffixed_sg_operators(sg.strip() + " :R")
+        elif parse_colon_suffix(sg)[1] is not None:
             symops, sg_header, sg_message = resolve_colon_suffixed_sg_operators(sg)
         else:
             symops, sg_header, sg_message = resolve_sg_operators(sg)

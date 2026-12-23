@@ -108,22 +108,30 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
         self.lib_mem = {"on": set(st.get("lib_on") or []), "scale": dict(st.get("lib_scale") or {}),
                         "color": dict(st.get("lib_color") or {})}
         self.lib_keys = {}                          # component key -> entry (ids or paths as given)
+        self.hits_all = []                          # the search's matches: [(entry id, label)], all of them
+        self.hits = []                              # ... those listed ('exclude organics' applied)
+        self.hit_keys = {}                          # component key -> entry id (the matches list's rows)
+        self.lib_warmed = set()                     # library folders whose search caches are being / were filled
         self.ph_keys = {}                           # component key -> refined phase name (phase rows)
         self.lib_scores = {}                        # entry -> (score text, hover text) from Score
         self.lib_alts = set()                       # look-alikes (slot alternatives) from Score
         self.job = None                             # the scoring thread and its progress
         self.last_run = None                        # the last finished scoring run, for More rounds
+        self.rows_sent = None                       # (lib_ids, lib_dir) whose rows the scoring tick sent
+        self.drawn_key = None                       # the settings last drawn on screen (update)
         # Multiple patterns: item key ('<file>|<pattern number>') -> unticked, scale; hidden = deleted
         # patterns of a file that stays listed; seen = keys met before (new ones are ticked up to
         # MP_SOFT_CAP); the other files' patterns are loaded once into mp_cache (reloaded on change)
-        # color: item key -> colour picked in the list (overlay, waterfall, surface shading); selected:
-        # the rows selected in the list (rows.js), drawn in surface as dashed boxes (screen only)
+        # color: item key -> colour picked in the list (overlay, waterfall, surface shading)
         self.multi = {"off": set(), "hidden": set(), "scale": {}, "seen": set(), "color": {}}
+        # the rows selected in the list (rows.js → mp_selection): surface's dashed boxes (screen only)
+        # and, with mp_focus, the patterns drawn in colour (two or more)
         self.mp_selected = set()
         self.mp_keys, self.mp_cache, self.mp_errors = {}, {}, []
-        # surface view: the pattern of each row drawn, the map's y axis, and the ticks as they were
-        # before a box zoom picked rows (restored when the zoom is undone)
-        self.surface = {"rows": [], "y": [], "axis": "yaxis", "before": None}
+        # surface view: the pattern of each row drawn, their y, the map's y axis, the number of map
+        # traces (2 with mp_focus: grey, then the coloured rows) and the ticks as they were before a
+        # box zoom picked rows (restored when the zoom is undone)
+        self.surface = {"rows": [], "y": [], "axis": "yaxis", "map_n": 1, "before": None}
         self.exports = {}                           # export jobs the page renders (export_routes)
         if not st.get("colors"):
             st["colors"] = colors_text(phase_color_map(ds, st))
@@ -176,6 +184,7 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
               f"(Ctrl+C to stop{stop})", flush=True)
         if idle_exit > 0:
             self.watch_idle(idle_exit)
+        threading.Thread(target=warm_up, daemon=True, name="warm-up").start()
         if open_browser:
             threading.Timer(1.0, lambda: open_in_browser(url)).start()
         self.app.run(host="127.0.0.1", port=port, debug=False)
@@ -305,11 +314,15 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
     def figure(self, s, thin=True, show_sel=True):
         """(figure, {item key: colour}, note) for settings s: overlay / waterfall of the ticked
         patterns when view asks for it and there are two or more, else the single plot.
-        thin=False: every point (a file the server writes: PDF, HTML). show_sel: the surface's
-        dashed boxes round the rows selected in the list (screen only, never exported)."""
-        if thin:
+        thin=False: every point (a file the server writes: PDF, HTML). show_sel=False: an export
+        (save.py): no dashed boxes round the surface rows selected in the list (the selection's
+        colours, mp_focus, are drawn), and the screen's state (the click maps, wf, eff_view) is
+        left as the screen drew it."""
+        screen = thin and show_sel
+        if screen:
             self.wf = None                      # waterfall steps for the middle-button drag (cursor_info)
             self.mp_trace_keys = {}             # overlay / waterfall: trace -> pattern key (click to pick)
+            self.mp_drawn = []                  # overlay / waterfall: pattern keys in the order drawn (Shift-click)
             self.eff_view = "single"            # the view drawn (dim_state, cursor_info)
         if s.get("view") == "trends":             # a grid of values: the .riet files or a results file
             cur = self.mp_current(s.get("pattern"))
@@ -317,7 +330,7 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
             items = [{"pat": it["pat"], "label": it["label"], "current": it["key"] == cur, "path": it["path"]}
                      for it in listed if it["key"] not in self.multi["off"] and it["pat"] is not None]
             fig, note = build_trends_figure(items, s, self.ds, thin, n_listed=len(listed))
-            if thin:
+            if screen:
                 self.eff_view = "trends"
             return fig, {}, note
         if s.get("view") in MULTI_VIEWS:
@@ -329,20 +342,23 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
                 drawn = [{"pat": it["pat"], "label": it["label"], "current": it["key"] == cur,
                           "scale": self.multi["scale"].get(it["key"], 1.0), "key": it["key"],
                           "color": self.multi["color"].get(it["key"]),
-                          "selected": thin and show_sel and it["key"] in self.mp_selected,
+                          "selected": screen and it["key"] in self.mp_selected,
+                          "picked": it["key"] in self.mp_selected,
                           "v": name_number(it["path"], var) if var != "order" else None} for it in on]
                 mb = MultiFigureBuilder(drawn, s, thin)
                 fig = mb.build()
-                if thin:
+                if screen:
                     self.wf = mb.wf_info
                     self.eff_view = s.get("view")
-                    if s.get("view") in ("overlay", "waterfall"):
-                        self.mp_trace_keys = dict(mb.trace_keys)
                 drawn_keys = [it["key"] for it in mb.items]          # in the order drawn
-                if s.get("view") == "surface" and thin:     # the screen's map: row i -> pattern
+                if screen and s.get("view") in ("overlay", "waterfall"):
+                    self.mp_trace_keys = dict(mb.trace_keys)
+                    self.mp_drawn = drawn_keys
+                if screen and s.get("view") == "surface":     # the screen's map: row i -> pattern
                     self.surface["rows"] = drawn_keys
                     self.surface["y"] = list(map(float, mb.row_y))
                     self.surface["axis"] = "yaxis2" if mb.n_lanes else "yaxis"
+                    self.surface["map_n"] = mb.map_n          # map traces first: grey, then the coloured rows
                 cols = dict(zip(drawn_keys, mb.colors))
                 note = f"{len(on)} of {len(items)} patterns ticked"
                 if len(on) > MP_SOFT_CAP:
@@ -417,9 +433,9 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
         def navigate(_r, rr, model, _p, _n, req, typed, _mc, _md, _mo, rdel, _rs, sub, add_v, ver, opts,
                      model_now, pidx):
             """Reload, switch model (drop-down, arrows), open files (dialog result, folder, typed path),
-            take patterns off the list (Delete unticked, a row's ✕, Clear this pattern), list the new
-            files of the folder (Rescan folder, or auto-rescan: watch_files), or clear the Model list. With 'add to the Model
-            list' ticked, an open adds to it."""
+            take patterns off the list (Delete unticked, a row's ✕, Delete this), list the new files of
+            the folder (Rescan folder, or auto-rescan: watch_files), or clear everything (New). With
+            'add to the Model list' ticked, an open adds to it."""
             trig, target, keep = ctx.triggered_id, None, (no_update,) * 11
             adding = is_on(add_v) and trig in ("open_req", "open_path")
             before = [m["path"] for m in self.models_now()[0]] if adding else []
@@ -466,7 +482,7 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
                     if not rdel or rdel.get("list") != "mp":
                         raise PreventUpdate             # the entries list's: lib_edit
                     keys = [self.mp_keys[h] for h in rdel.get("keys") or () if h in self.mp_keys]
-                elif trig == "model_clear_one":         # Clear this pattern
+                elif trig == "model_clear_one":         # Delete this (the top bar's ✕)
                     if len(self.mp_items()) <= 1:
                         return clear_all()
                     keys = [self.mp_current(pidx)]
@@ -736,10 +752,17 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
             fired = set(ctx.triggered_prop_ids)
             if fired == {"plot_size.data"} and is_on(vals[CONTROLS.index("export_size")]):
                 raise PreventUpdate                 # drawn at the export size: the window does not matter
-            if "mp_selection.data" in fired:        # the list's selection: drawn by surface only
+            if "mp_selection.data" in fired:
+                # the list's selection: surface draws it (dashed boxes); with "grey all but shown"
+                # (mp_focus) overlay / waterfall colour it, but only two or more rows (one selected row
+                # is the one a plain click shows: no redraw for it, the pattern change redraws)
+                before = self.mp_selected
                 self.mp_selected = {self.mp_keys[h] for h in (selection or {}).get("keys") or ()
                                     if h in self.mp_keys}
-                if fired == {"mp_selection.data"} and vals[CONTROLS.index("view")] != "surface":
+                view = vals[CONTROLS.index("view")]
+                focus = is_on(vals[CONTROLS.index("mp_focus")]) and view in ("overlay", "waterfall")
+                if fired == {"mp_selection.data"} and view != "surface" and not (
+                        focus and (len(before) > 1 or len(self.mp_selected) > 1)):
                     raise PreventUpdate
             if "colour_range.data" in fired and colour and colour.get("list") != "ph":   # (phases: colors)
                 lib = colour.get("list") == "lib"           # the entries list (else the pattern list)
@@ -756,7 +779,18 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
             changed = {i["key"] for i in trig if i.get("type") == "lib_tick"}
             s = self.gather(vals, zoom, ctx.inputs_list[2], ctx.inputs_list[3], changed, show_ph)
             self.mp_sel(ctx.inputs_list[5], ctx.inputs_list[6], {i["key"] for i in trig if i.get("type") == "mp_tick"})
-            fig, cols, note = self.figure(self.fit_window(s, size))
+            sw = self.fit_window(s, size)
+            key = repr(sorted((k, repr(v)) for k, v in sw.items()))
+            if (fired and all('"lib_tick"' in f or '"lib_fac"' in f for f in fired)
+                    and key == self.drawn_key):
+                # Only boxes of the entries list fired and nothing drawn changed: new rows have
+                # arrived (their boxes fire as new inputs, e.g. after a scoring run, whose list
+                # change was drawn already). Keep the figure; colour the new rows' swatches.
+                libc = lib_colors(self.ds, s, self.ds.library(s)) if ctx.outputs_list[7] else {}
+                lib_sw = [_swatch(libc.get(self.lib_keys.get(o["id"]["key"]))) for o in ctx.outputs_list[7]]
+                return (no_update,) * 7 + (lib_sw,)
+            fig, cols, note = self.figure(sw)
+            self.drawn_key = key
             swatches = [_swatch(cols.get(self.mp_keys.get(o["id"]["key"]))) for o in ctx.outputs_list[3]]
             libc = lib_colors(self.ds, s, self.ds.library(s)) if ctx.outputs_list[7] else {}
             lib_sw = [_swatch(libc.get(self.lib_keys.get(o["id"]["key"]))) for o in ctx.outputs_list[7]]
@@ -799,8 +833,10 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
         return dict(s, width_mm=max(size["w"], 200) / MM2PX, height_mm=max(size["h"], 150) / MM2PX)
 
     def cursor_info(self, s):
-        """What the cursor readout needs (tplot.cursor in callbacks.js): the x units shown, the pattern's axis and
-        wavelength; None in trends (its x is not a diffraction axis)."""
+        """What the page's scripts need about the plot drawn (tplot.cursor, tplot.click and
+        tplot.drag in callbacks.js): the x units shown, the pattern's axis and wavelength, the view,
+        the waterfall steps and which pattern each trace or surface row is; None in trends (its x
+        is not a diffraction axis)."""
         p = self.pattern_at(s.get("pattern"))
         if p is None or s.get("view") == "trends":
             return None
@@ -809,9 +845,13 @@ class RietApp(Page, MultiPatterns, SearchMatch, SaveExport, Session):
                 "multi": getattr(self, "eff_view", "single") in ("overlay", "waterfall", "surface"),
                 "view": getattr(self, "eff_view", "single"),
                 "traces": {str(i): self.mp_key(k) for i, k in getattr(self, "mp_trace_keys", {}).items()},
-                # surface: the list keys of the map's rows (bottom up) and their y, for row clicks (tplot.click in callbacks.js)
-                "rows": [self.mp_key(k) for k in self.surface["rows"]] if self.eff_view == "surface" else None,
-                "rows_y": self.surface["y"] if self.eff_view == "surface" else None}
+                # the list keys of the patterns drawn, in order (surface: the map's rows, bottom up), for
+                # Shift-click blocks; surface: the rows' y and the number of map traces, for row clicks
+                # (tplot.click in callbacks.js)
+                "rows": ([self.mp_key(k) for k in self.surface["rows"]] if self.eff_view == "surface"
+                         else [self.mp_key(k) for k in getattr(self, "mp_drawn", [])] or None),
+                "rows_y": self.surface["y"] if self.eff_view == "surface" else None,
+                "map_n": self.surface.get("map_n", 1) if self.eff_view == "surface" else None}
         # (eff_view is set by figure(), which the update callback runs before this)
 
     def sync_colour(self, key):
@@ -869,6 +909,23 @@ def run_app(ds, st, port, open_browser, idle_exit=IDLE_EXIT_MIN, folder=None, re
     if session:                                   # a session zip on the command line
         print("topasaid_plotter: " + app.open_session(session))
     app.run(port, open_browser, idle_exit, url_file)
+
+
+def warm_up():
+    """Run once in a background thread as the server starts: open a small made-up pattern and
+    draw it, so the first file the user opens does not wait for what is loaded on first use
+    (scipy, through peak_search, for the background; plotly's figure classes): 1-4 s on Windows,
+    most of it opening ~1400 module files. Touches no app state; any failure only costs speed."""
+    import tempfile
+    try:
+        import numpy as np
+        with tempfile.TemporaryDirectory(prefix="tplot_warm_") as d:
+            path = os.path.join(d, "warm_up.xy")
+            x = np.arange(10.0, 30.0, 0.05)
+            np.savetxt(path, np.column_stack([x, 100 + 50 * np.exp(-((x - 20) / 0.1) ** 2)]), fmt="%.4f")
+            build_figure(Dataset(path, wavelength=1.5406), dict(DEFAULTS)).to_json()
+    except Exception:                                   # noqa: BLE001 - a warm-up only
+        pass
 
 
 def open_in_browser(url):

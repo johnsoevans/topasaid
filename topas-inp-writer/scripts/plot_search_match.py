@@ -35,7 +35,7 @@ def scorer_dir():
 
 
 def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, keep=(), rounds=3, fixed=(),
-                  round_done=None):
+                  round_done=None, quick=False):
     """Run the screen on the pattern shown with only the listed library entries (stick and
     peak files are skipped). Returns (order, ticked, info, note, alts): the entries list
     reordered (shortlist slots first, each representative followed by its alternatives; the
@@ -46,9 +46,12 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
     (one pick each, so at most this many entries ticked). fixed (More rounds): entries taken as
     found, explained before the rounds and ticked again; rounds then counts the rounds after them.
     round_done: passed to the screen (round_done(n); False ends the rounds: Stop after this round).
-    best (Search+score): list only the representatives of the first `best` slots (look-alike
+    best (Score+add): list only the representatives of the first `best` slots (look-alike
     groups; the picks, which come first, always), naming each one's look-alikes in its hover,
-    plus the entries in `keep` (those listed before); None = every entry scored."""
+    plus the entries in `keep` (those listed before); None = every entry scored. quick: the
+    screen's quick mode (scores only the entries an approximate score ranks highest: much faster
+    with many thousands of entries, and may miss a weak or wide-cell match; the same as the
+    full screen below about 1000 entries)."""
     d = scorer_dir()
     if d is None:
         raise ValueError("topas-search-match is not installed beside this skill")
@@ -66,7 +69,7 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
     if d not in sys.path:
         sys.path.insert(0, d)
     import scoring                                      # topas-search-match
-    # slots: every group for Score entries; for Search+score the best `best` plus the picks (at most
+    # slots: every group for Score entries; for Score+add the best `best` plus the picks (at most
     # the fixed, one a round and two from the wide-cell pass), so the screen groups no more
     # (grouping tens of thousands of entries in full takes minutes)
     slots = len(ids) if best is None else best + len(fixed) + rounds + 2
@@ -74,7 +77,8 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
                          shortlist=slots, write=False, readonly=True, echo=False, rounds=rounds,
                          **({"sig_mult": sig_mult} if sig_mult else {}),
                          fixed=[s for s in fixed if s in ids], round_done=round_done,
-                         **({"progress": progress} if progress else {}))
+                         **({"progress": progress} if progress else {}),
+                         **({"quick": True} if quick else {}))   # an older screen has no quick mode
     keep = set(keep)
     order, info, ticked, alts, listed = [], {}, [], [], 0
     for s in rep["shortlist"]:
@@ -110,6 +114,8 @@ def score_entries(pat, lib_dir, specs, sig_mult=None, progress=None, best=None, 
             f"{left:.0f}% of the peak area left unexplained"
             + (f"; the best {listed} look-alike groups listed"
                if best is not None else (f"; {len(unscored)} no match (–)" if unscored else "")))
+    if rep.get("quick"):
+        note += " (quick search)"
     if rep.get("warnings"):
         note += ". " + rep["warnings"][0]
     return order, ticked, info, note, alts
@@ -244,14 +250,16 @@ class ScoreJob:
     alive while it runs, stop() asks it to stop (the screen stops at its next progress call),
     stop_round() to end after the round going on (the picks so far kept; then `stopping` is True),
     then read result (score_entries' tuple) or error (a message; 'stopped' when stopped).
-    first: entries the finished list starts with (the peaks found by Search+score); button: the
-    button that shows the progress ('score' or 'add'); best, keep, rounds, fixed: as score_entries.
-    again: what More rounds needs to repeat the run (the app keeps it once the job is done)."""
+    first: entries the finished list starts with (the peaks found by Score+add); button: the
+    button that shows the progress ('score' or 'add'); best, keep, rounds, fixed, quick: as
+    score_entries. again: what More rounds needs to repeat the run (the app keeps it once the job
+    is done)."""
 
     def __init__(self, pat, lib_dir, specs, sig_mult=None, first=(), note="", button="score", best=None, keep=(),
-                 rounds=3, fixed=(), again=None):
+                 rounds=3, fixed=(), again=None, quick=False):
         self.pat, self.lib_dir, self.specs, self.sig_mult = pat, lib_dir, list(specs), sig_mult
         self.best, self.keep, self.rounds, self.fixed, self.again = best, list(keep), rounds, list(fixed), again
+        self.quick = quick
         self.stopping, self.rounds_done = False, 0
         self.first, self.note, self.button = list(first), note, button
         self.label, self.result, self.error, self._stop = "", None, None, False
@@ -289,7 +297,8 @@ class ScoreJob:
     def _work(self):
         try:
             self.result = score_entries(self.pat, self.lib_dir, self.specs, self.sig_mult, self._progress,
-                                        self.best, self.keep, self.rounds, self.fixed, self._round_done)
+                                        self.best, self.keep, self.rounds, self.fixed, self._round_done,
+                                        self.quick)
         except Exception as e:                          # noqa: BLE001 - shown in the status line
             self.error = ("Scoring stopped: the list is unchanged." if type(e).__name__ == "ScreenStopped"
                           else f"Score failed: {e}")

@@ -130,7 +130,8 @@ When the window is narrow, the TopasAId Plotter name is left out to make room.
 **The rail** has one icon per panel: **Open / import**, **Display**, **Multiple patterns**,
 **Peak search**, **Search match**, **Rietveld phases**, **Trends** and **Save / Export** at the
 top; **Run Rietveld** and **Style settings** lower down; then the light / dark switch (◐) and
-**Help**, which shows this manual beside the plot. Click an icon to show its panel; click the
+**Help**, which shows this manual beside the plot. The icon of the panel showing is marked on
+its left, with a faint line above and below it. Click an icon to show its panel; click the
 icon of the panel showing to hide the panel and give the plot the room. The plotter starts with
 Display (Open / import when no file was given). Hover over any icon, button or box for a short
 explanation.
@@ -138,17 +139,14 @@ explanation.
 **The status area**, under the panel, shows the newest message (a load, a search, an export);
 hover over it to read a long one, click it to list the messages so far with their times (Esc
 closes the list). While scoring runs (9), its progress bar, **Stop** and **Stop after this
-round** are here too. With the panel hidden, a speech-bubble icon on the rail stands for the
+round** are here too, in a box outlined in blue. With the panel hidden, a speech-bubble icon on the rail stands for the
 status area: it is marked while a job runs, and a click opens the panel again.
 
-With nothing open, the plot shows a card with **Open…**, **Open folder…** and **Open
-session…**, the same buttons as in Open / import.
-
 Controls that do nothing in the view shown are greyed out: in overlay, waterfall and surface,
-for example, Plot options (legend, pie, Rwp, ...), Rietveld phases' Show, show the peaks and
+for example, Plot options (legend, pie, Rwp, ...), Rietveld phases' Show and
 the library entries' drawing; in the single view, the Multiple patterns settings that only those
 views use; the AsLS boxes when the background model is rolling. A greyed control still works
-and keeps its value, so it can be set now (show the peaks ticked, say) and takes effect on going
+and keeps its value, so it can be set now (show the entries ticked, say) and takes effect on going
 back to a view that uses it (hkl ticks in overlay and waterfall are set under Multiple patterns,
 for instance).
 
@@ -204,11 +202,13 @@ keep every point (12).
 | Mouse wheel over the plot | pan x, a tenth of the range per notch (a trackpad scrolls smoothly): away from you moves to the left (x min smaller), towards you to the right. The axis moves at once in the page; the plot is redrawn properly (Y max, range boxes) when the wheel has been still for 0.3 s |
 | Shift + mouse wheel | zoom x about the mouse: away from you narrower, towards you broader (the X boxes follow) |
 | Middle-button drag (waterfall) | set the waterfall's y and x steps: the top pattern follows the mouse (pseudo 3D) |
-| Hover over a point or tick | its values: x, y; for an hkl tick, hkl, multiplicity, d, position and intensity; in overlay and waterfall, the pattern's name. The line above the plot shows the x under the mouse as 2θ, d and Q together, whichever X axis is shown |
-| Click two points | the line above the plot gives the difference between them in 2θ, d and Q (a third click starts again; not in surface, where a click picks a row) |
-| Shift-click a pattern (overlay, waterfall) | show it: Model and Pattern switch to it and it is drawn highlighted (thicker, on top) |
-| Click a row of the surface map | show it and select it in Multiple patterns; Shift-click selects the rows from the last one picked, Ctrl-click adds or removes one |
-| Ctrl-click a pattern (overlay, waterfall) | add it to the selection in Multiple patterns, or take it out (6) |
+| Hover over a point, tick or stick | its values: x, y; for an hkl tick or a stick (anywhere along it, not only its top), hkl, multiplicity, d, position and intensity; the mouse must be within a few pixels of a curve to show its values; in overlay and waterfall, the pattern's name. The line above the plot shows the x under the mouse as 2θ, d and Q together, whichever X axis is shown |
+| Click two points (single view) | the line above the plot gives the difference between them in 2θ, d and Q (a third click starts again) |
+| The ruler (the icon at the left of the line above the plot), then click two points | measure in any view (overlay, waterfall, surface too): while the ruler is on, clicks measure instead of selecting patterns, and the two points can be on different patterns, e.g. a peak's shift between them. Click the ruler again, or press Esc, to stop (Esc then keeps the selection) |
+| Alt-click two points (Option-click on a Mac) | measure without the ruler, in any view |
+| Click a pattern (overlay, waterfall) or a row of the surface map | show it (Model and Pattern switch to it; drawn highlighted) and select it alone in Multiple patterns, as a click on its row there |
+| Shift-click a pattern or a surface row | select the block from the last one clicked to this one, in the order drawn |
+| Ctrl-click a pattern or a surface row | add it to the selection, or take it out if it is selected (6) |
 | Right-click a pattern (overlay, waterfall, surface) | untick it (tick it again in Multiple patterns) |
 | Click a legend entry | hide or show that curve (for a phase: its curve, ticks and sticks) |
 | ← / → | previous / next model; with only one model, the previous / next pattern (Pattern), else library entry |
@@ -217,8 +217,9 @@ keep every point (12).
 In overlay and waterfall, ← / → move the thick (current) pattern through the list. The arrow
 keys work unless the cursor is in a text box: click on the plot first.
 
-**On a Mac** use Cmd where this manual says Ctrl (Cmd-click selects); Ctrl-click, or a
-two-finger click on a trackpad, is a right-click there and unticks.
+**On a Mac** use Cmd where this manual says Ctrl (Cmd-click selects) and Option for Alt
+(Option-click measures); Ctrl-click, or a two-finger click on a trackpad, is a right-click there
+and unticks.
 
 ## 5. Display
 
@@ -251,8 +252,6 @@ The **Display** panel:
   peaks; leave x blank to turn it off.
 - **X range / Y range:** type limits, or leave blank for automatic. A mouse zoom fills the X
   boxes.
-- **Stick height:** sticks reach the top of the phase's calculated peak (*peak top*), or are
-  proportional to each reflection's intensity (*I_after_scale_pks*).
 
 ## 6. Several patterns: overlay, waterfall, surface and trends
 
@@ -299,9 +298,12 @@ slow.
 
 **Selecting rows**, as in a file list: click a row's name to show that pattern and select it;
 **Shift-click** selects the block from there, **Ctrl-click** (Cmd-click on a Mac) adds or
-removes one row; **Esc** clears the selection. Ticking or unticking the box of a selected row
-does the same to every selected row. Clicks on the plot select too (4). In surface, the
-selected rows are outlined with dashed boxes.
+removes one row; **Esc** clears the selection; **Invert selection** (or **Ctrl+I**, Cmd+I on a
+Mac, with the mouse over the list) selects the rows that were not selected. Ticking or
+unticking the box of a selected row does the same to every selected row, and a selected row's
+✕ removes every selected row: to keep a few of many, select them, invert, then untick or ✕. Clicks on the plot select the same way: click, Shift-click
+and Ctrl-click a curve or a surface row (4). In surface, the selected rows are outlined with
+dashed boxes.
 
 **Colours of your own:** click a row's colour box to pick its colour in the browser's colour
 picker (a selected row: every selected row), or select rows and press **Colour selected…**.
@@ -311,6 +313,20 @@ palette's again. Overlay and waterfall draw the picked colours as lines; surface
 (Ycalc, the difference and the background keep Style's colours); a pattern on auto colours
 uses Style's Observed colour there. Save all models as PNG does the same for each file. Picked colours are
 not kept by Save settings; Save session… keeps them (12).
+
+**grey all but shown and selected** (beside Auto colours) greys every pattern except the one
+shown and the ones selected, so they stand out:
+
+- overlay and waterfall: the pattern shown and the selected patterns (Shift-click a block or
+  Ctrl-click, in the list or on the plot) drawn as in the single view, Yobs in Style's Observed
+  colour and Ycalc in its Calculated colour (blue and red); none is drawn thicker, the colours
+  mark them. Every other pattern is pale grey, its Ycalc too. Ycalc colour and Colour palette have
+  no effect here while it is on.
+- surface: the shown row and the selected rows in the Colour palette (viridis unless a series is
+  picked), every other row on a dull grey scale, on the same intensity scale.
+
+Click another pattern (or step with ◀ ▶ and the arrow keys) and the highlight follows; Esc clears
+the selection. Colours picked in the list still apply. Exports draw what the plot shows.
 
 - **Show:** Yobs, or Yobs + Ycalc (a fit's calculated curve as a solid line; the default). A plain
   pattern has no Ycalc, so it shows Yobs either way.
@@ -407,6 +423,9 @@ With no `.inp` to look beside, type the file's path or use **Browse…** to pick
 
 - **Show:** hkl ticks (a lane of reflection marks per phase under the pattern) and sticks
   (a line from the background to the phase's own calculated peak at each reflection).
+- **Stick height** (greyed out unless sticks are ticked under Show): sticks reach the top of
+  the phase's calculated peak (*peak top*), or are proportional to each reflection's intensity
+  (*I_after_scale_pks*).
 - **Phases as:** each phase's calculated curve as lines, lines with shading, shading only,
   stacked (largest wt% at the bottom) with or without lines, or none.
 - **Include and colour:** a list like the pattern list (6): one row per phase with a tick box,
@@ -418,10 +437,10 @@ With no `.inp` to look beside, type the file's path or use **Browse…** to pick
 
 Two panels draw other patterns over yours: **Search match** (entries of a structure library,
 and stick files) and **Peak search** (peak lists). They are drawn only; they are never part of
-the fit, the background or the wt%. Both kinds share one entries list, in Search match. Each
-has a show tick box (**show the entries** under Draw entries, **show the peaks** at the top of
-Peak search) to hide or draw its kind without changing the list, and a clear button
-(**Clear entries**, **Clear peaks**).
+the fit, the background or the wt%. Both kinds share one entries list, in Search match: a row
+is drawn while it is ticked or highlighted. **show the entries** (under Draw entries) hides or
+draws them all without changing the list; **Clear entries** and **Clear peaks** take one kind
+off the list.
 
 The Search match panel does four things, as numbered steps from the top down:
 
@@ -431,13 +450,20 @@ The Search match panel does four things, as numbered steps from the top down:
    `--lib-dir` fills the box at start. **Set as default** remembers the folder for every plot
    (in `.topas_rplot_defaults.json` in your home folder). A blank box uses that default, else
    the `TOPAS_SEARCH_LIB` environment variable, else `topasaid\pxrd_library` in your home
-   folder.
+   folder. The first time the panel is shown, the plotter starts reading the library's
+   catalogue in the background, so the first search, which would otherwise wait for it (about
+   15 s for a large library), is quick by the time the chemistry is typed. Nothing is read at
+   start, so a session that never searches pays nothing.
 2. **Set search chemistry:** type in the box (hover over it for a reminder of the forms
-   below); the matches fill the list under it half a second after you stop typing. Pick one
-   there to add it to the entries list. **exclude organics** applies to Search+score (9).
-3. **Add or score the chemistry matches:** **Add all** adds every match (up to 50) to the
-   entries list. With topas-search-match installed, **Search+score** and **More rounds**
-   score them instead (9).
+   below). Half a second after you stop typing, the line under it says "looking for chemistry
+   matches (n s)…", the seconds counting up, then how many were found, and the matches fill the
+   ticked list below it (the first 200; it scrolls). Tick the ones you want. Matches already in
+   the entries list are greyed and marked "listed". With **exclude organics** ticked (the
+   default), organic entries are left out of the matches and their count, and so of Add all and
+   Score+add; the line says how many were left out.
+3. **Add or score the chemistry matches:** **Add selected** adds the ticked matches to the
+   entries list, **Add all** every match listed. **Score+add** and **More rounds** score them
+   and add the best instead (9).
 4. **View/select entries:** the entries list and its buttons (below).
 
 | You type | It finds |
@@ -462,7 +488,7 @@ colour box to pick the entry's colour (for every selected row when that row is s
 phases' colours in list order, so an entry keeps its colour whichever others are ticked.
 Picked entry colours are saved with Save settings. At most 200 rows are
 shown; ◀ ▶ still step through the rest. Click a row to highlight that entry; Shift-click,
-Ctrl-click and Esc select rows as in the pattern list (6), and ticking a selected row's box
+Ctrl-click, Esc and Invert selection (Ctrl+I) select rows as in the pattern list (6), and ticking a selected row's box
 ticks every selected row.
 
 - The **highlighted** entry (◀ ▶, or Shift + ←/→; the box between them gives its number)
@@ -473,13 +499,15 @@ ticks every selected row.
 - **Ticked** entries stay drawn at their own scale (matched to your data's peak heights)
   times the number in the box beside them.
 - **Tick all**, **Untick all**, **Delete unticked** (removes rows; the library is not
-  changed), **Clear entries** (keeps the peak lists), **Auto colours**.
+  changed), **Clear entries** (keeps the peak lists), **Invert selection**, **Auto colours**.
 - Under **Draw entries:** **show the entries**, **Highlighted**, **Min rel. I** (hides weak
-  lines), **Draw entries as** sticks, hkl ticks or both, and **Stick lines** solid or dashed.
+  lines), **Draw entries as** sticks, hkl ticks or both, and **Stick lines** solid or dashed
+  (only the sticks: hkl ticks stay solid).
 
 **Peak lists (Peak search):** **Find peaks** runs a peak search on the pattern shown
 (threshold in σ beside it; default 5) and writes `<name>_peaks.txt` next to the data file.
-**File…** and **Folder…** add peak lists you already have; **Clear peaks** takes them all off
+**File…** and **Folder…** add peak lists you already have. Either way the lists join the
+entries list ticked, so they are drawn; untick them there to hide them; **Clear peaks** takes them all off
 the list (the files are kept). Peaks found in your own pattern are
 drawn at their measured heights. With **label peak positions** ticked (the default), each peak's
 position is written at the top of its stick, in the list's colour; where labels would overlap,
@@ -494,9 +522,10 @@ With the **topas-search-match** skill installed beside topas-inp-writer, more bu
 appear in Search match. They run that skill's screen: a fast Python comparison of library
 patterns with your peaks, with no TOPAS run.
 
-- **Search+score** (step 3) finds the peaks (threshold under Peak search), scores every match
-  of the search (not just the first 50) and adds the best **List best** groups (default 50)
-  to the entries list. With **exclude organics** ticked (the default), entries whose formula
+- **Score+add** (step 3) finds the peaks (threshold under Peak search), scores the ticked
+  matches (none ticked: every match of the search, also those past the list's 200) and adds the best **List best** groups (default 50)
+  to the entries list. The peak list goes to the top, unticked, and the best match is
+  highlighted, so the peaks are not drawn until you tick them. With **exclude organics** ticked (the default), entries whose formula
   has carbon and hydrogen are left out of it; the status area says how many.
 - **More rounds** (step 3), after a scoring run, goes on from it without starting again: the
   ticked entries count as found (their peaks are explained first, in list order), then
@@ -509,7 +538,7 @@ pattern are ticked: the screen picks the best match, removes the peaks it explai
 repeats for **Rounds** rounds (default 3). More rounds can find weaker phases, but also pick
 chance matches. Each row shows a score, up to about 1 (a perfect match); hover over it for the
 lines matched and missing and the cell shift. Entries with the same structure and lines
-("look-alikes", e.g. the same phase from several CIFs) are grouped: Search+score lists the best
+("look-alikes", e.g. the same phase from several CIFs) are grouped: Score+add lists the best
 of each group and names the others in its hover; **Delete look-alikes** keeps only the best of
 each group in the list. **Clear scores** removes the scores (the order and ticks stay).
 
@@ -519,6 +548,13 @@ round going on and keeps the phases picked so far (ticked, best first, with scor
 Rounds had been that number. Expect 5–30 s per 1000 entries, depending on the computer; a
 search of your chemistry (e.g. `Zn-V-O`) usually takes a few seconds, the whole library (`*`)
 about a minute.
+
+**quick search** (step 3, under List best and Rounds; off by default) is for searching the whole
+database: the screen first ranks every entry with a rough score and scores properly only the
+best of them. With tens of thousands of entries it is 4–12 times faster. The phases picked in
+the rounds were the same as without it in every test; the wide-cell pass (phases whose cell
+is further from the library's) sometimes picks a weaker match. Below about 1000 entries it
+makes no difference. More rounds repeats a run as it was, quick search or not.
 
 **The score is a screen, not an identification.** A high score means the lines are in the
 right places, not that the phase is there; chance matches happen, especially in a search
@@ -559,9 +595,6 @@ The **Style settings** panel:
   black outline, some phase colours) are drawn lighter; a colour you typed yourself is used as
   it is. Exports stay light unless **export dark** is ticked (12). Saved with **Save as my
   defaults**.
-- **Show at export size:** off (the default), the plot fills the space beside the panel and is
-  redrawn when the window changes; on, it is drawn at Width × Height, as it will be exported
-  (scroll to see it all). Exports always use Width × Height.
 - **Preset:** screen, journal-single (85 mm), journal-double (175 mm) or presentation; then
   adjust **Size**, width × height in mm.
 - **Text:** font and sizes in points; the title (blank shows the file name, unless **file name
@@ -598,6 +631,9 @@ The **Save / Export** panel has four groups: Plots, Patterns, Settings and Sessi
   screen; `.pdf` and `.html` are drawn again with every data point, so an HTML file can be
   zoomed into in full detail. **Save all models as PNG** writes one PNG per file in the Model
   list (`.riet` or pattern), in the single view, next to each file.
+- **Show at export size:** off (the default), the plot fills the space beside the panel and is
+  redrawn when the window changes; on, it is drawn at Style's Width × Height, as it will be
+  exported (scroll to see it all). Exports always use Width × Height.
 - **export dark (dark theme only):** with Theme dark, exports are normally drawn light (white
   background, the usual colours), as journals and most slides need. Tick this to export them
   dark, as on screen. With Theme light it does nothing.
@@ -625,7 +661,7 @@ The **Save / Export** panel has four groups: Plots, Patterns, Settings and Sessi
 - **include the library entries as sticks** (on by default) also stores each library entry's
   lines as a stick file, so the entries are drawn on a computer without your library (where the
   library has them, it is used as usual).
-- **Open session…** (Open / import, or the card shown with nothing open), or the zip given to
+- **Open session…** (Open / import), or the zip given to
   **Open…**, the path box or the command line, opens it again. The zip is unpacked into a
   folder of the same name beside it (`sample_topasaid\`; `sample_topasaid_2\` when that
   folder holds a different session, a temporary folder when the zip's folder cannot be written
@@ -645,8 +681,8 @@ The **Save / Export** panel has four groups: Plots, Patterns, Settings and Sessi
 | A long pattern looks coarse for a moment after zooming | The plot redraws the zoomed range in full detail a moment later (3) |
 | The subtracted background rides into the peaks or misses a rising edge | Change **smooth** under Display → Bkg model (AsLS): larger is stiffer (5) |
 | No library / search finds nothing | Set the library: Search match, step 1 (8) |
-| No Search+score or Score entries buttons | Install topas-search-match beside topas-inp-writer |
-| Search+score and Add all are grey | Type a search first |
+| No Score+add or Score entries buttons | Install topas-search-match beside topas-inp-writer |
+| Add selected, Add all and Score+add are grey | Set a chemistry first |
 | Library lines in the wrong place | The pattern's wavelength must match the library's; a note on the plot warns when it does not. For a plain pattern without a wavelength in its file, give `--wavelength` |
 | PDF export fails | It needs Chrome, Chromium or Edge; export `.svg` instead |
 | The arrow keys do nothing | Click on the plot first, out of any text box |

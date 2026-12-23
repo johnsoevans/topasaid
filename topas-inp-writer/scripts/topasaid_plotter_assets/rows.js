@@ -4,14 +4,16 @@
 // Row selection in the pattern list (mp_rows), the entries list (lib_rows) and the Rietveld phases
 // list (phase_rows: no ✕, and a click shows nothing), as in a file list:
 // a click on a row (not its tick or scale box) shows that pattern / entry (row_pick) and selects
-// it; Shift-click selects the block from there, Ctrl-click adds or removes one row; Esc clears.
+// it; Shift-click selects the block from there, Ctrl-click adds or removes one row; Esc clears;
+// Invert selection (mp_invert, lib_invert; Ctrl+I over the list) selects the rows not selected.
 // Ticking or unticking a box of a selected row sets every selected row the same (tick_range).
 // Colours: a row's colour box (either list), or Colour selected… (patterns), opens the browser's
 // colour picker for the row (or every selected row); Auto colours clears them (colour_range, with
-// the list). A row's ✕ takes it (or every selected row) off its list (row_delete). The surface map's
-// clicks select the same way (callbacks.js's click calls _rpPick); the pattern list's selection goes to the
-// server (mp_selection) for the map's dashed boxes. Right-click on a pattern in the plot unticks
-// it (mp_click). The selection is kept by row key and repainted when the server redraws the rows.
+// the list). A row's ✕ takes it (or every selected row) off its list (row_delete). Clicks on the
+// plot's curves and surface rows select the same way (callbacks.js's click calls _rpPick with the
+// order drawn); the pattern list's selection goes to the server (mp_selection) for the map's dashed
+// boxes and the colours of "grey all but shown and selected". Right-click on a pattern in the plot
+// unticks it (mp_click). The selection is kept by row key and repainted when the server redraws the rows.
 (function () {
   var lists = {mp_rows: 'mp', lib_rows: 'lib', phase_rows: 'ph'}, anchor = {};
   var none = function () { var s = {}; for (var id in lists) { s[id] = []; } return s; };
@@ -55,6 +57,14 @@
     tell();
   };
   window._rpPick = pick;
+  var invert = function (id) {             // Invert selection: the rows not selected (nothing selected: all)
+    sel[id] = rows(id).map(function (x) { return x.dataset.key; })
+                      .filter(function (k) { return sel[id].indexOf(k) < 0; });
+    paint();
+    tell();
+  };
+  var over = null;                         // the list under the mouse, for Ctrl+I
+  document.addEventListener('mouseover', function (e) { over = where(e.target); });
   var hex = function (c) {                 // 'rgb(r, g, b)' -> '#rrggbb'
     var m = (c || '').match(/\d+/g);
     if (!m || m.length < 3) { return '#1f77b4'; }
@@ -96,6 +106,8 @@
                                              colour: null, t: Date.now()}});
       return;
     }
+    if (t.closest('#mp_invert')) { invert('mp_rows'); return; }
+    if (t.closest('#lib_invert')) { invert('lib_rows'); return; }
     if (t.closest('#lib_colour_auto')) {                     // every entry, selected or not
       dc().set_props('colour_range', {data: {list: 'lib', keys: null, colour: null, t: Date.now()}});
       return;
@@ -129,7 +141,16 @@
     }
   }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') { sel = none(); paint(); tell(); }
+    if (e.key === 'Escape') { sel = none(); paint(); tell(); return; }
+    // Ctrl+I (Cmd+I): Invert selection in the list under the mouse; not while typing in a box (a
+    // focused tick box or view button is no reason to skip it)
+    var t = e.target, typing = t.isContentEditable || t.tagName === 'TEXTAREA' ||
+        (t.tagName === 'INPUT' && ['checkbox', 'radio', 'button'].indexOf(t.type) < 0);
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'i' || e.key === 'I') && over
+        && over !== 'phase_rows' && !typing) {
+      e.preventDefault();
+      invert(over);
+    }
   });
   document.addEventListener('contextmenu', function (e) {  // right-click on a pattern in the plot: untick it
     var g = document.getElementById('graph'), info = window._rpInfo;
@@ -139,18 +160,43 @@
     e.preventDefault();
     dc().set_props('mp_click', {data: {curve: h.curveNumber, y: h.y, ctrl: true, t: Date.now()}});
   });
-  // repaint the selection when the server redraws a list: watch the two lists only (the whole
-  // page would include Plotly's hover labels, changing on every mouse move over the plot). The
-  // lists exist once the layout is drawn, so attach when they appear.
+  // keep the current row (the shown pattern, the highlighted entry: CURRENT_STYLE's bold, set by the
+  // server) in view in its scrolling box when it changes, e.g. stepping with ◀ ▶ or the arrow keys.
+  // Only when it changes, so scrolling the list by hand or ticking a box does not jump back. A list
+  // whose panel is hidden is scrolled when the panel is shown (the ResizeObserver below).
+  var shownKey = {};
+  var follow = function () {
+    for (var id in lists) {
+      var box = document.getElementById(id);
+      if (!box || !box.clientHeight) { delete shownKey[id]; continue; }
+      var cur = rows(id).filter(function (x) { return x.style.fontWeight === '600'; })[0];
+      // a redraw can pass through a moment with no current row: that is not a change
+      if (!cur || cur.dataset.key === shownKey[id]) { continue; }
+      shownKey[id] = cur.dataset.key;
+      var b = box.getBoundingClientRect(), q = cur.getBoundingClientRect(), pad = q.height;
+      if (q.top < b.top + pad) { box.scrollTop -= (b.top + pad - q.top); }
+      else if (q.bottom > b.bottom - pad) { box.scrollTop += (q.bottom - b.bottom + pad); }
+    }
+  };
+  // repaint the selection when the server redraws a list or restyles its rows (the highlighted
+  // entry): watch the lists only (the whole page would include Plotly's hover labels, changing on
+  // every mouse move over the plot). The lists exist once the layout is drawn, so attach when they
+  // appear.
   var queued = false, watched = {};
-  var repaint = new MutationObserver(function () {
-    if (!queued) { queued = true; requestAnimationFrame(function () { queued = false; paint(); }); }
-  });
+  var later = function () {
+    if (!queued) { queued = true; requestAnimationFrame(function () { queued = false; paint(); follow(); }); }
+  };
+  var repaint = new MutationObserver(later);
+  var sized = window.ResizeObserver ? new ResizeObserver(later) : null;   // a hidden list shown again
   var attach = function () {
     var all = true;
     for (var id in lists) {
       var box = document.getElementById(id);
-      if (box && watched[id] !== box) { repaint.observe(box, {childList: true, subtree: true}); watched[id] = box; }
+      if (box && watched[id] !== box) {
+        repaint.observe(box, {childList: true, subtree: true, attributes: true, attributeFilter: ['style']});
+        if (sized) { sized.observe(box); }
+        watched[id] = box;
+      }
       all = all && !!box;
     }
     return all;

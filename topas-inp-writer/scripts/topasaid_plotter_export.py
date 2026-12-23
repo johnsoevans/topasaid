@@ -230,6 +230,8 @@ def mpl_export(fig, path, st):
                         color="#0b0b0b" if c in DARK_TEXT_ON or (dark and c in DARK_SWAP.values()) else "white")
             pa.set_aspect("equal")
             continue
+        if tr.type == "bar":                        # the sticks' invisible hover areas
+            continue
         ax = axes.get(tr.yaxis or "y", first)
         x = np.array([np.nan if v is None else v for v in tr.x], dtype=float)
         y = np.array([np.nan if v is None else v for v in tr.y], dtype=float)

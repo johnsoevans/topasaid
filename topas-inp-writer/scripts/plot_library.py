@@ -277,6 +277,10 @@ def search_library(lib_dir, query, limit=50):
     q = (query or "").strip()
     if not q:
         return []
+    if q == "*":                     # every entry matches (its id does): no need to test each one
+        cat = lib_catalog(lib_dir)
+        return [(eid, _hit_label(eid, formula, sg, name, label, temp, press))
+                for eid, formula, sg, name, temp, press, label, _stem in (cat if limit is None else cat[:limit])]
     if "*" in q or "?" in q:
         import fnmatch
         pat = q.lower()
@@ -311,6 +315,18 @@ def search_library(lib_dir, query, limit=50):
             if limit is not None and len(out) >= limit:
                 break
     return out
+
+
+def warm_library(lib_dir):
+    """Fill the caches the first search would (catalogue, every formula's composition, the
+    organic ids), so that search is quick; the plotter runs it in a thread when the Search match
+    panel opens. Quietly does nothing without a library."""
+    try:
+        for row in lib_catalog(lib_dir):
+            _composition(row[1] or "")
+        organic_ids(lib_dir)
+    except Exception:                       # noqa: BLE001 - no library: the search says so
+        pass
 
 
 def _hit_label(eid, formula, sg, name, label, temp, press):
@@ -352,16 +368,21 @@ class LibPhase:
 
     @property
     def label(self):
-        return f"{self.id} {self.display or compact_formula(self.formula)}".strip() + self.conditions
+        """As listed (entries list, legend): the chemistry first, so a narrow panel still shows it,
+        then the entry id and any non-ambient conditions."""
+        return f"{self.display or compact_formula(self.formula)} {self.id}".strip() + self.conditions
 
     @classmethod
     def from_db(cls, lib_dir, eid):
         """Entry, its peaks rows and the instrument row, from library.sqlite (read-only)."""
         con = _open_db(lib_dir)
         try:
-            e = con.execute(f"SELECT entry_id, formula, stem, source, status, temperature, pressure, "
-                            f"{_label_col(con)} AS label FROM entries "
-                            "WHERE entry_id = ? OR stem = ?", (eid, eid)).fetchone()
+            cols = (f"SELECT entry_id, formula, stem, source, status, temperature, pressure, "
+                    f"{_label_col(con)} AS label FROM entries WHERE ")
+            # by id first (the primary key's index); 'entry_id = ? OR stem = ?' would scan the whole
+            # table (~1 s an entry in a full library); stem (no index) only when the id is not found
+            e = (con.execute(cols + "entry_id = ?", (eid,)).fetchone()
+                 or con.execute(cols + "stem = ?", (eid,)).fetchone())
             if e is None:
                 raise ValueError(f"{eid}: not in the library {lib_dir}")
             if e["status"] != "ok":

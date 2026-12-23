@@ -116,7 +116,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   Also overlays library sticks (`--lib ID ...`, `--sticks FILE ...`) and peak lists (`--peaks FILE ...`,
   Read or find peaks) on a refinement, a plain pattern, or nothing; see sections 4a and 4b of file 34.
   With topas-search-match installed, Score entries ranks the listed library entries against the
-  pattern shown with its Python screen (no TOPAS; about 5-30 s per 1000 entries); Search+score
+  pattern shown with its Python screen (no TOPAS; about 5-30 s per 1000 entries); Score+add
   finds peaks, then scores every match of the library search and adds the best look-alike groups
   (both in the background, with progress, Stop and Stop after this round in the status area);
   More rounds goes on from a scoring run. Run Rietveld writes a `/topasaid-build` job for the
@@ -146,7 +146,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
 - `scripts/plot_library.py`: the plotter's PXRD library entries, stick files and peak lists
   (library search, loading an entry onto a pattern, Find peaks, the entries list). Imported by
   `topasaid_plotter.py`; not run on its own.
-- `scripts/plot_search_match.py`: the plotter's links to topas-search-match (Score entries, Search+score;
+- `scripts/plot_search_match.py`: the plotter's links to topas-search-match (Score entries, Score+add;
   `ScoreJob` runs the screen in a thread with progress and Stop) and to topasaid (the Run
   Rietveld job). Imported by `topasaid_plotter.py`; not run on its own.
 - `scripts/read_riet.py`: reads a `.riet` (`Pattern.from_riet`: x, Yobs, Ycalc, weights, R values,

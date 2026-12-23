@@ -34,23 +34,23 @@ class Page:
                     html.Div(className="rp-panels", children=self.panels(first)),
                     self.status_area()]),
                 html.Div(id="plot_area", className="rp-plot", children=[
-                    html.Div(id="cursor_readout", className="rp-readout",
-                             title="the point under the mouse in 2θ, d and Q; click two points to measure "
-                                   "between them (a third click starts again). Overlay and waterfall: Shift-click a pattern "
-                                   "to show it, Ctrl-click to select it in the list. Surface: click a row to show it, "
-                                   "Shift-click / Ctrl-click to select more. Right-click a pattern to untick it. The wheel pans x "
-                                   "(away: to the left) and Shift + wheel zooms x (away: narrower)"),
+                    # the ruler (callbacks.js: window._rpRuler): on, clicks on the plot measure in every view
+                    html.Div(className="rp-readrow", children=[
+                        html.Button(html.I(className="bi bi-rulers"), id="ruler_btn", className="rp-ruler"),
+                        dbc.Tooltip("Ruler: while on, clicks on the plot measure (two points; a third starts "
+                                    "again) instead of selecting patterns. Click again or Esc to stop. Single view: "
+                                    "clicks always measure; Alt-click measures in any view",
+                                    target="ruler_btn", placement="bottom", delay={"show": 300, "hide": 0},
+                                    className="rp-tip"),
+                        html.Div(id="cursor_readout", className="rp-readout",
+                                 title="the point under the mouse in 2θ, d and Q; click two points to measure "
+                                       "between them (a third click starts again; overlay, waterfall and surface: with "
+                                       "the ruler on, or Alt-click). Overlay, waterfall and surface: click a pattern (a "
+                                       "row) to show and select it, Shift-click to select a block, Ctrl-click to add "
+                                       "one. Right-click a pattern to untick it. The wheel pans x (away: to the left) "
+                                       "and Shift + wheel zooms x (away: narrower)")]),
                     dcc.Graph(id="graph", config={"displaylogo": False, "responsive": False,
-                                                  "toImageButtonOptions": {"format": "svg"}}),
-                    # nothing open (and nothing else to draw): where to start
-                    html.Div(id="empty_card", className="rp-empty", style=self.empty_style(self.st.get("view"), self.st.get("lib_ids")),
-                             children=[html.I(className="bi bi-folder2-open"),
-                                       html.Div("Open a file or folder", className="rp-empty-title"),
-                                       html.Div("a refinement (.inp, .riet), a pattern (.xy, .xye, .raw), a "
-                                                "folder of them, or a saved session (.zip)", className="rp-note"),
-                                       _bar(_btn("Open…", "empty_open", primary=True),
-                                            _btn("Open folder…", "empty_open_dir"),
-                                            _btn("Open session…", "empty_open_session"))])]),
+                                                  "toImageButtonOptions": {"format": "svg"}})]),
                 self.help_panel()]),
             dcc.Store(id="cursor_info"),
             dcc.Store(id="drag_hook"),
@@ -70,7 +70,7 @@ class Page:
             dcc.Store(id="zoom", data=self.st.get("zoom")),
             dcc.Store(id="lib_add"),
             dcc.Store(id="lib_scored"),
-            dcc.Interval(id="lib_job_tick", interval=1000, disabled=True),
+            dcc.Interval(id="lib_job_tick", interval=250, disabled=True),
             dcc.Store(id="open_req"),
             dcc.Store(id="reload_req"),
             dcc.Store(id="export_req"),
@@ -142,12 +142,6 @@ class Page:
                          labelCheckedClassName="active", options=view_options(n_items))),
         ])
 
-    def empty_style(self, view, lib_ids):
-        """The empty-plot card: shown with no file open, no library entries listed and not Trends
-        (which can plot a results file with nothing open)."""
-        show = not self.ds.source and view != "trends" and not (lib_ids or "").strip()
-        return {} if show else {"display": "none"}
-
     def rail(self, first):
         """The icon rail: a button per panel (the working ones at the top, the occasional ones at the
         bottom), the light / dark toggle and Help (the manual beside the plot)."""
@@ -196,8 +190,7 @@ class Page:
     def page_callbacks(self):
         """What the page does by itself, in the browser (callbacks.js): one panel at a time (a
         click on the active icon hides the panel; a view change or New picks one), the manual,
-        light / dark, the top bar's label and hover text, AsLS greying, the empty-plot card's
-        buttons; and, on the server, whether that card shows."""
+        light / dark, the top bar's label and hover text, AsLS greying."""
         app, keys = self.app, PANEL_KEYS
         app.clientside_callback(ClientsideFunction("tplot", "panel"),
                                 *[Output("panel_" + k, "style") for k in keys],
@@ -224,15 +217,6 @@ class Page:
                                 Input("model_box", "style"), prevent_initial_call=True)
         app.clientside_callback(ClientsideFunction("tplot", "asls_dim"), Output("asls_row", "className"),
                                 Input("bkg_est", "value"))
-
-        app.clientside_callback(ClientsideFunction("tplot", "click_other"), Output("empty_card", "title"),
-                                Input("empty_open", "n_clicks"), Input("empty_open_dir", "n_clicks"),
-                                Input("empty_open_session", "n_clicks"), prevent_initial_call=True)
-
-        @app.callback(Output("empty_card", "style"), Input("version", "data"), Input("view", "value"),
-                      Input("lib_ids", "value"))
-        def empty_card(_v, view, lib_ids):
-            return self.empty_style(view, lib_ids)
 
     def open_section(self):
         return _section([
@@ -290,9 +274,6 @@ class Page:
                  "refined background. AsLS: a smooth curve kept under the peaks; smooth = the shortest "
                  "wiggle it can follow, in degrees (larger = stiffer), p = how far it is kept under (0.001 lower, 0.1 "
                  "follows peaks). Rolling: 10th percentile in a 2° window. Tick bkg under Plot options to see it."),
-            _dim("stick", _row("Stick height", _radio("stick_mode", [("peak", "peak top"),
-                                                                     ("intensity", "I_after_scale_pks")],
-                                                      st["stick_mode"]))),
             _dim("mag", _row("Magnify", _bar(_num("mag_f", st["mag_f"], 1, "70px", before="×"),
                                              _num("mag_x", st["mag_x"], 1, "104px", before="above x")))),
             _dim("xrange", _row("X range", pair("x_min", "x_max", 1))),
@@ -308,6 +289,9 @@ class Page:
                                                        inline=True, className="rp-checks",
                                                        options=[{"label": "hkl ticks", "value": "ticks"},
                                                                 {"label": "sticks", "value": "sticks"}]))),
+            _dim("stick", _row("Stick height", _radio("stick_mode", [("peak", "peak top"),
+                                                                     ("intensity", "I_after_scale_pks")],
+                                                      st["stick_mode"]))),
             _dim("ph_mode", _row("Phases as", _dropdown("phase_mode", st["phase_mode"],
                                                       [{"label": l, "value": v} for v, l in modes]))),
             _dim("ph_rows", _sub("Include and colour"),
@@ -341,10 +325,6 @@ class Page:
             _tip("theme_box", "light (the default) or dark, for the plot and this page (also the rail's ◐ "
                  "icon). Exports stay light unless 'export dark' (Save / Export) is ticked. Saved with Save as "
                  "my defaults."),
-            html.Div(_tick("export_size", "Show at export size", st.get("export_size")), id="export_size_box"),
-            _tip("export_size_box", "on: the plot is drawn at Width × Height below, as it is exported (scroll to "
-                 "see it all); off: drawn to fill the space beside the panel, redrawn when the window changes. "
-                 "Exports always use Width × Height."),
             _row("Preset", _dropdown("preset", st["preset"], [{"label": k, "value": k} for k in PRESETS])),
             _row("Size", _bar(_num("width_mm", st["width_mm"], 1, "86px", unit="mm"), html.Span("×"),
                               _num("height_mm", st["height_mm"], 1, "86px", unit="mm"))),

@@ -31,3 +31,16 @@
   };
   start();
 })();
+
+// The side panel can be widened by dragging its corner (plotter.css): the name over it in the top
+// bar follows its width (--rp-side-w), so its edge line still continues the panel's.
+(function () {
+  var start = function () {
+    var side = document.querySelector('.rp-side'), root = document.getElementById('app_root');
+    if (!side || !root || !window.ResizeObserver) { setTimeout(start, 200); return; }
+    new ResizeObserver(function () {
+      if (side.offsetWidth > 0) { root.style.setProperty('--rp-side-w', side.offsetWidth + 'px'); }
+    }).observe(side);
+  };
+  start();
+})();

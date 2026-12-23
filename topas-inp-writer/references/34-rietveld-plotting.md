@@ -209,19 +209,21 @@ manual beside the plot when the rail's Help icon is on.
 - **Rail and panels** (`PANELS` in `topasaid_plotter_ui.py`): Open / import, Display,
   Multiple patterns (4e), Peak search (4b), Search match (4a), Rietveld phases, Trends (4d),
   Save / Export; lower down Run Rietveld (4c) and Style settings; then the light / dark switch
-  and Help. Start: Display, or Open / import with no file, or the panel saved in a session.
+  and Help. The active icon has a bar on its left and a faint line above and below it
+  (`.rp-rail-btn.active`). Start: Display, or Open / import with no file, or the panel saved
+  in a session.
   A view change opens Multiple patterns (Overlay, Waterfall, Surface) or Trends, if a panel is
   showing.
 - **Status area:** the newest message of any source (`STATUS_SOURCES`), a click lists them
-  with times; the scoring job's progress, Stop and Stop after this round. With the panel
+  with times; the scoring job's progress, Stop and Stop after this round (`.rp-job`, a blue
+  outline while shown). With the panel
   hidden, a rail icon stands for it (marked while a job runs).
-- **Empty plot:** with nothing open (and no entries listed, not Trends) a card offers Open…,
-  Open folder… and Open session….
 - Controls that do nothing in the view shown are greyed (`_dim`, rules in `active_in`), never
   disabled; the AsLS boxes grey when the background model is rolling.
 
 Theme (Style settings, or the rail) is light or dark (`theme`; `export_dark` keeps exports dark
-too, else they are drawn light). Style is grouped: Text; Lines and markers; Panels and hkl
+too, else they are drawn light; it and "Show at export size", `export_size`, are in Save /
+Export). Style is grouped: Text; Lines and markers; Panels and hkl
 ticks; Legend and pie; Plot Colours. "hkl ticks" are the reflection marks, as distinct from the
 axis tick marks.
 
@@ -235,7 +237,7 @@ axis tick marks.
 | Background | include, or subtract from obs/calc/contributions. A plain pattern's background is estimated (`bkg_est`): `asls` (default; asymmetric least squares, `bkg_width` 4° = the shortest wiggle it follows, `bkg_p` 0.01 = how far under the data) or `rolling` (10th percentile in 2°, as the peak search). Tick bkg to see it. The library scoring uses its own |
 | Plot options | calc, diff, bkg, legend, ob/ca/di in legend (listed above the phases), pie, Rwp/GoF, formula subscripts, cumulative χ² |
 | hkl ticks (Style) | lane per phase or one lane, for refined phases and PXRD library entries alike (the two never share a lane); hkl tick height, diff height (multipliers); hkl tick and stick widths (pt) |
-| Stick height | `peak top` (default): top of the phase's calculated profile within ±3 points of Xo, so overlapping reflections share one height. `I_after_scale_pks`: proportional to each reflection's integrated intensity, scaled per phase so its strongest stick equals its strongest calculated peak (scale fixed over the whole pattern, not the view). Integrated intensity favours broad high-angle peaks relative to peak top |
+| Stick height (Rietveld phases, under Show; `stick_mode`; greyed unless sticks are shown) | `peak top` (default): top of the phase's calculated profile within ±3 points of Xo, so overlapping reflections share one height. `I_after_scale_pks`: proportional to each reflection's integrated intensity, scaled per phase so its strongest stick equals its strongest calculated peak (scale fixed over the whole pattern, not the view). Integrated intensity favours broad high-angle peaks relative to peak top |
 | Sticks | a line from the baseline to the top of the phase's own calculated peak (within ±3 points of each reflection); independent of ticks |
 | Difference | Yobs − Ycalc, or Δ/σ with ±3 guides |
 | Cumulative χ² | running Σ w·Δ², drawn in the difference panel |
@@ -248,7 +250,7 @@ axis tick marks.
 | Rietveld phases | at the top, "Show: hkl ticks, sticks" (part of the `show` setting); then a scrolling list built like the pattern and entries lists (`list_row`, kind `ph`, no scale box or ✕): one row per phase with include tick box, colour box (the browser's picker; a selected row: every selected row) and name with wt%. Every phase stays listed in the legend (no symbol if not drawn); the pie always shows all phases. Saved as `phases` and `colors` (`name = #hex` lines) |
 | Legend line | symbol length and thickness in pt (Style; thickness max 7.5 pt) |
 
-- Hovering an hkl tick shows hkl, M, d, x and I.
+- Hovering an hkl tick or a stick (anywhere along it: an invisible bar under each stick, `_refl_marks`, `STICK_HOVER_PX`) shows hkl, M, d, x and I. The layout's `hoverdistance` is `HOVER_PX` (5): at Plotly's default 20 a matched peak's curve won the hover along the whole stick.
 - Clicking a legend entry hides/shows that item (for a phase: its curve, ticks and sticks).
 - Formula subscripts: `CuSO4.5H2O` → CuSO₄·5H₂O and `Ca3(PO4)2` → Ca₃(PO₄)₂. Names that are not
   formulas are left as they are.
@@ -258,7 +260,7 @@ axis tick marks.
 Library patterns (topas-search-match entries, or stick files in the `Create_hklm_d_Th2_Ip_file`
 layout `h k l m d 2Th I`, with optional `# key value` headers) are drawn as sticks (default),
 as hkl ticks in lanes below the refined lanes, or both ("Draw as", `lib_mode`), in solid
-(default) or dashed lines ("Line", `lib_dash`). They are never part of Ycalc, the background or
+(default) or dashed lines ("Line", `lib_dash`; the sticks only, hkl tick lanes stay solid). They are never part of Ycalc, the background or
 the pie.
 It is a viewer for checking entries by eye, not a search-match program.
 
@@ -270,10 +272,12 @@ It is a viewer for checking entries by eye, not a search-match program.
 - Sticks rise from the refinement background, from `peak_search`'s rolling background on plain
   data, or from zero.
 - The Search match panel, in four numbered steps: 1 Library (the folder box, Select database,
-  Set as default; below), 2 Set search chemistry (the search box, whose hover lists the forms
-  below; exclude organics; the matches list), 3 Add or score the chemistry matches (Add all,
-  Search+score, More rounds; List best, Rounds), 4 View/select entries (◀ position ▶, Tick all,
-  Untick all, Delete unticked, Clear entries, Auto colours, Score entries, Clear scores, Delete
+  Set as default; below; the panel's first showing starts `plot_library.warm_library` in a
+  thread, once per folder, `lib_warm`: catalogue, compositions and organic ids cached so the
+  first search is quick, ~15 s cold otherwise; nothing is loaded at start-up), 2 Set search chemistry (the search box, whose hover lists the forms
+  below; exclude organics; the matches list), 3 Add or score the chemistry matches (Add selected, Add all,
+  Score+add, More rounds; List best, Rounds; quick search), 4 View/select entries (◀ position ▶, Tick all,
+  Untick all, Delete unticked, Clear entries, Invert selection, Auto colours, Score entries, Clear scores, Delete
   look-alikes, the rows), then Draw entries (show the entries, Highlighted, Min rel. I, Draw
   entries as, Stick lines).
 - Step 2 searches the library (`pxrd_library.sqlite`) by id, formula
@@ -285,13 +289,19 @@ It is a viewer for checking entries by eye, not a search-match program.
   space group, name or label: `icsd_1*`, `*fluorite*`, `La?O3` (La2O3, LaVO3); `*` alone lists
   every entry. Several searches separated by `;`
   (`Al-O; Zn-O; CaF2`) give all their matches together. The search runs half a second after
-  typing stops. The closed matches box shows the first match and the number of matches; pick a
-  match to add it, or "Add all" (the first 50).
-- Show and clear: "show the entries" (`lib_show`, under Draw entries: draw the library entries
-  and stick files) and "Clear entries" (step 4: removes the library entries and stick files,
-  keeping the peak lists; the library itself is not changed); "show the peaks" (`pk_show`, at
-  the top of Peak search) and "Clear peaks" (Peak search: removes the peak lists from the list;
-  their files are kept). The peak lists are rows of the same entries list.
+  typing stops; the line above the matches says "looking for chemistry matches (n s)…" at once
+  (clientside `tplot.searching`, a 1 s timer on its `.rp-secs`), then "N found: tick the ones to
+  add" (with "exclude organics": "(M organic left out)"). The matches are a ticked
+  list (`lib_match_rows`, rows `{type: lib_hit}`, the first `LIB_MAX_ROWS` = 200, about 6 rows
+  high); those already in the entries list are greyed "listed" (redrawn when `lib_ids` changes,
+  without searching again). Step 3: "Add selected" adds the ticked matches, "Add all" every
+  match listed; the four buttons sit in two equal columns.
+- Show and clear: a row is drawn while ticked or highlighted; "show the entries" (`lib_show`,
+  under Draw entries) draws or hides every row (library entries, stick files, peak lists).
+  "Clear entries" (step 4: removes the library entries and stick files, keeping the peak lists;
+  the library itself is not changed) and "Clear peaks" (Peak search: removes the peak lists
+  from the list; their files are kept). The peak lists are rows of the same entries list; there
+  is no separate peaks switch (an old `pk_show` setting is ignored).
 - Entries at non-ambient conditions are labelled with them, e.g. `CaF2 (3.31 GPa)` or `CaF2 (100 K)`
   (pressure above 200 kPa, temperature outside 250–350 K): their lines are shifted from the
   ambient phase's.
@@ -336,10 +346,12 @@ It is a viewer for checking entries by eye, not a search-match program.
   of each group the screen found (same structure and lines, "alternative" in the hover) and
   removes the rest, except ticked ones. Stick and peak files are not
   scored; a pattern at another wavelength than the library's is refused.
-- **Search+score** (step 3, beside "Add all", same condition; both are greyed out until there
-  is a search): Find peaks with the threshold under "Peak search", then score every match of
-  the search (all of them, not only the first 50) with the entries already listed; the screen's
-  own peak search uses the same threshold. The peak list goes to the top of the list, unticked.
+- **Score+add** (step 3, under "Add selected" / "Add all", same condition; all greyed out until
+  there is a search): Find peaks with the threshold under "Peak search", then score the ticked
+  matches (none ticked: every match of the search, also past the list's 200; "exclude organics"
+  applies only then) with the entries already listed; the screen's
+  own peak search uses the same threshold. The peak list goes to the top of the list, unticked,
+  and the best match is highlighted (`lib_pos`), so the peaks are not drawn (also after More rounds).
   Of the matches, only the best **List best** look-alike groups (default 50) join the list, one
   entry each (its look-alikes are named in its score's hover), best first: the phases that
   explain the pattern (the picks, ticked) always, however weak, then the best other groups.
@@ -350,14 +362,22 @@ It is a viewer for checking entries by eye, not a search-match program.
   order), then **Rounds** more rounds look for further phases among the same matches (all of
   the search's, not only those listed). The user can untick a doubtful pick or tick a phase
   they know is there first.
-- **Rounds** (beside "List best", default 3): the screen's rounds for Search+score and Score
+- **Rounds** (beside "List best", default 3): the screen's rounds for Score+add and Score
   entries (and the extra rounds of More rounds); each round picks (ticks) the entry that best
   explains the peaks still unexplained, so more rounds can find weaker phases but also pick
   chance matches.
 - **exclude organics** (`lib_no_org`, a tick box under the search box, ticked by default; not
-  a saved setting): Search+score drops the matches that are organic (C and H, or D, in the formula: the
-  library's `organic` column where it has one, else the formula; `plot_library.organic_ids`)
-  before scoring and says how many in the status area. Score entries scores the list as it is.
+  a saved setting): the matches list and its count leave out the organic entries (C and H, or
+  D, in the formula: the library's `organic` column where it has one, else the formula;
+  `plot_library.organic_ids`, cached), so Add all and Score+add do too; changing the tick
+  redraws the list without searching again. Score+add says how many in the status area. Score entries scores the list as it is.
+- **quick search** (`lib_quick`, a tick box under List best and Rounds, off by default; not a saved
+  setting; hidden without topas-search-match): Score+add and Score entries run the screen's
+  quick mode (`scoring.screen(quick=True)`, passed by `ScoreJob(quick=)` → `score_entries`;
+  More rounds reuses the last run's setting, kept in `last_run`). For whole-database searches:
+  4–12× faster on 70,000 entries, the same round 1–3 picks on the 5 patterns tested, the
+  wide-cell pass sometimes weaker; no difference below ~1000 entries. The status line ends
+  "(quick search)". Hover: "less accurate but much faster if searching the whole database".
 - The list shows at most 200 rows (a note gives the number not shown); ◀ ▶ still step through
   every entry, and Delete unticked works on all of them.
 - Own scale: an entry whose id is in a refined phase's `phase_name` is scaled to that phase's
@@ -366,7 +386,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   does not match still shows; with no data the strongest stick is 100.
 - A note appears on the plot when the library wavelength differs from the data's by more than 1%
   (anomalous dispersion makes the intensities approximate).
-- Settings `lib_ids`, `lib_min_rel`, `lib_dir`, `lib_show`, `pk_show`, `lib_mode`, `lib_dash`,
+- Settings `lib_ids`, `lib_min_rel`, `lib_dir`, `lib_show`, `lib_mode`, `lib_dash`,
   `lib_on`, `lib_scale`, `lib_color`, `lib_pos` are saved per file, never in the user
   defaults. **Select database** (step 1, under the library folder box) picks `pxrd_library.sqlite` and
   puts its folder in the box; **Set as default** stores that folder as `lib_dir_default` in
@@ -377,8 +397,8 @@ It is a viewer for checking entries by eye, not a search-match program.
 ## 4b. Peak lists
 
 Peak lists are entries of the same list (stepping, ticking, scale boxes, sticks or hkl-tick
-lanes), with no hkl and no LP; "show the peaks" at the top of Peak search shows or hides them
-apart from the library entries.
+lanes), with no hkl and no LP; their tick draws or hides them. Peak search's File…, Folder… and
+Find peaks add them ticked (`lib_add` with `tick`); Score+add adds its list unticked.
 
 - Layouts (`#` lines are comments): `scripts/peak_search.py`'s `<stem>_peaks.txt`
   (`pos2th height localbkg area flank`; drawn with the net height, height − localbkg); `2θ I`;
@@ -390,7 +410,7 @@ apart from the library entries.
   folder ("include subfolders": and below). Open… and `--peaks FILE …` also take them.
 - "Find peaks" runs `peak_search.py` (its defaults; threshold σ in the box beside it, default 5)
   on the Yobs of the pattern shown, writes `<stem>_peaks.txt` next to the pattern's file
-  (`.riet`, `.xy` …; an older one is overwritten) and adds it as the highlighted entry.
+  (`.riet`, `.xy` …; an older one is overwritten) and adds it ticked, as the highlighted entry.
 - "label peak positions" (`pk_labels`, default on; a saved setting): each peak list's positions,
   in the x axis's units, written vertically at the top of its sticks (above the highest of the
   stick, Yobs and Ycalc near it) in the list's colour, single view only. Strongest first, a label
@@ -443,6 +463,13 @@ it ticked and those between unticked, over the whole list, or only within the se
 two or more rows are selected; list order as shown) / Untick all / Delete unticked
 (also from the Model list), at most 100 (`MP_SOFT_CAP`) ticked when a list is opened. Settings: `mp_show` obs | calc,
 `mp_calc` red | same, `mp_palette` (auto, categorical, viridis, cividis, plasma, blues, greys),
+`mp_focus` ("grey all but shown and selected", beside Auto colours; overlay and waterfall: the
+shown pattern and the list's selection (item `picked`, two or more rows; one is just the row
+clicked) in Style's `obs_color` / `calc_color`, none thicker, drawn on top; the rest pale grey
+(`MP_FOCUS`), Ycalc too; `mp_calc` and `mp_palette` greyed there while on; surface:
+a dull grey map, then a second map of only the shown and selected rows in the palette (y given as
+edges, a NaN row per gap; `map_n` = 2 map traces, both before the lanes), same zmin / zmax; picked
+colours still win; exports draw the selection's colours too),
 `mp_ticks` off (default) | auto | current | each, `mp_shade` off | on with `mp_shade_alpha` (surface: a
 band in each row's picked colour), `mp_norm` none | max | area, `mp_offset` / `mp_xoffset`
 (waterfall step, % of the tallest pattern / of the x range), `mp_labels` auto | legend | end | off, `mp_var` order | first
@@ -451,14 +478,21 @@ The pattern list itself (files, ticks, scales, picked colours) is not saved by S
 a session (4f) keeps it.
 
 - Rows select as in a file list: click (show and select), Shift-click (block), Ctrl/Cmd-click
-  (one more), Esc (clear). Ticking a selected row ticks every selected row; Colour selected…
+  (one more), Esc (clear), Invert selection (`mp_invert` / `lib_invert`, or Ctrl/Cmd+I with the
+  mouse over the list; rows.js, no Dash callback). Ticking a selected row ticks every selected row; Colour selected…
   and a row's colour box colour every selected row; Auto colours clears them. A picked colour
   is also the single view's observed colour for that pattern (and in Save all models as PNG); Ycalc,
   difference and background keep Style's colours; a pattern on auto colours uses Style's
   Observed colour.
-- On the plot: Shift-click a curve shows it (overlay, waterfall); Ctrl-click selects it; a
-  click on a surface row shows and selects it; right-click unticks (Ctrl-click on a Mac). A box
-  zoom on the surface map ticks just the rows it covers; double-click restores them.
+- On the plot, as in the list (`tplot.click` → rows.js `_rpPick` with the order drawn,
+  `cursor_info["rows"]`): a click on a curve (overlay, waterfall) or surface row shows and selects
+  it, Shift-click selects a block, Ctrl/Cmd-click adds or removes one; right-click unticks
+  (Ctrl-click on a Mac). Measuring: plain clicks in the single view; in every view, clicks while
+  the ruler is on (`#ruler_btn` at the left of the readout line, `window._rpRuler`; plain JS at the
+  end of callbacks.js, no Dash callback; Esc or the icon turns it off, and Esc then does not clear
+  the selection; the plot shows a crosshair) or Alt/Option-clicks. With `mp_focus` on in overlay / waterfall, a selection of
+  two or more redraws (`mp_selection`); one row (a plain click) does not, the pattern change does.
+  A box zoom on the surface map ticks just the rows it covers; double-click restores them.
 - Wheel pans x, Shift + wheel zooms x about the mouse: the page moves the axis itself
   (`Plotly.react` with the same traces, which raises no relayout event) at most once a frame, and
   sends the range to the server (`set_props` of `graph.relayoutData`) once the wheel has been
@@ -474,7 +508,7 @@ a session (4f) keeps it.
 ## 4f. Sessions
 
 "Save session…" (Save / Export) writes everything loaded to one zip (`<stem>_topasaid.zip` by
-default; `topasaid_plotter_session.py`); "Open session…" (Open / import, the empty-plot card),
+default; `topasaid_plotter_session.py`); "Open session…" (Open / import),
 Open…, a pasted path or the command line (`topasaid_plotter.py x_topasaid.zip`; not with
 `--export`, `--html` or `--list`) opens one. A zip is a session if it holds `session.json`
 (format 1): the settings, the Model list and the file shown, the Multiple patterns ticks,

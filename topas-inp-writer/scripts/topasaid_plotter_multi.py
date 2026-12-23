@@ -1,6 +1,6 @@
 """RietApp's Multiple patterns part (a mixin of topasaid_plotter.RietApp): the pattern list of
 the multi views (overlay, waterfall, surface, trends), its rows, ticks, scale boxes and colours,
-the Multiple patterns panel and its callbacks, and clicks on the surface map.
+the Multiple patterns panel and its callbacks, and right-clicks on the plot (untick).
 
 Uses RietApp's state: self.multi (ticks, factors, colours), self.mp_keys, self.mp_cache,
 self.mp_selected, self.picked (the Model list), self.ds, self.app.
@@ -13,7 +13,7 @@ from dash import ALL, ctx, html, Input, no_update, Output, State
 
 from topasaid_plotter_figure import MP_PALETTES, MP_SOFT_CAP
 from topasaid_plotter_data import Dataset, file_kind
-from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _note, _num, _radio, _row, _section, _sub, _text, _tip,
+from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _note, _num, _radio, _row, _section, _sub, _text, _tick, _tip,
                                  list_row, LIST_BOX, read_row_boxes, short_key, ends_style, view_options)
 
 
@@ -81,7 +81,7 @@ class MultiPatterns:
         return out
 
     def mp_delete(self, keys=None):
-        """Drop patterns from the list: keys (a row's ✕, Clear this pattern), else the unticked ones
+        """Drop patterns from the list: keys (a row's ✕, Delete this), else the unticked ones
         (Delete unticked). A file with none left leaves the Model list and is not listed again by
         Rescan folder; the file shown, if it goes, is replaced by the next one left. Returns (file to
         open or None, status message or None)."""
@@ -173,10 +173,20 @@ class MultiPatterns:
                  dbc.Input(id="mp_nth", type="number", min=1, step=1, value=2, debounce=True, size="sm",
                            style={"width": "48px"}),
                  _btn("Untick all", "mp_untick_all")),
+            _tip("mp_invert", "select the rows that are not selected, and unselect the others (Ctrl+I, "
+                 "Cmd+I on a Mac, with the mouse over the list): e.g. select the few to keep, invert, "
+                 "then untick or delete the rest"),
             _tip("mp_tick_nth", "tick the first row and every nth after it (n: the box), untick the rows between: "
                  "the whole list, or only the selected rows when two or more are selected (Shift-click a block)"),
-            _bar(_btn("Delete unticked", "mp_del"), _btn("Colour selected…", "mp_colour_sel"),
-                 _btn("Auto colours", "mp_colour_auto")),
+            html.Div(className="rp-grid2", children=[
+                _btn("Invert selection", "mp_invert"), _btn("Delete unticked", "mp_del"),
+                _btn("Colour selected…", "mp_colour_sel"), _btn("Auto colours", "mp_colour_auto")]),
+            _dim("m_focus", html.Div(_tick("mp_focus", "grey all but shown and selected", st["mp_focus"]),
+                                     id="mp_focus_box")),
+            _tip("mp_focus_box", "every pattern pale grey except the one shown and the rows selected (Shift-click, "
+                 "Ctrl-click, here or on the plot): overlay and waterfall draw those in Style's Observed and "
+                 "Calculated colours (blue and red), none thicker; surface in the Colour palette, the rest on a "
+                 "grey scale. Colours picked in the list still apply"),
             _tip("mp_del", "remove the unticked patterns from this list and the Model list (the files are not changed)"),
             _tip("mp_colour_sel", "one colour for every selected row (click a name, Shift-click or Ctrl-click more); "
                  "used by overlay and waterfall, and by Surface shading"),
@@ -194,7 +204,8 @@ class MultiPatterns:
                 _row("Ycalc colour", _radio("mp_calc", [("red", "red"), ("same", "pattern's colour")],
                                             st["mp_calc"])))),
             _dim("m_pal", tip("mp_palette", "auto: distinct colours up to 9 patterns (10 when Ycalc is not red), "
-                              "viridis above",
+                              "viridis above; surface: viridis unless a series is picked. With 'grey all but shown and "
+                              "selected' ticked: not used in overlay and waterfall; in surface, the shown and selected rows",
                 _row("Colour palette", _dropdown("mp_palette", st["mp_palette"] if st["mp_palette"] in dict(MP_PALETTES)
                                                  else "viridis", [{"label": l, "value": v} for v, l in MP_PALETTES])))),
             _dim("m_ticks", tip("mp_ticks", "off at start (quicker with many patterns); auto: each in waterfall, off in "
@@ -255,15 +266,16 @@ class MultiPatterns:
                       Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
                       Input("mp_click", "data"), State("view", "value"), prevent_initial_call=True)
         def mp_click(c, view):
-            """A click on the plot sent by callbacks.js (click) or rows.js (right-click). Overlay /
-            waterfall: Shift-click on a pattern shows it (Model / Pattern: drawn highlighted);
-            right-click (ctrl: true) unticks it. Surface: the same for the row clicked. Ctrl-click
-            selects in the list and never reaches here."""
+            """A right-click on the plot (rows.js; ctrl: true) unticks the pattern under the mouse
+            (surface: the row). Other clicks select in the list (callbacks.js's click calls rows.js's
+            _rpPick; a plain click shows through row_pick) and do not come here; a message without
+            ctrl still shows the pattern."""
             ticks = ctx.outputs_list[2]
             key = self.mp_trace_keys.get(c.get("curve")) if c else None
             sf = self.surface
-            if c and view == "surface" and self.eff_view == "surface" and c.get("curve") == 0 \
-                    and sf["rows"] and isinstance(c.get("y"), (int, float)):   # the map (trace 0): nearest row
+            if c and view == "surface" and self.eff_view == "surface" \
+                    and isinstance(c.get("curve"), int) and c["curve"] < sf.get("map_n", 1) \
+                    and sf["rows"] and isinstance(c.get("y"), (int, float)):   # the map (its traces first): nearest row
                 key = sf["rows"][min(range(len(sf["y"])), key=lambda i: abs(sf["y"][i] - c["y"]))]
             if not key:
                 return no_update, no_update, [no_update] * len(ticks)

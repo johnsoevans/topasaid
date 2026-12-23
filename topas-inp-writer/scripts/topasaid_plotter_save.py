@@ -15,7 +15,7 @@ from topasaid_plotter_figure import (build_figure, export_settings, is_on, Multi
                                      write_shown)
 from topasaid_plotter_export import export_figure, IMG_FORMATS, write_data_url
 from topasaid_plotter_data import MANIPULATED, save_settings, save_user_defaults, settings_path, USER_DEFAULTS
-from topasaid_plotter_ui import (_bar, _btn, _check, _num, _row, _section, _sub, _text, _tip, ask_save_path,
+from topasaid_plotter_ui import (_bar, _btn, _check, _num, _row, _section, _sub, _text, _tick, _tip, ask_save_path,
                                  CONTROLS, MULTI_VIEWS)
 
 
@@ -31,6 +31,10 @@ class SaveExport:
             _tip("export_browse", "choose the folder and name in a dialog (else the file is saved next to the data)"),
             _tip("export", "the extension sets the format: .png .svg .jpg (instant), .pdf (vector, via headless "
                  "Chrome/Edge, ~30 s), .html; drawn at Style's Width × Height. Saved next to the data file"),
+            html.Div(_tick("export_size", "Show at export size", st.get("export_size")), id="export_size_box"),
+            _tip("export_size_box", "on: the plot is drawn at Style's Width × Height, as it is exported (scroll to "
+                 "see it all); off: drawn to fill the space beside the panel, redrawn when the window changes. "
+                 "Exports always use Width × Height."),
             html.Div(_check("export_dark", "export dark (dark theme only)", st.get("export_dark")), id="export_dark_box"),
             _tip("export_dark_box", "Ticked: with the dark theme, exports are drawn dark as on screen. Unticked: "
                  "exports are always drawn light (white background), as journals and most slides need. With the "

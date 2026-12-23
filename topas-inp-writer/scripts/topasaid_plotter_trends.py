@@ -269,6 +269,8 @@ class TrendsFigure(MultiFigureBuilder):
     def hover_names(self):
         if self.src == "file":
             t = self.table
+            if not t:                               # no results file yet (TOPAS has not written it)
+                return []
             col = next((c for c in t.cols if c not in t.num), None)
             return t.text[col] if col else [f"row {j + 1}" for j in range(t.n)]
         return [it["label"] for it in self.items]
@@ -478,7 +480,7 @@ def register_trends(rapp, ask_open_paths):
     """The section's callbacks: options and values of the drop-downs for the source, the common-x
     greying, the rows shown, and Browse…. rapp: the RietApp (ds, mp_items)."""
     app = rapp.app
-    mem = {"src": None}
+    mem = {"src": None, "table": False}
     ids = [(f"tr_x_{i}", f"tr_y1_{i}", f"tr_y2_{i}") for i in range(1, TREND_MAX + 1)]
     outs = []
     for x, y1, y2 in ids:
@@ -510,8 +512,12 @@ def register_trends(rapp, ask_open_paths):
             if not items and not is_on(file_on):
                 status = "Nothing open: from a results file. " + (status if table or f else
                                                                   "Browse… for one (e.g. results.txt)")
-        reset = mem["src"] is not None and mem["src"] != src or (src == "file" and ctx.triggered_id == "tr_file")
-        mem["src"] = src
+        # a results file that has just appeared (e.g. started with --trends before TOPAS wrote it)
+        # gets the defaults: with no file every plot was set to nothing, which would otherwise stick
+        appeared = src == "file" and table is not None and mem["src"] == "file" and not mem["table"]
+        reset = (mem["src"] is not None and mem["src"] != src or (src == "file" and ctx.triggered_id == "tr_file")
+                 or appeared)
+        mem["src"], mem["table"] = src, table is not None
         plots = resolve(st, table, reset=reset, src=src)
         xo, yo = choices(src, table)
         res = []

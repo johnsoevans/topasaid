@@ -330,7 +330,7 @@ def settings_path(inp):
 
 # settings that belong to one refinement and never go into the user-wide defaults
 INP_ONLY_KEYS = {"pattern", "phases", "view", "colors", "zoom", "title", "xlabel", "ylabel",
-                 "lib_ids", "lib_min_rel", "lib_dir", "lib_show", "pk_show", "lib_mode", "lib_dash", "lib_on", "lib_scale", "lib_color", "lib_pos"}
+                 "lib_ids", "lib_min_rel", "lib_dir", "lib_show", "lib_mode", "lib_dash", "lib_on", "lib_scale", "lib_color", "lib_pos"}
 
 
 def load_settings(inp, extra=None):

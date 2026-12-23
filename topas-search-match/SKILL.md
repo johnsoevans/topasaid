@@ -90,7 +90,7 @@ python library.py list --elements Zn O | show ID | remove ID ... | prefer ID | n
 python library.py check-adp [--dry-run]           # reject entries with absurd ADPs (older libraries)
 
 python scoring.py PATTERN --elements Zn O Al Ca F --out RUNDIR [--instrument "NAME"] [--slits fixed|variable]
-                  [--wavelength Å] [--sample-t 293]
+                  [--wavelength Å] [--sample-t 293] [--quick]
 
 python verify.py rank    RUNDIR/<stem>_screen.json
 python verify.py accept  SCREEN.json --start 1,2 [--keep ID] [--eliminate ID]
@@ -104,7 +104,10 @@ python verify.py report  SCREEN.json
   structures already present are skipped.
 - **Screen** (`PATTERN` is `.raw`, `.xy` or `.xye`): writes `<stem>_screen.json` and prints the
   shortlist, the unexplained peaks and the exclusions. A "main phase missing" warning means
-  stop and ask; never add another chemistry yourself.
+  stop and ask; never add another chemistry yourself. `--quick` is for screens of many
+  thousands of entries (SM12a): 4–12× faster, the same round picks in every test, the
+  wide-cell pass sometimes weaker. Use it only when the user asks for speed or agrees to it
+  for a large search; the normal screen is the default.
 - **Verify:** `rank` refines all shortlisted phases at once (stop and ask if it warns); `accept`
   adds phases by significance and line support, starting from the phase `rank` prints as
   `Start accept from:`; `combos`

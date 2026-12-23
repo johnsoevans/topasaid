@@ -6,7 +6,8 @@ window.dash_clientside = Object.assign({}, window.dash_clientside);
 window.dash_clientside.tplot = {
   // The cursor readout above the plot, all in the browser (no server call per mouse move): the
   // x under the mouse in 2θ, d and Q (from the axis shown and the wavelength); two clicks measure
-  // the difference, a third starts again; a new plot clears the marks.
+  // the difference (single view: plain clicks; every view: clicks with the ruler on, or Alt-clicks),
+  // a third starts again; a new plot clears the marks.
   cursor: function(hover, click, info) {
     var dc = window.dash_clientside, trig = dc.callback_context.triggered.map(function (t) { return t.prop_id; });
     if (!info) { window._rpMarks = []; return ''; }
@@ -33,8 +34,10 @@ window.dash_clientside.tplot = {
       return (p && typeof p.x === 'number') ? p.x : null;
     };
     var m = window._rpMarks || [];
-    if (trig.indexOf('graph.clickData') >= 0 && px(click) !== null && !window._rpShift && !window._rpMod
-        && info.view !== 'surface') {
+    // measuring: any click with the ruler on (every view); else a plain click in the single view and
+    // an Alt-click in overlay, waterfall and surface (a plain click there selects, as in the pattern list)
+    var measure = window._rpRuler || (info.multi ? window._rpAlt : (!window._rpShift && !window._rpMod));
+    if (trig.indexOf('graph.clickData') >= 0 && px(click) !== null && measure) {
       m = (m.length === 1) ? [m[0], px(click)] : [px(click)];
     }
     window._rpMarks = m;
@@ -50,6 +53,8 @@ window.dash_clientside.tplot = {
       text += (text ? '      |      ' : '') + 'measured: ' + fmt(dl || null, Math.abs(m[1] - m[0]), true);
     } else if (m.length === 1) {
       text += (text ? '      |      ' : '') + 'click a second point to measure';
+    } else if (window._rpRuler) {
+      text += (text ? '      |      ' : '') + 'ruler on: click two points to measure';
     }
     return text;
   },
@@ -116,7 +121,7 @@ window.dash_clientside.tplot = {
     document.addEventListener('mousedown', function (e) {
       var g = document.getElementById('graph');
       if (g && g.contains(e.target)) {          // for click and cursor
-        window._rpMod = !!(e.ctrlKey || e.metaKey); window._rpShift = !!e.shiftKey;
+        window._rpMod = !!(e.ctrlKey || e.metaKey); window._rpShift = !!e.shiftKey; window._rpAlt = !!e.altKey;
       }
       if (e.button !== 1 || !window._rpWf || !g || !g.contains(e.target)) { return; }
       var gd = g.querySelector('.js-plotly-plot') || g, fl = gd._fullLayout;
@@ -190,29 +195,26 @@ window.dash_clientside.tplot = {
     return window.dash_clientside.no_update;
   },
 
-  // Clicks on the plot in the multi views (the modifiers are noted by drag's mousedown listener):
-  // overlay / waterfall: Shift-click on a curve makes it the one shown (mp_click), Ctrl-click adds
-  // it to the list's selection or takes it out, a plain click measures (cursor). Surface: a click
-  // on a row shows and selects it, Shift-click selects the rows from the last one, Ctrl-click adds
-  // or removes one (rows.js's _rpPick). Right-click unticks a pattern (rows.js).
+  // Clicks on the plot in the multi views (the modifiers are noted by drag's mousedown listener), as
+  // in the pattern list (rows.js's _rpPick): a click on a curve (overlay, waterfall) or a row (surface)
+  // shows that pattern and selects it alone; Shift-click selects the block from the last one clicked,
+  // in the order drawn; Ctrl-click (Cmd on a Mac) adds one to the selection, or takes it out. With the
+  // ruler on, or Alt held, a click measures instead (cursor; a plain click in the single view).
+  // Right-click unticks a pattern (rows.js).
   click: function(click, info) {
     var no = window.dash_clientside.no_update, p = click && click.points && click.points[0];
-    if (!p || !info || !info.multi) { return no; }
-    var mode = window._rpShift ? 'shift' : (window._rpMod ? 'ctrl' : 'plain');
+    if (!p || !info || !info.multi || window._rpAlt || window._rpRuler || !window._rpPick) { return no; }
+    var mode = window._rpShift ? 'shift' : (window._rpMod ? 'ctrl' : 'plain'), k = null;
     if (info.view === 'surface') {
-      if (p.curveNumber !== 0 || !info.rows || typeof p.y !== 'number' || !window._rpPick) { return no; }
+      if (p.curveNumber >= (info.map_n || 1) || !info.rows || typeof p.y !== 'number') { return no; }
       var best = -1, d = Infinity;
       info.rows_y.forEach(function (y, i) { if (Math.abs(y - p.y) < d) { d = Math.abs(y - p.y); best = i; } });
-      if (best >= 0) { window._rpPick('mp_rows', info.rows[best], mode, info.rows); }
-      return no;
+      k = best >= 0 ? info.rows[best] : null;
+    } else {
+      k = info.traces && info.traces[p.curveNumber];
     }
-    if (mode === 'ctrl') {
-      var k = info.traces && info.traces[p.curveNumber];
-      if (k && window._rpPick) { window._rpPick('mp_rows', k, 'ctrl'); }
-      return no;
-    }
-    if (mode !== 'shift') { return no; }
-    return {curve: p.curveNumber, y: p.y, ctrl: false, t: Date.now()};
+    if (k) { window._rpPick('mp_rows', k, mode, info.rows || undefined); }
+    return no;
   },
 
   // The side panel (RietApp.page_callbacks): a rail icon shows its panel; the active one's icon
@@ -265,18 +267,25 @@ window.dash_clientside.tplot = {
   // The top bar's 'Models:' (or 'File:' when one file is open: no Model drop-down).
   nav_label: function(style) { return (style || {}).display === 'none' ? 'File:' : 'Models:'; },
 
-  // The empty-plot card's buttons press the Open / import panel's Open…, Open folder… and Open
-  // session… (which need not be shown).
-  click_other: function() {
-    var to = {empty_open: 'open_btn', empty_open_dir: 'open_dir', empty_open_session: 'session_open'}[
-      window.dash_clientside.callback_context.triggered_id];
-    var b = to && document.getElementById(to);
-    if (b) { b.click(); }
-    return window.dash_clientside.no_update;
-  },
-
   // Display: the AsLS boxes grey out when the background model is rolling (they do nothing then).
   asls_dim: function(est) { return est === 'rolling' ? 'rp-off' : ''; },
+
+  // Search match step 2: what the matches line says the moment the chemistry changes, with the
+  // seconds counting up (a timer here, no server call; it stops when the server's answer, the
+  // number found, replaces the line and its .rp-secs).
+  searching: function(q) {
+    clearInterval(window._rpSearchTimer);
+    if (!(q || '').trim()) { return 'set chemistry above then select here'; }
+    var t0 = Date.now();
+    window._rpSearchTimer = setInterval(function() {
+      var s = document.querySelector('#lib_hits_note .rp-secs');
+      if (!s) { clearInterval(window._rpSearchTimer); return; }
+      s.textContent = Math.round((Date.now() - t0) / 1000) + ' s';
+    }, 1000);
+    return ['looking for chemistry matches (',
+            {type: 'Span', namespace: 'dash_html_components', props: {className: 'rp-secs', children: '0 s'}},
+            ')…'];
+  },
 
   // New (model_clear) empties the Search match chemistry box too.
   clear_text: function() { return ''; },
@@ -330,3 +339,26 @@ window.dash_clientside.tplot = {
   }
 
 };
+
+// The ruler (the icon at the left of the readout line above the plot): while on (window._rpRuler),
+// clicks on the plot measure in every view (tplot.cursor) and do not select patterns (tplot.click);
+// the plot shows a crosshair. A click on the icon or Esc turns it off; Esc then leaves the pattern
+// selection alone (this listener runs first and stops the key). Switching it on starts a new
+// measurement.
+(function () {
+  var set = function (on) {
+    window._rpRuler = on;
+    window._rpMarks = [];
+    var b = document.getElementById('ruler_btn'), a = document.getElementById('plot_area');
+    var r = document.getElementById('cursor_readout');
+    if (b) { b.classList.toggle('active', on); }
+    if (a) { a.classList.toggle('rp-measuring', on); }
+    if (r) { r.textContent = on ? 'ruler on: click two points to measure (Esc or the ruler to stop)' : ''; }
+  };
+  document.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('#ruler_btn')) { set(!window._rpRuler); }
+  });
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && window._rpRuler) { set(false); e.stopPropagation(); }
+  }, true);
+})();

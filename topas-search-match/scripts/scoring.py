@@ -3,7 +3,7 @@
 scoring.py -- the Python screen: rank library entries against one observed pattern.
 
     scoring.py PATTERN [--lib DIR] [--elements Fe Ti O] [--require O]
-               [--out DIR] [--sample-t 293] [--shortlist 20] [--rounds 3]
+               [--out DIR] [--sample-t 293] [--shortlist 20] [--rounds 3] [--quick]
 
 PATTERN is .xy, .xye or Bruker .raw (read by topas-inp-writer's
 peak_search.load_pattern, with a timeout; a .raw is copied into the work
@@ -22,6 +22,15 @@ Steps:
      exactly with the scalar _score_one, which gives every number reported;
      PARALLEL_MIN (1000) or more entries are scored in worker processes (Workers, same
      results);
+     Entries that cannot matter are not scored at all: score_bounds gives every entry an
+     upper bound on its score from cheap array passes (lines in reach of the peaks, lines
+     surely absent, least unexplained area), and round 1 scores only what its first groups
+     need (score_first), the later rounds and the wide-cell pass only what can reach their
+     best score or resembles it (score_best). The results are the same as scoring every
+     entry (BOUND = False does that). --quick (quick=True) instead ranks the entries by an
+     approximate score (quick_scores: each entry's strongest lines on a coarse grid, many
+     entries per array pass) and scores only the highest (QUICK_FIRST, QUICK_LATER): much
+     faster on a large library, usually the same picks, not guaranteed;
   3. look-alikes are grouped by peak-list similarity (one slot, ranked
      alternatives; representative = an entry the user flagged preferred,
      else measured nearest the sample temperature
@@ -49,7 +58,7 @@ prints a table. The
 weights and limits come from the Thresholds table of
 references/search-match-conventions.md.
 
-screen() is also called from topasaid_plotter (Score entries, Search+score): there
+screen() is also called from topasaid_plotter (Score entries, Score+add): there
 it takes the pattern as xy, only the listed entry_ids, sig_mult (the Find peaks
 threshold instead of the default), rounds, write=False and readonly=True (nothing
 written, the library opened read-only), and progress(stage, done, total), called
@@ -177,7 +186,7 @@ class Observed:
 
     def __getstate__(self):
         """Pickled for the worker processes without the table caches (rebuilt there)."""
-        return {k: v for k, v in self.__dict__.items() if k not in ("_near", "_tables")}
+        return {k: v for k, v in self.__dict__.items() if k not in ("_near", "_tables", "_btab")}
 
     def detect_limit(self, tth):
         return self.sig * np.sqrt(np.maximum(np.interp(tth, self.x, self.bkg), 1.0))
@@ -493,6 +502,228 @@ def score_phase(cand, obs: Observed, inst, active, masked, grid=None, disps=None
                       cell_range=cell_range)
 
 
+# --------------------------------------------------------------------------
+# Upper bounds: entries that cannot reach the best score are not scored
+# --------------------------------------------------------------------------
+BOUND = True            # rounds after the first and the wide-cell pass score only the entries whose
+                        # bound reaches the best score (same results; False: score every entry)
+BOUND_LINES = 300_000   # lines per array pass of score_bounds (bounds memory)
+BOUND_FIRST = 8         # entries of highest bound scored first, for the first threshold
+BOUND_PROBE = 256       # wide-cell pass: entries of highest coarse bound given the finest bound
+BOUND_KEEP = 0.75       # wide-cell pass: no finer blocks once a level keeps more than this share
+BOUND_MIN = 50          # fewer entries are scored without bounds
+
+
+def _range_table(v, fn):
+    """Sparse table of v for range queries of fn (np.minimum or np.maximum), as one array:
+    row j holds fn over v[i : i + 2**j] (padded at the end)."""
+    v = np.asarray(v, float)
+    rows = [v]
+    k = 1
+    while 2 * k <= len(v):
+        p = rows[-1]
+        rows.append(np.concatenate([fn(p[:-k], p[k:]), p[len(p) - k:]]))
+        k *= 2
+    return np.vstack(rows)
+
+
+def _range_query(t, i, j, fn):
+    """fn over v[i..j] (inclusive, i <= j) for index arrays i, j (t from _range_table)."""
+    lev = np.frexp(np.maximum(j - i + 1, 1).astype(float))[1] - 1      # floor(log2 n), exact
+    return fn(t[lev, i], t[lev, j - (1 << lev) + 1])
+
+
+def _bound_tables(obs, inst):
+    """Tables of the pattern for score_bounds, on width_limit's grid (cached on obs): range tables
+    of the width (min, max) and of the detection limit (max), the limit over a grid interval
+    covering both the table's values and the exact ones (interpolated between data points)."""
+    obs.width_limit(np.array([obs.x[0]]), inst["tchz"])        # makes obs._tables
+    key = (obs._tables[1], len(obs._tables[2]), tuple(sorted(dict(inst["tchz"]).items())))
+    tab = getattr(obs, "_btab", None)
+    if tab is None or tab[0] != key:
+        _, g0, w, lim = obs._tables
+        ng = len(w)
+        g = g0 + obs.TABLE_STEP * np.arange(ng + 1)
+        limd = obs.detect_limit(obs.x)
+        nx = len(obs.x)
+        jb = np.clip(np.searchsorted(obs.x, g[:-1], "right") - 1, 0, nx - 1)   # data point at or before g_i
+        ja = np.clip(np.searchsorted(obs.x, g[1:], "left"), 0, nx - 1)         # at or after g_i+1
+        limx = _range_query(_range_table(limd, np.maximum), jb, np.maximum(ja, jb), np.maximum)
+        tab = obs._btab = (key, g0, ng, _range_table(w, np.minimum), _range_table(w, np.maximum),
+                           _range_table(np.maximum(lim, limx), np.maximum))
+    return tab
+
+
+def _seg_sort(seg, val):
+    """Indices that sort by seg (small non-negative ints, sorted stably: a radix sort), then val
+    (equal values in any order)."""
+    o = np.argsort(val)
+    return o[np.argsort(seg[o], kind="stable")]
+
+
+def score_bounds(cands, obs, inst, active, masked, blocks, disp, min_hits=1, wide=False):
+    """An upper bound on each entry's score (score_phase; score_wide when wide), from array
+    passes over all the entries' lines at once; -inf where the entry cannot score at all.
+
+    Over a block of cell scales (fa0, fa1, fc0, fc1) and displacements within +-disp, a line
+    lies within [t_lo, t_hi]; with the widest tolerance there it can hit only the active peaks
+    in reach, and a line that can reach no active and no masked peak and stays in the pattern
+    range is never hit nor neutral, so it is absent whenever it is detectable. For m lines hit:
+    k_h is at least the median of the m smallest (lowest peak in reach x narrowest width /
+    intensity) of the lines in reach, so each such line with DETECT_MARGIN x its highest limit
+    x its widest width / intensity below that bound is surely absent (intensity F); the hit
+    intensity is at most H, the sum of the m strongest lines in reach; then explained - W_ABSENT
+    x absent is at most (H - F / 2) / (H + F), the unexplained area is at least that of the
+    active peaks no line can reach, the cell penalty at least 0, and the line credit is
+    min(1, m / full_lines). The bound is the best over m >= min_hits and over the blocks; for
+    the wide-cell pass (n_hit >= min_hits at the best point) it is weighted by 1 - that least
+    unexplained area. Every width and limit the score uses (tables and exact values) lies
+    within the ranges taken, intensity sums are exact integers (hit lines rounded up, absent
+    ones down), and the comparisons carry small margins, so no score exceeds its bound.
+    cands may carry A, C (uniaxial_form): d from cand_d; else d scales isotropically by fa."""
+    n_e = len(cands)
+    ub = np.full(n_e, -np.inf)
+    P, A, N = obs.pos[active], obs.area[active], obs.net[active]
+    if not n_e or not len(P):
+        return ub
+    o = np.argsort(P)
+    P, A, N = P[o], A[o], N[o]
+    nP, total = len(P), A.sum()
+    ms = np.sort(np.asarray(masked, float))
+    lo, hi = obs.x[0] + 0.3, obs.x[-1] - 0.3
+    _, g0, ng, wmin_t, wmax_t, lim_t = _bound_tables(obs, inst)
+    st = obs.TABLE_STEP
+    gg = g0 + st * np.arange(ng)
+    pa, pb = np.searchsorted(P, gg, "left"), np.searchsorted(P, gg, "right")
+    ma, mb = np.searchsorted(ms, gg, "left"), np.searchsorted(ms, gg, "right")
+    nmin_t = _range_table(N, np.minimum)
+    eps = 1e-6
+    lam = obs.lam
+    lens = np.array([len(c["d"]) for c in cands])
+    cuts, acc = [0], 0
+    for k, n in enumerate(lens):          # chunks of entries, about BOUND_LINES lines each
+        acc += n
+        if acc >= BOUND_LINES or k + 1 - cuts[-1] >= 30000:
+            cuts.append(k + 1)
+            acc = 0
+    if cuts[-1] != n_e:
+        cuts.append(n_e)
+
+    def gidx(t, up):
+        """Grid index at or below (up: at or above) t, clipped to the grid."""
+        f = (t - g0) / st
+        return np.clip(np.ceil(f) if up else np.floor(f), 0, ng - 1).astype(np.intp)
+
+    for c0, c1 in zip(cuts[:-1], cuts[1:]):
+        part, ln, ne = cands[c0:c1], lens[c0:c1], c1 - c0
+        if not ln.sum():
+            continue
+        e = np.repeat(np.arange(ne, dtype=np.int16), ln)
+        lstart = np.concatenate([[0], np.cumsum(ln)[:-1]])
+        I = np.concatenate([np.asarray(c["I"], float) for c in part])
+        if any("A" in c for c in part):
+            Ah = np.concatenate([np.asarray(c["A"], float) if "A" in c else np.asarray(c["d"], float) ** -2.0
+                                 for c in part])
+            Ch = np.concatenate([np.asarray(c["C"], float) if "A" in c else np.zeros(len(c["d"])) for c in part])
+            d = None
+        else:
+            d = np.concatenate([np.asarray(c["d"], float) for c in part])
+        # intensities as integers relative to the entry's strongest line (2**32), up and down
+        has = ln > 0
+        imax = np.zeros(ne)
+        imax[has] = np.maximum.reduceat(I, lstart[has])
+        scale = np.where(imax > 0, 2.0 ** 32 / np.where(imax > 0, imax, 1.0), 0.0)[e]
+        Iu = np.ceil(I * scale).astype(np.int64)
+        Id = np.floor(I * scale).astype(np.int64)
+        best_e = np.full(ne, -np.inf)
+        for fa0, fa1, fc0, fc1 in blocks:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                if d is None:
+                    dmax = 1 / np.sqrt(Ah / (1 + fa1) ** 2 + Ch / (1 + fc1) ** 2)
+                    dmin = 1 / np.sqrt(Ah / (1 + fa0) ** 2 + Ch / (1 + fc0) ** 2)
+                else:
+                    dmax, dmin = d * (1 + fa1), d * (1 + fa0)
+                s_lo = lam / (2 * dmax * (1 + eps))            # larger d, smaller angle
+                s_hi = lam / (2 * dmin * (1 - eps))
+                t_lo = 2 * np.degrees(np.arcsin(s_lo)) - disp * np.sqrt(1 - s_lo * s_lo) - eps
+                t_hi = 2 * np.degrees(np.arcsin(s_hi)) + disp * np.sqrt(1 - s_hi * s_hi) + eps
+            t_hi = np.where(np.isnan(t_hi), np.inf, t_hi)      # vanishes (past 180 deg) at some scales
+            with np.errstate(invalid="ignore"):
+                live = (t_lo < hi) & (t_hi > lo)               # NaN t_lo (no reflection): False
+            surely_in = live & (t_lo > lo) & (t_hi < hi)
+            u_lo = np.where(live, np.maximum(t_lo, lo), lo)    # where the line can be counted
+            u_hi = np.where(live, np.minimum(t_hi, hi), lo)
+            i0 = gidx(u_lo, False) - 1
+            i1 = gidx(u_hi, True) + 1
+            i0, i1 = np.maximum(i0, 0), np.minimum(i1, ng - 1)
+            wmax = _range_query(wmax_t, i0, i1, np.maximum) * (1 + 1e-4) + 1e-9
+            tol = np.maximum(0.06, wmax)
+            ia = pa[gidx(u_lo - tol - eps, False)]
+            ib = pb[gidx(u_hi + tol + eps, True)]
+            reach = live & (ib > ia)
+            if len(ms):
+                mreach = mb[gidx(u_hi + tol + eps, True)] > ma[gidx(u_lo - tol - eps, False)]
+            else:
+                mreach = np.zeros(len(I), bool)
+            ir = np.flatnonzero(reach)
+            if not len(ir):
+                continue
+            er = e[ir]
+            # k_h bound of each line in reach, sorted per entry; q = the median of the m smallest
+            vmin = _range_query(nmin_t, ia[ir], ib[ir] - 1, np.minimum) \
+                * _range_query(wmin_t, i0[ir], i1[ir], np.minimum) * (1 - 1e-3)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                vmin = vmin / I[ir]
+            vmin = np.where(np.isfinite(vmin), vmin, 0.0)
+            nr = np.bincount(er, minlength=ne)
+            rstart = np.concatenate([[0], np.cumsum(nr)[:-1]])
+            o1 = _seg_sort(er, vmin)
+            es = er[o1]                                        # entry of each sorted position
+            a_s = vmin[o1]
+            base = rstart[es]
+            rank = np.arange(len(ir)) - base
+            q = 0.5 * (a_s[base + rank // 2] + a_s[base + (rank + 1) // 2]) * (1 - 1e-9)
+            # H: the m strongest lines in reach (prefix sums per entry, exact integers)
+            cH = np.cumsum(Iu[ir][_seg_sort(er, -I[ir])])
+            H = cH - np.concatenate([[0], cH])[base]
+            # F: lines surely absent once k_h exceeds kappa; per query q, the kappas below it
+            iu = np.flatnonzero(surely_in & ~reach & ~mreach)
+            limmax = _range_query(lim_t, i0[iu], i1[iu], np.maximum) * (1 + 1e-6)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                kap = DETECT_MARGIN * limmax * wmax[iu] / I[iu]
+            # nudged up, so a kappa sorted before a query of equal value is still below it
+            kap = np.nextafter(np.where(np.isnan(kap), np.inf, kap), np.inf)
+            eu = e[iu]
+            ent = np.concatenate([es, eu])
+            val = np.concatenate([q, kap])
+            wgt = np.concatenate([np.zeros(len(q), np.int64), Id[iu]])
+            om = _seg_sort(ent, val)
+            cw = np.cumsum(wgt[om])
+            uw = np.concatenate([[0], np.cumsum(np.bincount(eu, weights=Id[iu], minlength=ne).astype(np.int64))])
+            isq = om < len(q)
+            F = np.empty(len(q), np.int64)
+            F[om[isq]] = cw[isq] - uw[es[om[isq]]]
+            # least unexplained area: active peaks no line in reach can hit
+            cov = np.bincount(er.astype(np.int64) * (nP + 1) + ia[ir], minlength=ne * (nP + 1)) \
+                - np.bincount(er.astype(np.int64) * (nP + 1) + ib[ir], minlength=ne * (nP + 1))
+            cov = np.cumsum(cov.reshape(ne, nP + 1), axis=1)[:, :nP] > 0
+            umin = np.maximum((~cov) @ A / total - 1e-9, 0.0)
+            Hf, Ff = H.astype(float), F.astype(float)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                f = np.where(Hf + Ff > 0, (Hf - 0.5 * Ff) / (Hf + Ff), 0.0)
+            m = rank + 1
+            u = (np.maximum(f, 0.0) - W_UNEXPLAINED * umin[es]) * np.minimum(1.0, m / obs.full_lines)
+            u = np.where(m >= min_hits, u, -np.inf)
+            nz = nr > 0
+            b = np.full(ne, -np.inf)
+            b[nz] = np.maximum.reduceat(u, rstart[nz])
+            if wide:
+                b = np.where(b > 0, b * (1 - umin), np.where(np.isfinite(b), 0.0, -np.inf))
+            best_e = np.maximum(best_e, b)
+        ub[c0:c1] = best_e + 1e-7
+    return ub
+
+
 def _grid_points(grid, disps, cell_range):
     """Arrays (fa, fc, displacement, cell penalty) of every grid point, cell outer and
     displacement inner (the order a loop would take), for score_phase."""
@@ -521,20 +752,48 @@ def uniaxial_form(conn, cand, inst):
     above 0.5 for inst), with each 1/d^2 split into its in-plane part A and its l^2/c^2 part C,
     so a and c can scale apart."""
     import library as L
-    r = cand["row"]
-    ref = L.entry_reflections(conn, r["entry_id"])
+    ref = L.entry_reflections(conn, cand["row"]["entry_id"])
     if ref is None:
         return cand
+    stored = ref["rel"] is not None and L.stored_hash(conn) == inst["hash"]
+    return _uniaxial_from(cand, ref, inst, stored)
+
+
+def _uniaxial_from(cand, ref, inst, stored):
+    """uniaxial_form from the entry's reflections ref (library.entry_reflections; stored: use its
+    stored relative intensities)."""
+    import library as L
     d = ref["d"]
-    rel = ref["rel"] if ref["rel"] is not None and L.stored_hash(conn) == inst["hash"] else \
-        L.relative_intensity(d, ref["i"], inst)[1]
+    rel = ref["rel"] if stored else L.relative_intensity(d, ref["i"], inst)[1]
     keep = rel > 0.5
     if not keep.any():
         return cand
-    l = np.array([float(x.split(";")[0].split()[2]) for x, k in zip(ref["hkl"], keep) if k])
+    if ref.get("l") is not None:
+        l = ref["l"][keep]
+    else:
+        l = np.array([float(x.split(";")[0].split()[2]) for x, k in zip(ref["hkl"], keep) if k])
     d = d[keep]
-    C = l ** 2 / r["c"] ** 2
+    C = l ** 2 / cand["row"]["c"] ** 2
     return dict(cand, d=d, I=rel[keep], A=1 / d ** 2 - C, C=C)
+
+
+def uniaxial_forms(conn, cands, inst):
+    """uniaxial_form of each of cands (the same values), blob entries read in batches."""
+    import library as L
+    blobs = L._blobs(conn, [c["row"]["entry_id"] for c in cands])
+    out = []
+    for c in cands:
+        b = blobs.get(c["row"]["entry_id"])
+        if b is None:
+            out.append(uniaxial_form(conn, c, inst))
+            continue
+        r = np.frombuffer(b[0], L.REFL_DT)
+        if not len(r):
+            out.append(c)
+            continue
+        ref = dict(d=r["d"].astype(float), i=r["i"].astype(float), rel=None, l=r["l"].astype(float))
+        out.append(_uniaxial_from(c, ref, inst, False))
+    return out
 
 
 def wide_grid(uniaxial: bool):
@@ -542,11 +801,12 @@ def wide_grid(uniaxial: bool):
     return [(fa, fc) for fa in fs for fc in fs] if uniaxial else [(f, f) for f in fs]
 
 
-def score_wide(conn, cand, obs, inst, active, masked):
+def score_wide(conn, cand, obs, inst, active, masked, form=None):
     """Score over +-WIDE_CELL_RANGE: an isotropic cell over the whole displacement range
-    (0.05 deg steps), then, for uniaxial cells, a and c apart near the best displacement."""
+    (0.05 deg steps), then, for uniaxial cells, a and c apart near the best displacement.
+    form: the cand's uniaxial_form, when already made."""
     uni = is_uniaxial(cand["row"])
-    c = uniaxial_form(conn, cand, inst) if uni else cand
+    c = (form if form is not None else uniaxial_form(conn, cand, inst)) if uni else cand
     s = score_phase(c, obs, inst, active, masked, grid=wide_grid(False),
                     disps=np.arange(-DISP_RANGE, DISP_RANGE + 1e-9, 0.05), cell_range=WIDE_CELL_RANGE)
     if s is not None and uni:
@@ -609,6 +869,126 @@ def _four_squares_only(n):
 
 
 # --------------------------------------------------------------------------
+# Quick screen: an approximate score ranks the entries, only the highest are scored
+# --------------------------------------------------------------------------
+QUICK_LINES = 20        # strongest lines of each entry in the approximate score
+QUICK_CELLS = 3         # its grid: cell scales over +-CELL_RANGE; the wide-cell pass's over
+QUICK_WIDE_CELLS = 13   # +-WIDE_CELL_RANGE (uniaxial entries: QUICK_WIDE_AC for a and for c);
+QUICK_WIDE_AC = 7       # displacements over +-DISP_RANGE; each tolerance widened by half a step
+QUICK_DISPS = 5
+QUICK_FIRST = (0.03, 1000)     # round 1 scores batches of this share of the entries (at least this
+QUICK_LATER = (0.01, 300)      # many), the later rounds and the wide-cell pass of this
+QUICK_CHUNK = 400       # entries per array pass
+QUICK_STABLE = 10       # round 1 stops when a batch changes none of this many best groups' leaders
+
+
+def quick_lines(cands, obs, K=QUICK_LINES, chunk=5000):
+    """(Q, C, I): each entry's K strongest lines (by stored intensity) within 1 deg of the
+    pattern's range, as rows of 1/d^2 (NaN padded), its l^2/c^2 part (uniaxial_form's C; 0 for
+    other entries) and intensity (0 padded)."""
+    lo, hi = obs.x[0] - 1, obs.x[-1] + 1
+    E = len(cands)
+    Q, C, I = np.full((E, K), np.nan), np.zeros((E, K)), np.zeros((E, K))
+    for e0 in range(0, E, chunk):
+        part = cands[e0:e0 + chunk]
+        lens = np.array([len(c["d"]) for c in part])
+        if not lens.sum():
+            continue
+        d = np.concatenate([np.asarray(c["d"], float) for c in part])
+        cc = np.concatenate([np.asarray(c["C"], float) if "C" in c else np.zeros(len(c["d"])) for c in part])
+        inten = np.concatenate([np.asarray(c["I"], float) for c in part])
+        seg = np.repeat(np.arange(len(part), dtype=np.int16), lens)     # int16: _seg_sort's radix sort
+        with np.errstate(invalid="ignore", divide="ignore"):
+            t = sm.d_to_tth(d, obs.lam)
+        ok = np.flatnonzero((t > lo) & (t < hi))
+        seg, d, cc, inten = seg[ok], d[ok], cc[ok], inten[ok]
+        o = _seg_sort(seg, -inten)
+        seg, d, cc, inten = seg[o], d[o], cc[o], inten[o]
+        rank = np.arange(len(seg)) - np.searchsorted(seg, np.arange(len(part)))[seg]
+        keep = rank < K
+        rows, cols = e0 + seg[keep].astype(np.intp), rank[keep]
+        Q[rows, cols] = 1 / d[keep] ** 2
+        C[rows, cols] = cc[keep]
+        I[rows, cols] = inten[keep]
+    return Q, C, I
+
+
+def quick_scores(Q, C, I, obs, inst, active, masked, grid, cell_range=CELL_RANGE, wide=False,
+                 n_disps=QUICK_DISPS, chunk=QUICK_CHUNK):
+    """Approximate scores of entries (rows of quick_lines), for ranking only: _score_one's score
+    from the strongest lines at the cell scales grid ((fa, fc) pairs, regular in each) times
+    n_disps displacements, each line hitting a peak within its tolerance plus half a grid step
+    (the points between). wide: as score_wide weighs it (at least WIDE_MIN_HITS lines, times
+    the share of the unexplained area explained)."""
+    lo, hi = obs.x[0] + 0.3, obs.x[-1] - 0.3
+    P, A, N = obs.pos[active], obs.area[active], obs.net[active]
+    E, K = Q.shape
+    out = np.full(E, -np.inf)
+    if not len(P) or not E:
+        return out
+    o = np.argsort(P)
+    P, A, N = P[o], A[o], N[o]
+    ms = np.sort(np.asarray(masked, float))
+    total = A.sum()
+    g = np.asarray(grid, float).reshape(-1, 2)
+    steps = [np.diff(np.unique(g[:, k])) for k in (0, 1)]
+    cstep = max([float(v.max()) for v in steps if len(v)], default=0.0)
+    disps = np.linspace(-DISP_RANGE, DISP_RANGE, n_disps)
+    dstep = disps[1] - disps[0] if n_disps > 1 else 0.0
+    pen = CELL_PENALTY * (np.abs(g).max(axis=1) / cell_range) ** 2
+    G, Dn = len(g), n_disps
+    for e0 in range(0, E, chunk):
+        Qc, Cc, Ic = Q[e0:e0 + chunk, None, :], C[e0:e0 + chunk, None, :], I[e0:e0 + chunk]
+        ec = len(Ic)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            d = 1 / np.sqrt((Qc - Cc) / (1 + g[None, :, :1]) ** 2 + Cc / (1 + g[None, :, 1:]) ** 2)   # (e, G, K)
+            base = sm.d_to_tth(d, obs.lam)
+            th = np.radians(base / 2)
+            cs = np.cos(th)
+            slack = 0.5 * dstep * cs + 0.5 * cstep * 2 * np.degrees(np.tan(th))
+            T = (base[:, :, None, :] + disps[None, None, :, None] * cs[:, :, None, :]).reshape(-1, K)
+            ok = (T > lo) & (T < hi)
+        R = len(T)
+        SL = np.broadcast_to(slack[:, :, None, :], (ec, G, Dn, K)).reshape(R, K)
+        Ir = np.broadcast_to(Ic[:, None, None, :], (ec, G, Dn, K)).reshape(R, K)
+        Tc = np.where(ok, T, lo)
+        w, limit, _ = obs.width_limit(Tc, inst["tchz"])
+        tw = np.maximum(0.06, w)
+        tol = tw + SL
+        j, dist = _nearest(P, Tc.ravel())
+        j, dist = j.reshape(R, K), dist.reshape(R, K)
+        hit = ok & (dist <= tol)
+        neutral = np.zeros((R, K), bool)
+        if len(ms):
+            neutral = ok & (_nearest(ms, Tc.ravel())[1].reshape(R, K) <= tol) & ~hit
+        nh = hit.sum(1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.where(hit, N[j] * w / np.where(Ir > 0, Ir, 1), np.nan)
+            v.sort(axis=1)
+            rr = np.arange(R)
+            a, b = np.clip((nh - 1) // 2, 0, K - 1), np.clip(nh // 2, 0, K - 1)
+            k_h = np.where(nh % 2 == 1, v[rr, a], (v[rr, a] + v[rr, b]) / 2)
+            det = ok & (k_h[:, None] * Ir / w > DETECT_MARGIN * limit) & ~neutral
+            absent = det & ~hit
+            isum = (Ir * ((det | hit) & ~neutral)).sum(1)
+            hr, hc = np.nonzero(hit)                 # crowd only matters for the lines that hit
+            th_, twh = Tc[hr, hc], tw[hr, hc]
+            crowd = np.maximum(np.searchsorted(P, th_ + 3 * twh, "right") - np.searchsorted(P, th_ - 3 * twh, "left"), 1)
+            explained = np.bincount(hr, weights=Ir[hr, hc] / crowd, minlength=R) / isum
+            absent_pen = (Ir * absent).sum(1) / isum
+            Js = np.sort(np.where(hit, j, -1), axis=1)
+            first = (Js >= 0) & np.concatenate([np.ones((R, 1), bool), Js[:, 1:] != Js[:, :-1]], axis=1)
+            unexpl = (total - np.where(first, A[np.maximum(Js, 0)], 0).sum(1)) / total
+            pens = np.broadcast_to(pen[None, :, None], (ec, G, Dn)).ravel()
+            s = (explained - W_ABSENT * absent_pen - W_UNEXPLAINED * unexpl - pens) * np.minimum(1.0, nh / obs.full_lines)
+            if wide:
+                s = np.where(nh >= WIDE_MIN_HITS, s * (1 - unexpl), -np.inf)
+            s = np.where((nh > 0) & (isum > 0), s, -np.inf)
+        out[e0:e0 + ec] = s.reshape(ec, -1).max(1)
+    return out
+
+
+# --------------------------------------------------------------------------
 # Grouping
 # --------------------------------------------------------------------------
 def smeared(cand, d_range, step=0.0005, sigma=0.002):
@@ -629,6 +1009,44 @@ def smeared(cand, d_range, step=0.0005, sigma=0.002):
         np.add.at(v, jc[sel], (ii[:, None] * np.exp(-0.5 * (dist / sigma) ** 2))[sel])
     n = np.linalg.norm(v)
     return v / n if n else v
+
+
+def _smear_entry(cand, d_range, k, u, step=0.0005, sigma=0.002):
+    """group()'s cache entry of cand: (v = smeared(cand, d_range) on the grid u (made once by
+    the caller, as smeared makes it), the block sums of v^2 over k grid points, the norms of
+    their 3-block windows, the grid points within k of a non-zero v). The same values as
+    smeared and the per-entry arithmetic it replaces, bit for bit, with less work: the Gaussian
+    only where it is used, the non-zero neighbourhood by running counts, no padding calls."""
+    G = len(u)
+    d = np.asarray(cand["d"], dtype=float)
+    ok = (d > d_range[0]) & (d < d_range[1])
+    v = np.zeros(G)
+    ud, ii = np.log(d[ok]), np.asarray(cand["I"], dtype=float)[ok]
+    if len(ud) and G:
+        w = int(np.ceil(4 * sigma / step)) + 1
+        j = np.floor((ud - u[0]) / step).astype(int)[:, None] + np.arange(-w, w + 2)
+        jc = np.clip(j, 0, G - 1)
+        dist = u[jc] - ud[:, None]
+        sel = (j >= 0) & (j < G) & (np.abs(dist) < 4 * sigma)
+        # bincount adds in the same order as np.add.at, from zero
+        v = np.bincount(jc[sel], weights=np.broadcast_to(ii[:, None], sel.shape)[sel]
+                        * np.exp(-0.5 * (dist[sel] / sigma) ** 2), minlength=G)
+    n = np.linalg.norm(v)
+    if n:
+        v = v / n
+    nb = -(-G // k)
+    vv = np.zeros(nb * k)
+    vv[:G] = v * v
+    sq = vv.reshape(-1, k).sum(axis=1)
+    win = sq.copy()
+    win[:-1] += sq[1:]
+    win[1:] += sq[:-1]
+    win = np.sqrt(win)
+    c = np.zeros(G + 2 * k + 1, np.int32)               # c[k + 1 + p]: non-zero points in 0..p
+    np.cumsum(v != 0, out=c[k + 1:k + 1 + G])
+    c[k + 1 + G:] = c[k + G]
+    cols = np.flatnonzero(c[2 * k + 1:] > c[:G])
+    return v, sq, win, cols
 
 
 def _lags(step=0.0005):
@@ -676,18 +1094,13 @@ def group(scored, obs, sample_t, tick=None, cache=None, best_only=False, limit=N
     # block B lies in blocks B-1..B+1, so (Cauchy-Schwarz) its overlap with a leader is at most
     # sum over B of |v on B-1..B+1| |leader on B|. Leaders whose bound is below GROUP_SIMILARITY
     # cannot match and are skipped; the rest get the exact comparison, so the groups are the same.
-    def block_sq(v):
-        return np.pad(v * v, (0, -len(v) % k)).reshape(-1, k).sum(axis=1)
-
+    u = np.arange(np.log(d_lo), np.log(d_hi), 0.0005)    # smeared's grid
     vecs = {}
     for i, c in enumerate(scored):
         if tick:
             tick("patterns", i, n)
         if c["id"] not in cache:
-            v = smeared(c["cand"], (d_lo, d_hi))
-            sq = block_sq(v)
-            cols = np.flatnonzero(np.convolve(v != 0, np.ones(2 * k + 1), "same") > 0)
-            cache[c["id"]] = (v, sq, np.sqrt(sq + np.pad(sq[1:], (0, 1)) + np.pad(sq[:-1], (1, 0))), cols)
+            cache[c["id"]] = _smear_entry(c["cand"], (d_lo, d_hi), k, u)
         vecs[c["id"]] = cache[c["id"]]
 
     def overlaps(v, cols, leaders):
@@ -796,6 +1209,7 @@ class ScreenStopped(Exception):
 N_WORKERS = max(1, (os.cpu_count() or 1) - 1)     # one core left for the caller (e.g. the plotter)
 PARALLEL_MIN = 1000     # fewer entries are scored in this process: starting the workers costs more than
                         # they save (i7-1165G7, 18 Dec 2026: 333 entries 1.1 s here, 2.7 s in a new pool)
+PARALLEL_WARM = 100     # as few as this once the workers are running (score_best's entries)
 BATCH = 25              # entries per task: progress and Stop act between batches
 _worker_conns = {}
 
@@ -860,7 +1274,8 @@ class Workers:
         self.lib, self.ex, self.failed = str(lib), None, False
 
     def usable(self, n):
-        return n >= PARALLEL_MIN and N_WORKERS > 1 and not self.failed
+        """Worth using for n entries: PARALLEL_MIN or more, or PARALLEL_WARM once started."""
+        return n >= (PARALLEL_MIN if self.ex is None else PARALLEL_WARM) and N_WORKERS > 1 and not self.failed
 
     def score(self, kind, cands, obs, inst, active, masked, report):
         """Scores of cands (score dicts or None); report(done) after each finished batch (it
@@ -905,7 +1320,8 @@ class Workers:
 def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
            shortlist=20, rounds=3, echo=True, include_molecular=False,
            xy=None, entry_ids=None, write=True, readonly=False, sig_mult=None, progress=None,
-           parallel=True, instrument=None, slits=None, wavelength=None, fixed=None, round_done=None):
+           parallel=True, instrument=None, slits=None, wavelength=None, fixed=None, round_done=None,
+           quick=False):
     """The screen. xy: (x, y) arrays instead of reading `pattern` (then only its name is used);
     entry_ids: score only these entries (no analogue search outside them); write: write
     <stem>_screen.json; readonly: open the library read-only (open_readonly); sig_mult: the peak
@@ -919,12 +1335,15 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
     already picked or ticked), in order: each is scored on what is still unexplained and its
     matched peaks explained; it leads the shortlist with round 'fixed'. `rounds` then counts the
     rounds after them. round_done: called as round_done(n) after residual round n; when it
-    returns False the rounds end there and the wide-cell pass is skipped (Stop after this round)."""
+    returns False the rounds end there and the wide-cell pass is skipped (Stop after this round).
+    quick: score only the entries ranked highest by an approximate score (quick_scores): much
+    faster on a large library, usually the same picks, but not guaranteed; the report then says
+    how many entries were scored (key 'quick')."""
     workers = Workers(lib) if parallel else None
     try:
         return _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
                        include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers,
-                       sm.load_instrument(instrument, slits, wavelength), fixed, round_done)
+                       sm.load_instrument(instrument, slits, wavelength), fixed, round_done, quick)
     finally:
         if workers is not None:
             workers.close()
@@ -932,7 +1351,7 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
 
 def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
             include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst,
-            fixed=None, round_done=None):
+            fixed=None, round_done=None, quick=False):
     lib = Path(lib)
     if not (lib / sm.DB_NAME).is_file():   # open_db would create an empty one
         raise SystemExit(f"No library in {lib}: build one with library.py fetch / import_cifs.py, "
@@ -976,9 +1395,11 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
         if progress is not None and (i % every == 0 or i == n) and progress(stage, i, n) is False:
             raise ScreenStopped(stage)
 
-    def score_all(kind, items, stage):
-        """[(id, cand, score dict)] of the (id, cand) items with a score, in their order:
-        score_phase (kind 'normal') or score_wide ('wide'), in the workers when there are many."""
+    forms = {}                           # uniaxial forms made for the wide-cell pass's bounds, by id
+
+    def score_list(kind, items, stage):
+        """Score dicts (None where no score) of the (id, cand) items, in their order: score_phase
+        (kind 'normal') or score_wide ('wide'), in the workers when there are many."""
         n = len(items)
         res = None
         if workers is not None and workers.usable(n):
@@ -989,12 +1410,250 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
                 res = None
         if res is None:
             res = []
-            for i, (_, c) in enumerate(items):
+            for i, (eid, c) in enumerate(items):
                 tick(stage, i, n)
-                res.append(score_wide(conn, c, obs, inst, active, masked) if kind == "wide"
+                res.append(score_wide(conn, c, obs, inst, active, masked, forms.get(eid)) if kind == "wide"
                            else score_phase(c, obs, inst, active, masked))
             tick(stage, n, n)
-        return [(eid, c, s) for (eid, c), s in zip(items, res) if s is not None]
+        return res
+
+    def score_all(kind, items, stage):
+        """[(id, cand, score dict)] of the (id, cand) items with a score, in their order."""
+        return [(eid, c, s) for (eid, c), s in zip(items, score_list(kind, items, stage)) if s is not None]
+
+    def bound_blocks(kind, uni, level):
+        """Cell-scale blocks (fa0, fa1, fc0, fc1) for score_bounds: the normal grid whole; the
+        wide-cell grid (21 steps) whole, in blocks of 7 steps, or of 3 (a and c apart: uniaxial)."""
+        if kind == "normal":
+            return [(-CELL_RANGE, CELL_RANGE, -CELL_RANGE, CELL_RANGE)]
+        fs = np.linspace(-WIDE_CELL_RANGE, WIDE_CELL_RANGE, 21)
+        size = (21, 7, 3)[level]
+        spans = [(fs[i], fs[min(i + size, 21) - 1]) for i in range(0, 21, size)]
+        return [(a0, a1, c0, c1) for a0, a1 in spans for c0, c1 in spans] if uni else \
+            [(a0, a1, a0, a1) for a0, a1 in spans]
+
+    def score_best(kind, items, stage, seed=()):
+        """For the rounds after the first and the wide-cell pass, which use only the best
+        look-alike group: score_all's list, but of the entries that can matter only: those whose
+        bound (score_bounds) reaches the best score found, and those like the best entry (its
+        group's members). group(..., best_only=True) on it gives the group the whole list gives:
+        every entry left out scores below the best (its bound is lower), and resembles it not.
+        When the best is below what the caller accepts (normal: 0; wide: WIDE_MIN_SCORE), the
+        list holds the best found, and every entry left out scores below that limit.
+        seed: ids scored first (the previous round's best), for a high first threshold."""
+        n = len(items)
+        if not BOUND or n < BOUND_MIN:
+            return score_all(kind, items, stage)
+        wide = kind == "wide"
+        floor = WIDE_MIN_SCORE if wide else 0.0
+        res = {}
+
+        def exact(idx):
+            idx = [i for i in idx if i not in res]
+            for i, sc in zip(idx, score_list(kind, [items[i] for i in idx], stage)):
+                res[i] = sc
+
+        tick(stage, 0, n)
+        if wide:
+            uni = np.array([is_uniaxial(c["row"]) for _, c in items], bool)
+            need = [items[i] for i in np.flatnonzero(uni) if items[i][0] not in forms]
+            for (eid, _), f in zip(need, uniaxial_forms(conn, [c for _, c in need], inst)):
+                forms[eid] = f
+            cs = [forms[eid] if u else c for (eid, c), u in zip(items, uni)]
+        else:
+            uni = np.zeros(n, bool)
+            cs = [c for _, c in items]
+        pos = {eid: i for i, (eid, _) in enumerate(items)}
+        exact([pos[eid] for eid in seed if eid in pos])
+
+        def bounds(idx, level):
+            """Upper bounds (score_bounds) of the items idx (others -inf) at a block level."""
+            ub = np.full(n, -np.inf)
+            for u in (False, True):
+                sel = idx[uni[idx] == u]
+                if len(sel):
+                    ub[sel] = score_bounds([cs[i] for i in sel], obs, inst, active, masked,
+                                           bound_blocks(kind, u, level), DISP_RANGE + (0.025 if wide and u else 0.0),
+                                           WIDE_MIN_HITS if wide else 1, wide)
+            return ub
+
+        alive = np.arange(n)
+        levels = (0, 1, 2) if wide else (0,)
+        for level in levels:
+            ub = bounds(alive, level)
+            order = alive[np.argsort(-ub[alive], kind="stable")]
+            if level != levels[-1]:
+                # coarse bounds rank the entries poorly: the finest bounds of the highest few pick
+                # the entries scored for the threshold
+                head = order[:BOUND_PROBE]
+                fine = bounds(head, levels[-1])
+                exact([i for i in head[np.argsort(-fine[head], kind="stable")][:BOUND_FIRST] if np.isfinite(fine[i])])
+            exact([i for i in order[:BOUND_FIRST] if np.isfinite(ub[i])])
+            thr = max([floor] + [sc["score"] for sc in res.values() if sc is not None])
+            before = len(alive)
+            alive = np.array([i for i in order if ub[i] >= thr and i not in res], dtype=np.intp)
+            if not len(alive) or len(alive) > BOUND_KEEP * before:
+                break                    # finer blocks would cost more than they save
+        exact(list(alive))
+        found = [i for i in sorted(res) if res[i] is not None]
+        top = max((res[i]["score"] for i in found), default=None)
+        if top is not None and (top > floor or (wide and top >= floor)):
+            # the entries like the best one, which its group takes whatever they score
+            lead = next(i for i in found if res[i]["score"] == top)
+            rest = [i for i in range(n) if i not in res]
+            if rest:
+                probe = [dict(id=items[lead][0], cand=items[lead][1], score=1.0)] + \
+                    [dict(id=items[i][0], cand=items[i][1], score=-np.inf) for i in rest]
+                alike = {m["id"] for m in group(probe, obs, sample_t, None, smear_cache, best_only=True)[0]["members"][1:]}
+                exact([i for i in rest if items[i][0] in alike])
+        tick(stage, n, n)
+        return [(items[i][0], items[i][1], res[i]) for i in sorted(res) if res[i] is not None]
+
+    first_state = {}                     # round 1 pruned: what complete_first needs
+    qlines, qwide, quick_n = {}, {}, {}  # quick: quick_lines of every candidate, of the wide-cell
+                                         # pass's (uniaxial forms), by id; entries scored per stage
+
+    def score_quick(kind, items, stage, share, seed=(), limit=None):
+        """The quick screen's score_all list, of fewer entries: the seed ids, then batches of the
+        entries of highest approximate score (quick_scores; batch = share: (fraction of the
+        entries, at least)) until a batch changes nothing that matters: the leaders of the
+        first QUICK_STABLE look-alike groups (round 1; `limit` groups are built), else the
+        best score."""
+        n = len(items)
+        frac, least = share
+        m = max(least, int(np.ceil(frac * n)))
+        if m >= n:
+            quick_n[stage] = n
+            return score_all(kind, items, stage)
+        wide = kind == "wide"
+        tick(stage, 0, n)
+        if wide:
+            uni = np.array([is_uniaxial(c["row"]) for _, c in items], bool)
+            need = [items[i] for i in np.flatnonzero(uni) if items[i][0] not in forms]
+            for (eid, _), f in zip(need, uniaxial_forms(conn, [c for _, c in need], inst)):
+                forms[eid] = f
+            need = [(eid, forms[eid] if u else c) for (eid, c), u in zip(items, uni) if eid not in qwide]
+            for (eid, _), q, cc, ii in zip(need, *quick_lines([c for _, c in need], obs)):
+                qwide[eid] = (q, cc, ii)
+            fs = np.linspace(-WIDE_CELL_RANGE, WIDE_CELL_RANGE, QUICK_WIDE_CELLS)
+            fu = np.linspace(-WIDE_CELL_RANGE, WIDE_CELL_RANGE, QUICK_WIDE_AC)
+            p = np.full(n, -np.inf)
+            for u, grid in ((False, [(f, f) for f in fs]), (True, [(fa, fc) for fa in fu for fc in fu])):
+                sel = np.flatnonzero(uni == u)
+                if len(sel):
+                    q, cc, ii = (np.array([qwide[items[i][0]][k] for i in sel]) for k in range(3))
+                    p[sel] = quick_scores(q, cc, ii, obs, inst, active, masked, grid, WIDE_CELL_RANGE, wide=True)
+        else:
+            if not qlines:
+                q, cc, ii = quick_lines(cands, obs)
+                qlines.update(Q=q, C=cc, I=ii, row={c["row"]["entry_id"]: i for i, c in enumerate(cands)})
+            rows = np.array([qlines["row"][eid] for eid, _ in items], dtype=np.intp)
+            fs = np.linspace(-CELL_RANGE, CELL_RANGE, QUICK_CELLS)
+            p = quick_scores(qlines["Q"][rows], qlines["C"][rows], qlines["I"][rows], obs, inst, active, masked,
+                             [(f, f) for f in fs])
+        order = np.argsort(-p, kind="stable")
+        order = order[np.isfinite(p[order])]
+        res = {}
+
+        def exact(idx):
+            idx = [i for i in idx if i not in res]
+            for i, sc in zip(idx, score_list(kind, [items[i] for i in idx], stage)):
+                res[i] = sc
+
+        pos = {eid: i for i, (eid, _) in enumerate(items)}
+        exact([pos[eid] for eid in seed if eid in pos])
+        leaders = None
+        for start in range(0, len(order), m):
+            batch = [int(i) for i in order[start:start + m] if i not in res]
+            exact(batch)
+            found = [i for i in sorted(res) if res[i] is not None]
+            if limit is not None:
+                # round 1: stop when a batch changes none of the first QUICK_STABLE groups' leaders
+                # (the shortlist's tail may differ from the full screen's)
+                groups = group([dict(id=items[i][0], cand=items[i][1], **res[i]) for i in found],
+                               obs, sample_t, None, smear_cache, limit=limit)
+                now = [g["members"][0]["id"] for g in groups[:QUICK_STABLE]]
+                if now == leaders and len(groups) >= min(limit, QUICK_STABLE):
+                    break
+                leaders = now
+            else:
+                thr = max((res[i]["score"] for i in found), default=np.inf)
+                if not any(res[i] is not None and res[i]["score"] >= thr for i in batch):
+                    break
+        quick_n[stage] = len(res)
+        tick(stage, n, n)
+        return [(items[i][0], items[i][1], res[i]) for i in sorted(res) if res[i] is not None]
+
+    def score_first(items, stage, limit):
+        """Round 1, whose first `limit` look-alike groups are kept (group(..., limit=limit)):
+        score_all's list, but of the entries those groups need only: the entries whose bound
+        reaches the limit-th group's leader score, and the entries like one of the leaders (the
+        groups' members). group(..., limit=limit) on it gives the groups the whole list gives:
+        an entry left out scores below every leader and resembles none, so it leads no group and
+        joins none. complete_first() scores the rest (the shortlist may need more groups)."""
+        n = len(items)
+        if not BOUND or n < BOUND_MIN or 4 * limit >= n:
+            return score_all("normal", items, stage)
+        res = {}
+
+        def exact(idx):
+            idx = [i for i in idx if i not in res]
+            for i, sc in zip(idx, score_list("normal", [items[i] for i in idx], stage)):
+                res[i] = sc
+
+        def scored():
+            return [dict(id=items[i][0], cand=items[i][1], **res[i]) for i in sorted(res) if res[i] is not None]
+
+        tick(stage, 0, n)
+        ub = score_bounds([c for _, c in items], obs, inst, active, masked,
+                          [(-CELL_RANGE, CELL_RANGE, -CELL_RANGE, CELL_RANGE)], DISP_RANGE)
+        order = np.argsort(-ub, kind="stable")
+        order = order[np.isfinite(ub[order])]           # -inf: no line can hit, never scored
+        size = max(4 * limit, BOUND_FIRST)
+        exact(order[:size])
+        while True:
+            groups = group(scored(), obs, sample_t, None, smear_cache, limit=limit)
+            if len(groups) >= limit:
+                thr = groups[limit - 1]["members"][0]["score"]
+                more = [i for i in order if ub[i] >= thr and i not in res]
+            else:                        # too few groups yet: the next entries by bound
+                size *= 4
+                more = [i for i in order[:size] if i not in res]
+                if len(more) == 0 and size >= len(order):
+                    break
+            if not more:
+                break
+            exact(more)
+        rest = [i for i in order if i not in res]
+        if rest:
+            # the entries like a leader: each leader leads its group again (the leaders resemble
+            # no earlier one), and every other entry joins the first it resembles
+            probe = [dict(id=g["members"][0]["id"], cand=g["members"][0]["cand"], score=float(len(groups) - k))
+                     for k, g in enumerate(groups)] + \
+                [dict(id=items[i][0], cand=items[i][1], score=-np.inf) for i in rest]
+            alike = {m["id"] for g in group(probe, obs, sample_t, None, smear_cache, limit=len(groups))
+                     for m in g["members"][1:]}
+            exact([i for i in rest if items[i][0] in alike])
+        first_state.update(items=items, res=res, stage=stage,
+                           state=(active, masked, obs.area.copy(), obs.net.copy()))
+        tick(stage, n, n)
+        return [(items[i][0], items[i][1], res[i]) for i in sorted(res) if res[i] is not None]
+
+    def complete_first():
+        """Round 1's list with every entry scored (after score_first left some out), on the
+        pattern as it was in round 1."""
+        nonlocal active, masked
+        items, res = first_state["items"], first_state["res"]
+        idx = [i for i in range(len(items)) if i not in res]
+        now = (active, masked, obs.area, obs.net)
+        active, masked, obs.area, obs.net = first_state["state"]
+        try:
+            for i, sc in zip(idx, score_list("normal", [items[i] for i in idx], first_state["stage"])):
+                res[i] = sc
+        finally:
+            active, masked, obs.area, obs.net = now
+        first_state.clear()
+        return [dict(id=items[i][0], cand=items[i][1], **res[i]) for i in sorted(res) if res[i] is not None]
 
     def explain(best):
         """Subtract the representative's predicted areas from its matched peaks."""
@@ -1021,14 +1680,20 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
         explain(g)
 
     stopped = False
+    seed = []                            # the last round's best entries (score_best scores them first)
     for rnd in range(rounds):
-        scored = [dict(id=eid, cand=c, **s)
-                  for eid, c, s in score_all("normal", list(remaining.items()), f"round {rnd + 1}")]
+        # after the first round only the best group is used (all_first keeps round 1's groups,
+        # only as many as the shortlist can need: see the shortlist below), so only the entries
+        # that can reach the best score are scored (score_best)
+        first = all_first is None
+        items, stage = list(remaining.items()), f"round {rnd + 1}"
+        scored = [dict(id=eid, cand=c, **s) for eid, c, s in
+                  (score_quick("normal", items, stage, QUICK_FIRST if first else QUICK_LATER, seed,
+                               first_limit if first else None) if quick
+                   else score_first(items, stage, first_limit) if first else score_best("normal", items, stage, seed))]
         if not scored:
             break
-        # after the first round only the best group is used (all_first keeps round 1's groups,
-        # only as many as the shortlist can need: see the shortlist below)
-        first = all_first is None
+        seed = [m["id"] for m in sorted(scored, key=lambda m: -m["score"])[:BOUND_FIRST]]
         groups = group(scored, obs, sample_t, lambda w, i, n: tick(f"round {rnd + 1} {w}", i, n), smear_cache,
                        best_only=not first, limit=first_limit if first else None)
         if first:
@@ -1058,7 +1723,10 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
             pool = dict(remaining)
             pool.update({g["rep"]["id"]: g["rep"]["cand"] for g in picked if not g["rep"].get("wide")})
             scored = [dict(id=eid, cand=c, **s)
-                      for eid, c, s in score_all("wide", list(pool.items()), f"wide-cell pass {wr + 1}")]
+                      for eid, c, s in (score_quick("wide", list(pool.items()), f"wide-cell pass {wr + 1}",
+                                                    QUICK_LATER, seed) if quick else
+                                        score_best("wide", list(pool.items()), f"wide-cell pass {wr + 1}", seed))]
+            seed = [m["id"] for m in sorted(scored, key=lambda m: -m["score"])[:BOUND_FIRST]]
             groups = group(scored, obs, sample_t, lambda w, i, n: tick(f"wide-cell pass {wr + 1} {w}", i, n),
                            smear_cache, best_only=True) if scored else []
             best = max(groups, key=lambda g: g["score"], default=None)
@@ -1114,6 +1782,8 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
     short, lim = build_short(all_first), first_limit
     while len(short) < shortlist and all_first is not None and len(all_first) >= lim:
         lim *= 4                         # round 1's grouping stopped at lim: more groups exist
+        if first_state:                  # round 1 scored only what its first groups needed
+            first_scored = complete_first()
         all_first = group(first_scored, obs, sample_t, lambda w, i, n: tick(f"shortlist {w}", i, n),
                           smear_cache, limit=lim)
         short = build_short(all_first)
@@ -1155,6 +1825,9 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
                   satellites=sats, excluded=excluded,
                   suggest_satellite_lines=len(sats) >= 3, wide_pass=wide_note, warnings=warnings,
                   cubic_index=index, analogues=[entry(g["rep"]) for g in analogues])
+    if quick:
+        report["quick"] = dict(scored=quick_n, note="quick screen: only the entries ranked highest by an "
+                               "approximate score were scored; the full screen may find more")
     if echo:
         print_report(report)
     if write:
@@ -1170,6 +1843,8 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
 def print_report(rep):
     print(f"{Path(rep['pattern']).name}: {rep['n_observed']} observed peaks, "
           f"{rep['n_candidates']} library candidates, {len(rep['satellites'])} satellite lines")
+    if rep.get("quick"):
+        print(rep["quick"]["note"] + " (" + ", ".join(f"{k}: {v}" for k, v in rep["quick"]["scored"].items()) + ")")
     print(f"{'slot':>4} {'score':>7} {'rnd':>3}  {'representative':<28} {'formula':<16} {'sg':<12} "
           f"{'hit':>3} {'abs':>3} {'cell%':>6} {'disp':>6}  alternatives")
     for s in rep["shortlist"]:
@@ -1223,10 +1898,13 @@ def main(argv=None):
     ap.add_argument("--slits", choices=("fixed", "variable"), help="divergence slits of the pattern")
     ap.add_argument("--wavelength", type=float, help="λ in Å, for an instrument entry that needs one "
                     "(Synchrotron)")
+    ap.add_argument("--quick", action="store_true",
+                    help="score only the entries an approximate score ranks highest (large libraries; "
+                         "usually the same picks, not guaranteed)")
     a = ap.parse_args(argv)
     screen(a.pattern, sm.lib_dir(a.lib), a.elements, a.require, a.out, a.sample_t, a.shortlist, a.rounds,
            include_molecular=a.include_molecular, instrument=a.instrument, slits=a.slits,
-           wavelength=a.wavelength)
+           wavelength=a.wavelength, quick=a.quick)
 
 
 if __name__ == "__main__":

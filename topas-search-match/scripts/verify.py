@@ -885,6 +885,9 @@ def write_report(S: Session):
                  + (": " + ", ".join(f"{u['pos']:.2f}" for u in un) + " °2θ" if un else ""))
     if S.screen.get("wide_pass"):
         lines.append(f"- Screen: {S.screen['wide_pass']}")
+    if S.screen.get("quick"):                       # SM12a
+        lines.append("- Screen: quick screen (--quick): only the entries an approximate score ranked "
+                     "highest were scored; the wide-cell pass may have missed a better match")
     ci = S.screen.get("cubic_index")
     if ci:
         lines.append(f"- The unexplained peaks index as cubic {ci['lattice']}, a = {ci['a']:.4f} Å "

@@ -23,7 +23,6 @@ from plot_library import lib_specs, PEAKS_SUFFIX, STICK_EXTS
 
 
 PHASE_SHOW = ("ticks", "sticks")                   # 'show' values set in the Rietveld phases section
-HITS_LISTED = 50                                   # search matches in the drop-down (and Add all)
 LIB_MAX_ROWS = 200                                 # entry rows shown (the page slows with thousands)
 IDLE_EXIT_MIN = 3          # the server stops this many minutes after its last browser tab closes
 IDLE_POLL_S = 10           # how often it checks
@@ -44,8 +43,10 @@ OPEN_TYPES = [("Fits and patterns", "*.inp *" + FIT_EXT + " *.xy *.xye *.raw"),
               ("All files", "*.*")]
 PEAK_TYPES = [("Peak lists", "*" + PEAKS_SUFFIX), ("Text files", "*.txt *.dat *.pks"), ("All files", "*.*")]
 _DIALOG = threading.Lock()
-HITS_HINT = "search above then pick match here to add"
-CURRENT_STYLE = {"background": "var(--rp-current, #ffe8a3)", "fontWeight": 600}    # the current library entry in the list
+HITS_HINT = "set chemistry above then select here"
+# the current pattern / library entry in its list; rows.js finds it by the bold (fontWeight 600)
+# to scroll it into view
+CURRENT_STYLE = {"background": "var(--rp-current, #ffe8a3)", "fontWeight": 600}
 
 
 
@@ -254,17 +255,20 @@ def active_in(s, view):
     ticks = (O or W or F) and mt != "off" and (mt != "auto" or W)
     lab = s.get("mp_labels", "auto")
     calc = (O or W) and s.get("mp_show") == "calc"
+    focus = (O or W) and is_on(s.get("mp_focus"))         # "grey all but shown and selected": sets the colours
     from topasaid_plotter_trends import uses_phases     # here: that module imports this one
     phase_trend = T and uses_phases(s)
     return {
         "xunit": not T, "yscale": not T, "auto_y": S or O or W, "obs": S or O or W, "bkg": not T,
-        "show": S, "diff": S, "mag": not T, "xrange": not T, "yrange": S or O or W, "stick": S,
+        "show": S, "diff": S, "mag": not T, "xrange": not T, "yrange": S or O or W,
+        "stick": S and "sticks" in (s.get("show") or []),
         "ph_show": S, "ph_mode": S, "ph_rows": S or ticks or phase_trend,
-        "pk_show": S, "lib_show": S, "lib_draw": S,
+        "lib_show": S, "lib_draw": S,
         "st_stick": S, "st_alpha": S, "st_ticks": S or ticks, "st_diffh": S, "st_pie": S,
         "st_legend": S or T or (O and lab in ("auto", "legend")) or (W and lab == "legend"),
-        "c_obs": S, "c_calc": S or (calc and s.get("mp_calc", "red") == "red"), "c_diff": S, "c_bkg": S,
-        "m_show": O or W, "m_calc": calc, "m_pal": O or W or F, "m_ticks": O or W or F,
+        "c_obs": S or focus, "c_calc": S or (calc and (focus or s.get("mp_calc", "red") == "red")), "c_diff": S,
+        "c_bkg": S, "m_show": O or W, "m_calc": calc and not focus, "m_focus": O or W or F,
+        "m_pal": ((O or W) and not focus) or F, "m_ticks": O or W or F,
         "m_norm": O or W or F, "m_step": W, "m_names": O or W, "m_order": O or W or F, "m_varname": F or T,
         "m_shade": F, "tr": T,
     }

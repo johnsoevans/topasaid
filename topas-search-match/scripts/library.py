@@ -1415,15 +1415,15 @@ def merged_for(conn, eids, inst):
 def entry_reflections(conn, eid):
     """One entry's stored reflections, d descending: dict(d, i, hkl, m, rel) with hkl the label
     strings ('h k l;h k l' for joined reflections in rows, the first only in blobs) and rel the
-    stored relative intensity (None for blobs: compute it with relative_intensity). None if
-    the entry has no reflections."""
+    stored relative intensity (None for blobs: compute it with relative_intensity); blobs also
+    give l (each reflection's l, as hkl's first label). None if the entry has no reflections."""
     b = conn.execute("SELECT refl FROM peak_blobs WHERE entry_id = ?", (eid,)).fetchone() \
         if _has_blobs(conn) else None
     if b is not None:
         r = np.frombuffer(b[0], REFL_DT)
         return dict(d=r["d"].astype(float), i=r["i"].astype(float),
                     hkl=[f"{h} {k} {l}" for h, k, l in zip(r["h"], r["k"], r["l"])],
-                    m=r["m"].astype(int), rel=None)
+                    m=r["m"].astype(int), rel=None, l=r["l"].astype(float))
     rows = conn.execute("SELECT d, hkl, m, i_no_scale_pks, rel FROM peaks WHERE entry_id = ? ORDER BY rowid",
                         (eid,)).fetchall()
     if not rows:
