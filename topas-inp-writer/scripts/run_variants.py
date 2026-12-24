@@ -68,7 +68,8 @@ import topas_install
 
 C_MATRIX_RE = re.compile(r"C_matrix_normalized\s*\{.*?\n\}", re.S)
 XDD_RE = re.compile(r"^(\s*xdd\s+)(\"[^\"]+\"|\S+)", re.M)
-NPAR_RE = re.compile(r"Num independent parameters:\s*(\d+)")
+# TOPAS 9 prints "Num independent parameters: 13", TOPAS 7 "Number of independent parameters : 13"
+NPAR_RE = re.compile(r"Num(?:ber of)? independent parameters\s*:\s*(\d+)")
 LIMIT_LINE_RE = re.compile(r"^[^\n]*_LIMIT_(?:MIN|MAX)_[^\n]*$", re.M)
 
 
@@ -176,8 +177,8 @@ class VariantRunner:
         self.tc = tc_path or topas_install.find_tc()
         self.env = topas_install.tc_env(self.tc)
         self.variants = []
-        with open(self.base_inp, encoding="utf-8") as f:
-            self.base_text = C_MATRIX_RE.sub("", f.read())
+        # UTF-8 (an editor, Claude) or the Windows code page (TOPAS GUI, write_inp)
+        self.base_text = C_MATRIX_RE.sub("", topas_install.read_topas_text(self.base_inp))
         # Fail once, up front, with a clear message -- rather than letting
         # every variant fail identically with the same tc.exe error.
         m = XDD_RE.search(self.base_text)
@@ -207,20 +208,20 @@ class VariantRunner:
             k = files.index(original)
             new = os.path.join(self.workdir, "v_%s_%s%s%s" % (
                 self.stem, name, "_%d" % (k + 1) if k else "", os.path.splitext(original)[1]))
-            return '%s("%s")' % (m.group(1), new.replace("\\", "/"))
+            return '%s("%s")' % (m.group(1), topas_install.topas_path(new))
         return RP_RE.sub(sub, text)
 
     def _prepare(self, name, transform):
         text = XDD_RE.sub(
-            lambda m: m.group(1) + '"' + os.path.join(
-                self.data_dir, m.group(2).strip('"')) + '"', self.base_text, count=1)
+            lambda m: m.group(1) + '"' + topas_install.topas_path(os.path.join(
+                self.data_dir, m.group(2).strip('"'))) + '"', self.base_text, count=1)
         for macro in OUTPUT_MACROS:
             if self.keep_outputs:
                 text = re.sub(
                     re.escape(macro) + r"\(([^),]*)\)",
-                    lambda m, mc=macro: "%s(%s)" % (mc, os.path.join(
+                    lambda m, mc=macro: "%s(%s)" % (mc, topas_install.topas_path(os.path.join(
                         self.workdir, "%s_%s_%s%s" % (self.stem, name, mc,
-                                                      os.path.splitext(m.group(1).strip())[1] or ".txt"))),
+                                                      os.path.splitext(m.group(1).strip())[1] or ".txt")))),
                     text)
             else:
                 # Delete just the call, not the whole line -- an output macro
@@ -233,8 +234,7 @@ class VariantRunner:
         # Scratch name carries the base file's stem, so two runners sharing one
         # workdir don't overwrite each other's variants (notably the 'base' row).
         path = os.path.join(self.workdir, "v_%s_%s.inp" % (self.stem, name))
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        topas_install.write_inp(path, text, newline="")    # the code page: TOPAS does not read UTF-8
         return path
 
     def _run_one(self, name, transform):
@@ -250,8 +250,10 @@ class VariantRunner:
         npar = NPAR_RE.search(proc.stdout or "")
         if not os.path.exists(out_path):
             tail = (proc.stdout or proc.stderr or "").strip().splitlines()[-4:]
-            return {"name": name, "error": " | ".join(tail) or "tc.exe produced no .out"}
-        out_text = open(out_path, encoding="utf-8").read()
+            hint = topas_install.rp_macros_hint(proc.stdout)
+            return {"name": name, "error": (" | ".join(tail) or "tc.exe produced no .out")
+                    + (" | " + hint if hint else "")}
+        out_text = topas_install.read_topas_text(out_path)
         rwp = re.search(r"\br_wp\s+([\d.eE+-]+)", out_text)
         gof = re.search(r"\bgof\s+([\d.eE+-]+)", out_text)
         limits = limit_names(out_text)

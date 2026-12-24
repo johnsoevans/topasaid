@@ -54,15 +54,11 @@ own leading atom label and every reference-atom label before an '='
 (O1, C1, C2, N1 above) are internal z-matrix atom tags, not TOPAS
 parameters -- only the expression after each '=' is a real equation,
 shown as a synthetic dependent node labeled e.g. "O1 (z_matrix bond)".
-This was added after a direct, real discrepancy check against TOPAS's
-own `out_dependences_for` keyword (run on a rigid body tagged
-`out_dependences_for aaa rigid` in
-test_examples/sp/serine_i_evans_n_ta_bang_rot-z.inp): TOPAS's real
-dependency list included dc1c2, an1c2c1, do1c1, ao1c1c2, toroh_0/1/2,
-and 30+ other z-matrix-row-only references that this script previously
-showed as isolated independent roots with zero "referenced by" children,
-because the entire z_matrix span was excluded outright rather than
-parsed. Note TOPAS's own out_dependences_for additionally filters to
+This matches TOPAS's own `out_dependences_for` keyword (e.g. a rigid
+body tagged `out_dependences_for aaa rigid` in
+test_examples/sp/serine_i_evans_n_ta_bang_rot-z.inp lists dc1c2,
+an1c2c1, do1c1, ao1c1c2, toroh_0/1/2, ... as dependences). Note TOPAS's
+own out_dependences_for additionally filters to
 only parameters that carry real refinement uncertainty (skipping a
 purely-`!`-fixed, never-refined chain like torco2_0/1/2 entirely) --
 this script does NOT apply that filter, by design (see the module intro
@@ -365,15 +361,10 @@ def parse_inline_z_matrix_rows(clean_text, exclude_spans):
     """TOPAS has a SECOND z_matrix syntax, distinct from the 'load
     z_matrix { ... }' block form parse_z_matrix_row_nodes() handles: one
     'z_matrix ATOM [REF (=EXPR;|NUMBER)]*' statement per line, e.g.
-    'z_matrix C1 X1 =rcc/2; X2 90' -- confirmed in
-    test_examples/rigida-1.inp, where this script previously missed that
-    C1's and C2's bond distances reference rcc directly (via '=rcc/2;')
-    and C4's references rcc2 (itself '=rcc;'), because 'z_matrix' isn't
-    in KEYWORD_EQ_LIST and this line form was never matched by
-    find_z_matrix_spans() either (that function only recognizes the '{
-    ... }' block form, so these lines weren't even excluded, let alone
-    parsed -- out_dependences rcc on this exact file was the real,
-    confirmed discrepancy that surfaced the gap).
+    'z_matrix C1 X1 =rcc/2; X2 90' (test_examples/rigida-1.inp: C1's and
+    C2's bond distances reference rcc directly, C4's references rcc2).
+    'z_matrix' isn't in KEYWORD_EQ_LIST and find_z_matrix_spans() only
+    recognizes the '{ ... }' block form, so this line form is parsed here.
 
     Each REF/value pair advances the same bond/angle/torsion role order
     as the block form; only '=EXPR;' pairs produce a real equation node

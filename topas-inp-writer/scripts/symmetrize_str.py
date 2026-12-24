@@ -200,14 +200,8 @@ def format_tie_expr(other, sign, offset):
     '2 * Get(x)', 'Get(x) + 1/3'. A thin wrapper over
     symmetry_utils.format_coordinate_tie, the SAME formatter cif_to_str.py
     generates its coordinate ties with, so this tool's "required form" text
-    can never drift from what that one actually writes.
-
-    Previously reimplemented locally here, which had silently diverged: the
-    additive offset's display sign was taken from the RAW offset while its
-    magnitude came from `offset % 1.0`, so a required offset of -1/3 (real,
-    e.g. R-3m's y = x - 1/3 tie) was emitted as '- 2/3' -- not congruent
-    mod 1, i.e. a genuinely wrong coordinate. See format_coordinate_tie's
-    own docstring for the reduce-then-sign rule."""
+    can never drift from what that one actually writes (see
+    format_coordinate_tie's docstring for the reduce-then-sign rule)."""
     return symmetry_utils.format_coordinate_tie(other, sign, offset)
 
 

@@ -91,8 +91,8 @@ _TOK = re.compile(
 
 def find_outputs(inp_path):
     """The .riet file of each xdd, in .inp order: [{'name', 'file', 'warnings'}]."""
-    with open(inp_path, encoding="utf-8", errors="replace") as fh:
-        text = strip_comments(fh.read())
+    from topas_install import read_topas_text      # UTF-8 or the Windows code page
+    text = strip_comments(read_topas_text(inp_path))
     base = os.path.dirname(os.path.abspath(inp_path))
     pats, cur = [], None
     for m in _TOK.finditer(text):
@@ -119,8 +119,8 @@ def find_outputs(inp_path):
 def xdd_files(inp_path):
     """The data file named after each xdd (the first word after it), in .inp order, as paths
     relative to the .inp's folder. An xdd with no file name is skipped."""
-    with open(inp_path, encoding="utf-8", errors="replace") as fh:
-        text = strip_comments(fh.read())
+    from topas_install import read_topas_text      # UTF-8 or the Windows code page
+    text = strip_comments(read_topas_text(inp_path))
     base = os.path.dirname(os.path.abspath(inp_path))
     return [os.path.normpath(os.path.join(base, m.group("xfile").strip('"')))
             for m in _TOK.finditer(text)

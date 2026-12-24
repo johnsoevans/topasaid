@@ -18,6 +18,9 @@ Uses topas-inp-writer's scripts (`cif_to_str.py`, `peak_search.py`, `topas_insta
 ## Setup
 
 - `TOPAS_DIR`: the TOPAS install, with topas-inp-writer's `topasaid_macros.inc` installed.
+- **Folders:** the pattern, run and library folders must have no apostrophe in their path and
+  be short enough for TOPAS (verify stops with the reason; a run folder of up to ~200
+  characters is fine). Network paths and accented names work.
 - **The library** (`pxrd_library.sqlite`, and the CIFs in `cif/` and/or `cif.zip`, where
   `library.py pack-cifs` moves finished entries' CIFs; `str/`, `sticks/`, `batches/` for work in
   progress) is the user's own. Its folder is `--lib DIR`, else `$TOPAS_SEARCH_LIB`, else

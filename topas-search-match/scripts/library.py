@@ -784,8 +784,8 @@ def write_batch(lib: Path, inst: dict, rows, name: str) -> Path:
         "   bkg 1",
     ] + ["   " + ln for ln in inst["block"].splitlines()]
     for r in rows:
-        stick = (lib / "sticks" / f"{r['stem']}.txt").as_posix()
-        mass = (bdir / f"{r['stem']}_mass.txt").as_posix()
+        stick = sm.topas_install.topas_path(lib / "sticks" / f"{r['stem']}.txt")
+        mass = sm.topas_install.topas_path(bdir / f"{r['stem']}_mass.txt")
         out += ["   str", f'      phase_name "{r["stem"]}"']
         out += ["      " + ln.strip() for ln in _str_body(lib, r).splitlines() if ln.strip()]
         out += ["      scale 1", "      MVW(0, 0, 0)",
@@ -795,7 +795,7 @@ def write_batch(lib: Path, inst: dict, rows, name: str) -> Path:
                 '         Out(Get(cell_volume), " %.8g\\n")']
     out += ["   for strs { " + inst["tchz_line"] + " }", ""]
     path = bdir / f"{name}.inp"
-    path.write_text("\n".join(out), encoding="utf-8")
+    sm.topas_install.write_inp(path, "\n".join(out))   # the code page: TOPAS does not read UTF-8
     return path
 
 
@@ -804,10 +804,21 @@ def simulate(conn, lib: Path, inst: dict, batch: int = 100, timeout_per=6.0, ech
     """Simulate every converted entry in batches. A batch goes straight to tc.exe; one that fails
     is halved until the failing entry is alone, which is marked failed with TOPAS's message and,
     for that one-entry file only, check_inp_syntax's (cheap there; on whole batches it is slow
-    and grows faster than the file). check_syntax=True checks every batch first (the old way)."""
+    and grows faster than the file). check_syntax=True checks every batch first."""
     st = get_settings(conn)
     org_max = st["organic_tth_max"]
     rows = conn.execute("SELECT * FROM entries WHERE status = 'converted' ORDER BY entry_id").fetchall()
+    if rows:          # a library folder TOPAS cannot write into: say so once, before any batch
+        try:
+            sm.topas_install.topas_path(lib)
+        except sm.topas_install.TopasPathError as e:
+            raise SystemExit(f"TOPAS cannot simulate into this library: {e}")
+        n = len(str(lib)) + 70                     # sticks\<stem>.txt, batches\<name>.inp
+        if n > sm.topas_install.TOPAS_PATH_MAX:
+            raise SystemExit(f"TOPAS cannot simulate into this library: its folder's path is "
+                             f"{len(str(lib))} characters and the file names add up to 70; TOPAS "
+                             f"cannot open a path longer than {sm.topas_install.TOPAS_PATH_MAX}: "
+                             f"{lib}\nUse a folder nearer the top of the drive.")
     # With an organic range set, organic and other entries go in separate batches (different
     # simulation ranges); otherwise one class.
     classes = [[r for r in rows if not r["organic"]], [r for r in rows if r["organic"]]] \

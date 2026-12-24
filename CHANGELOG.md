@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1 - 2026-12-24
+- bug fixes on network and OneDrive paths
+- bug fix on v7 number of parameters text
+
 ## 2.1.0 - 2026-12-23
 - the plotter now needs the Python package dash-bootstrap-components (2.x) as well as plotly and dash: python -m pip install dash-bootstrap-components
 - plotter redesigned with new buttons, layout, save options, peak labelling, etc.

@@ -29,6 +29,7 @@ import numpy as np
 
 import smcommon as sm
 import cif_to_str                 # topas-inp-writer
+from topas_install import read_topas_text, topas_path, write_inp   # topas-inp-writer
 
 SCREEN_FINISH = sm.threshold("SCREEN_FINISH")   # Thresholds table, search-match-conventions.md
 
@@ -53,7 +54,7 @@ class Template:
             raise SystemExit(f"No verification template at {path}. Make it once with /topasaid-build "
                              "and save it there (SKILL.md, Setup).")
         self.path = path
-        self.text = path.read_text(encoding="utf-8", errors="replace")
+        self.text = read_topas_text(path)          # UTF-8 or the Windows code page
         self.provisional = "PROVISIONAL" in self.text
         lines = self.text.splitlines()
         i0 = next((i for i, ln in enumerate(lines) if STR_START.match(ln)), None)
@@ -198,13 +199,13 @@ def build_model(tmpl: Template, data: Path, entries: list, rundir: Path, name: s
                 lam: float, finish_x=SCREEN_FINISH) -> Path:
     """Write <rundir>/<name>.inp from the template and check it."""
     rundir.mkdir(parents=True, exist_ok=True)
-    riet = (rundir / f"{name}.riet").as_posix()
+    riet = topas_path(rundir / f"{name}.riet")
     first = first_reflection_tth(conn, [e["entry_id"] for e in entries], lam)
     start_x = math.floor(first - 2) if first else None      # start-X rule in references/27
     pre = []
     for ln in tmpl.pre:
         if re.match(r"^\s*xdd\b", ln):
-            ln = re.sub(r"^(\s*xdd\s+)(\"[^\"]*\"|\S+)", lambda m: f'{m.group(1)}"{data.as_posix()}"', ln)
+            ln = re.sub(r"^(\s*xdd\s+)(\"[^\"]*\"|\S+)", lambda m: f'{m.group(1)}"{topas_path(data)}"', ln)
         elif re.match(r"^\s*start_X\b", ln):
             if start_x is None:
                 continue
@@ -218,7 +219,7 @@ def build_model(tmpl: Template, data: Path, entries: list, rundir: Path, name: s
     body = "\n".join(pre) + "\n" + "\n\n".join(phase_block(e, tmpl, riet) for e in entries) \
         + "\n\n" + "\n".join(tmpl.post) + "\n"
     path = rundir / f"{name}.inp"
-    path.write_text(body, encoding="utf-8")
+    write_inp(path, body)                        # the code page: TOPAS does not read UTF-8
     chk = sm.check_syntax([path]).get(str(path.resolve()))
     if chk and chk[0] == "FAIL":
         raise SystemExit(f"check_inp_syntax FAIL on {path}:\n  " + "\n  ".join(chk[1]))

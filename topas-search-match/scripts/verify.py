@@ -43,6 +43,7 @@ from pathlib import Path
 import numpy as np
 
 import smcommon as sm
+from topas_install import read_topas_text, topas_path, write_inp   # topas-inp-writer
 from run_variants import VariantRunner   # topas-inp-writer
 from models import (Template, append_phase, apply_values, build_model, compose, fix_all_but_scale,
                     keep_phases, phase_block, refined_values, riet_of, set_scales, str_blocks, trial_form)
@@ -61,6 +62,7 @@ SCREEN_FINISH = sm.threshold("SCREEN_FINISH")
 TRIAL_CELL_RANGE = sm.threshold("TRIAL_CELL_RANGE")
 RANK_RWP_ALARM = sm.threshold("RANK_RWP_ALARM")
 TIMEOUT = 900           # seconds for one tc.exe run of a verification model
+RUN_NAMES_LEN = 60      # characters a run adds to its folder: accept\v_t01_rm_usr_180ebbaf8d.riet
 
 
 def template_mismatch(text, inst):
@@ -102,6 +104,21 @@ class Session:
         self.data = Path(self.screen["pattern"])
         self.out = self.screen_path.parent
         self.stem = self.screen_path.stem.replace("_screen", "")
+        # stop now, with the reason, on a data or run folder TOPAS cannot open (an apostrophe,
+        # characters outside the code page, too long)
+        for p in (self.data, self.out):
+            try:
+                topas_path(p)
+            except sm.topas_install.TopasPathError as e:
+                raise SystemExit(f"TOPAS cannot run here: {e}")
+        n = len(str(self.out)) + RUN_NAMES_LEN       # the .inp itself is run from there by full path
+        if n > sm.topas_install.TOPAS_PATH_MAX:
+            raise SystemExit(f"TOPAS cannot run here: the run folder's path is {len(str(self.out))} "
+                             f"characters and the run's file names add about {RUN_NAMES_LEN}; TOPAS "
+                             f"cannot open a path longer than {sm.topas_install.TOPAS_PATH_MAX}: "
+                             f"{self.out}\nUse a folder nearer the top of the drive.")
+        if sm.topas_install.get_topas_dir()[1] and not sm.topas_install.get_rp_macros()[1]:
+            print("WARNING: " + sm.topas_install.RP_MACROS_MISSING)
         self.state_path = self.out / f"{self.stem}_verify.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
         self.slots = {s["slot"]: s for s in self.screen["shortlist"]}
@@ -182,14 +199,14 @@ def cmd_rank(S: Session, top: int):
     base = build_model(S.tmpl, S.data, reps, rundir, "rank_all", S.conn, S.inst["wavelength"])
     stems = [e["stem"] for e in reps]
     base_a = rundir / "rank_scales.inp"
-    base_a.write_text(compose(*[fix_all_but_scale(s) for s in stems])(base.read_text()))
+    write_inp(base_a, compose(*[fix_all_but_scale(s) for s in stems])(read_topas_text(base)))
     a = run_and_check(S.runner(base_a), "rank stage A")["base"]
     if a.get("error"):
         raise SystemExit(f"rank stage A failed: {a['error']}")
     pr_a = phase_results(out_text(a), S.conn, S.tmpl)
-    seeded = set_scales(base.read_text(), {k: v["scale"] for k, v in pr_a.items() if v["scale"]})
+    seeded = set_scales(read_topas_text(base), {k: v["scale"] for k, v in pr_a.items() if v["scale"]})
     base_b = rundir / "rank_cells.inp"
-    base_b.write_text(seeded)
+    write_inp(base_b, seeded)
     b = run_and_check(S.runner(base_b), "rank stage B")["base"]
     if b.get("error"):
         raise SystemExit(f"rank stage B failed: {b['error']}")
@@ -326,7 +343,7 @@ def cmd_combos(S: Session, combos, alts, full_range, po=None):
         hkl = " ".join(hkl.replace(",", " ").split())
         if len(hkl.split()) != 3:
             raise SystemExit(f"--po {spec}: give the direction as ENTRY='h k l'")
-        base.write_text(insert_in_str(base.read_text(), e["stem"], f"PO(po_{e['entry_id']}, 1, , {hkl})"))
+        write_inp(base, insert_in_str(read_topas_text(base), e["stem"], f"PO(po_{e['entry_id']}, 1, , {hkl})"))
         po_used[e["entry_id"]] = hkl
     r = S.runner(base)
     for i, s in enumerate(sets, 1):
@@ -372,7 +389,7 @@ def cmd_combos(S: Session, combos, alts, full_range, po=None):
                 fl.append("limit")
             parts.append(f"{p['entry_id']} {p['wt'] or 0:.1f}" + (f" [{','.join(fl)}]" if fl else ""))
         print(f"{row['name']:<8} {row['rwp']:8.3f} {row['rwp'] - best['rwp']:+7.3f} {pair_z(row, best):6.1f} "
-              f"{row['gof']:6.3f} {row['npar']:>5}  {'; '.join(parts)}")
+              f"{row['gof']:6.3f} {row['npar'] if row['npar'] is not None else '?':>5}  {'; '.join(parts)}")
     choose_best(S, rows)
 
 
@@ -449,7 +466,7 @@ def full_run(S: Session, entries, name, base_text=None):
     rundir = S.out / "accept"
     base = build_model(S.tmpl, S.data, entries, rundir, name, S.conn, S.inst["wavelength"])
     if base_text:
-        base.write_text(base_text)
+        write_inp(base, base_text)
     r = S.runner(base)
     res = run_and_check(r, name)["base"]
     if res.get("error"):
@@ -620,9 +637,9 @@ def test_candidates(S, model, cands, base_text, base_res, label, prefilter=True)
         return skipped
     rundir = S.out / "accept"
     base = rundir / f"{label}.inp"
-    base.write_text(base_text)
+    write_inp(base, base_text)
     r = S.runner(base)
-    riet = riet_of(base_text).as_posix()            # the added phase joins the model's .riet
+    riet = topas_path(riet_of(base_text))          # the added phase joins the model's .riet
     rank = S.state.get("rank") or {}
     rank_out = out_text(dict(out=str(Path(rank["inp"]).with_suffix(".out")))) if rank.get("inp") else ""
     for c in cands:
@@ -675,7 +692,7 @@ def removal_test(S, model, base_res, folder="accept", name="removal"):
         return {}
     base_text = out_text(base_res)
     base = S.out / folder / f"{name}.inp"
-    base.write_text(base_text)
+    write_inp(base, base_text)
     r = S.runner(base)
     for e in model:
         r.add("rm_" + e["entry_id"], keep_phases([o["stem"] for o in model if o is not e]))
@@ -790,8 +807,8 @@ def write_report(S: Session):
     final_dir.mkdir(exist_ok=True)
     src = Path(best["final"]["inp"])
     final_inp = final_dir / f"{S.stem}_best.inp"
-    out = Path(src).with_suffix(".out").read_text()
-    final_inp.write_text(out)
+    out = read_topas_text(Path(src).with_suffix(".out"))
+    write_inp(final_inp, out)
     final_riet = final_dir / f"{S.stem}_best.riet"
     if riet_of(out) and riet_of(out).exists():
         shutil.copyfile(riet_of(out), final_riet)
@@ -799,7 +816,7 @@ def write_report(S: Session):
     for eid, stem in zip(best["model"], best["model_stems"]):
         e = S.entry(eid)
         conf = confidence(eid, stem, best_c)
-        phases.append(dict(source="cif", path=Path(e["cif_path"]).as_posix(), name=stem,
+        phases.append(dict(source="cif", path=topas_path(e["cif_path"], check=False), name=stem,
                            confidence="definite" if conf == "High" else "maybe"))
         p = best["final"]["phases"].get(stem, {})
         slot = next((s for s in S.screen["shortlist"] if s["representative"]["entry_id"] == eid), None)
@@ -818,8 +835,8 @@ def write_report(S: Session):
                   f"{100 * (p.get('drift') or 0):.2f} | {'%.0f' % p['size'] if p.get('size') else '-'} | {alts} |")
     job = {"schema": 2, "workflows": ["rietveld"], "mode": "create_and_run",
            "created": datetime.now().isoformat(timespec="seconds"),
-           "out": (final_dir / f"{S.stem}_rietveld.inp").as_posix(),
-           "data": S.data.as_posix(), "data_mode": "file", "rules": "quantitative",
+           "out": topas_path(final_dir / f"{S.stem}_rietveld.inp", check=False),
+           "data": topas_path(S.data, check=False), "data_mode": "file", "rules": "quantitative",
            "instrument": S.inst["name"], "radiation_kind": "cw", "phases": phases}
     if not S.tmpl.provisional and S.tmpl.slits:
         job["variable_slits"] = S.tmpl.slits

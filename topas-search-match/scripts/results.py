@@ -192,7 +192,7 @@ def residual_hump(out_path):
     (possible amorphous or unknown content): wider than HUMP_WIDTH, above HUMP_FRACTION of
     the background and 3 sigma of the rolling median. None otherwise."""
     try:
-        fit = read_fit(Path(out_path).read_text(errors="replace"))
+        fit = read_fit(sm.topas_install.read_topas_text(out_path))
         x, yobs, ycalc = fit.x, fit.yobs, fit.ycalc
     except Exception:                      # noqa: BLE001 - no output: no flag
         return None

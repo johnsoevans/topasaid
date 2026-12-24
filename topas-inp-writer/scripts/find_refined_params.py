@@ -155,35 +155,22 @@ NUMBER_RE = cis.E_ARG_NUMBER_TOKEN_RE
 NAME_TOK_RE = re.compile(r"(?:([!@])?([A-Za-z_]\w*))|([!@])")
 
 # Keywords whose OWN '@' sigil is handled directly by the kernel (never a
-# macro call) -- confirmed real forms seen throughout this skill's corpus,
-# e.g. 'a @ 10.820412', 'scale @ 0.001', 'bkg @ 52.65 -7.2 20.6 -6.3'.
+# macro call), e.g. 'a @ 10.820412', 'scale @ 0.001', 'bkg @ 52.65 -7.2 20.6 -6.3'.
 # filament_length/sample_length/receiving_slit_length/primary_soller_angle/
 # secondary_soller_angle are Full_Axial_Model(...)'s own expansion (an
-# 'axial_conv <keyword> <value> ...' line) -- confirmed via a systematic,
-# reproducible tc.exe-vs-script undercount of exactly 1 across nearly every
-# curated-corpus file using Full_Axial_Model (quant-1..5, many, lab61,
-# zro2, cylcorr, robust, clay, ...): 'secondary_soller_angle @ 8' was
-# invisible to this scan entirely before being added here.
-#
-# Extended after a full curated-corpus tc.exe-vs-script parameter-count
-# sweep (169 command lines) turned up 104 unexplained undercounts. The
-# single biggest driver, by far: site 'x'/'y'/'z' coordinates written
-# directly '@'-flagged (e.g. 'site S1 x @ 0.80985` y @ 0.18146` z @
-# 0.74042`', confirmed in test_examples/single-crystal/ylidma.inp,
-# test_examples/mag/mag.inp, test_examples/alvo4-grs-auto.inp) or bare-
-# NAMED ('x x2 0.22', confirmed in test_examples/benzene.inp) -- neither
-# form was recognized by ANY parser in this module before now, despite
-# 'site $site [x E] [y E] [z E]' being direct, non-macro kernel syntax
-# (Keywords chapter, Technical Reference). The same sweep also confirmed:
-# 'beq'/ADP_NAMES carry a direct '@' form too (e.g. 'beq @ 1', 'u11 @ .1',
-# confirmed in mag.inp) -- previously only their bare-NAMED form was
-# handled (see NAMED_VALUE_KEYWORDS below), never '@'; 'mlx'/'mly'/'mlz'
-# (magnetic moment components, mag.inp); 'Flack' (single-crystal Flack
-# parameter, single-crystal/ylidma.inp); and the rigid-body transform
-# keywords 'rotate' (takes its rotation-angle value directly, e.g.
-# 'rotate @ 30 qx = ...;') plus tx/ty/tz/ta/tb/tc (translate),
+# 'axial_conv <keyword> <value> ...' line, e.g. 'secondary_soller_angle @ 8').
+# Site 'x'/'y'/'z' coordinates may be written directly '@'-flagged (e.g.
+# 'site S1 x @ 0.80985` y @ 0.18146` z @ 0.74042`', test_examples/
+# single-crystal/ylidma.inp) or bare-NAMED ('x x2 0.22', benzene.inp):
+# 'site $site [x E] [y E] [z E]' is direct kernel syntax (Keywords chapter,
+# Technical Reference). Also direct: 'beq'/ADP_NAMES ('beq @ 1', 'u11 @ .1',
+# mag.inp; their bare-NAMED form is in NAMED_VALUE_KEYWORDS below);
+# 'mlx'/'mly'/'mlz' (magnetic moment components, mag.inp); 'Flack'
+# (single-crystal Flack parameter, single-crystal/ylidma.inp); and the
+# rigid-body transform keywords 'rotate' (takes its rotation-angle value
+# directly, e.g. 'rotate @ 30 qx = ...;') plus tx/ty/tz/ta/tb/tc (translate),
 # qx/qy/qz/qa/qb/qc (rotate's own axis-vector sub-keywords), ux/uy/uz/
-# ua/ub/uc (point_for_site) -- confirmed in test_examples/rigid/rigidb.inp
+# ua/ub/uc (point_for_site), e.g. test_examples/rigid/rigidb.inp
 # ('translate ta @ 0.13 tb @ 0.17 tc @ 0.33').
 DIRECT_AT_KEYWORDS = ("a", "b", "c", "al", "be", "ga", "scale",
                        "filament_length", "sample_length", "receiving_slit_length",
@@ -570,13 +557,8 @@ def parse_sh_cij_load_blocks(clean_text, exclude_spans):
 # documents hkl_m_d_th2 itself as SIX bare numbers (h, k, l, m, d, th2)
 # followed by ONE I value (the only one that carries a '@'/'!' refinement
 # sigil) -- a 7-value repeating row, not one value per listed keyword name
-# (unlike the ADP case, where each of the 6 names maps 1:1 to one value).
-# Confirmed against real corpus files (test_examples/clay.inp,
-# test_examples/quant/quant-4.inp) that were undercounted 222 vs 20 (tc.exe
-# vs this script) before this was added -- every '@'-flagged reflection
-# intensity in the load block was previously invisible to this scan
-# entirely, same class of gap as the ADP case in point 3 of the module
-# docstring, just a different fixed keyword list.
+# (unlike the ADP case, where each of the 6 names maps 1:1 to one value),
+# e.g. test_examples/clay.inp, test_examples/quant/quant-4.inp.
 HKL_M_D_TH2_ROW_LEN = 7  # h k l m d th2 I
 
 

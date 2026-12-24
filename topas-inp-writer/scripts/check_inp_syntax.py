@@ -205,12 +205,8 @@ def extract_bracket_keyword_names(inner_text):
     """Every keyword-shaped name inside one bracket's content, not just
     the first -- many manual entries pack several names into one bracket
     with type markers between them (e.g. '[pv_lor E  pv_fwhm E]',
-    '[h1 E  h2 E  m1 E  m2 E]'), and the original single-capture harvest
-    (a bare '\\[(\\w+)' regex) only ever saw the first ('pv_lor', 'h1'),
-    silently missing the rest ('pv_fwhm', 'h2', 'm1', 'm2', ...) --
-    confirmed as a real gap when 'pv_fwhm' (used constantly for pseudo-
-    Voigt peak shapes) came back completely unrecognized in a real-corpus
-    regression run after MIN_TYPO_CHECK_LEN was removed. Nested brackets
+    '[h1 E  h2 E  m1 E  m2 E]'); taking only the first would leave
+    'pv_fwhm', 'h2', 'm1', 'm2', ... unrecognized. Nested brackets
     (e.g. grs_interaction's own '[qi !E qj !E]') get walked too, since
     their own names are equally real, just an inner sub-argument rather
     than a top-level one."""
@@ -223,19 +219,13 @@ def extract_bracket_keyword_names(inner_text):
             names.append(tok)
     return names
 
-# No minimum length for typo-detection -- confirmed directly by the user
-# (TOPAS-Academic's author): "An identifier must be a keyword or a macro.
-# When a file is macro expanded then the identifier must be a keyword."
-# A short, previous version of this checker skipped anything under 5
-# characters to avoid noise from one/two-letter TOPAS tokens (a, b, al,
-# be, ...) -- but those are all legitimately declared or consumed
-# elsewhere (lattice-parameter keywords themselves, or the token right
-# after a recognized keyword/macro call), so the length itself was never
-# actually protecting against a real ambiguity; it was just hiding short,
-# genuine mistakes (e.g. a stray leftover token like "eee" on its own
-# line, 3 characters, previously invisible to this check both because of
-# this length gate AND because it doesn't closely resemble any real
-# keyword -- see the "no close match" handling in check_keyword_typos()).
+# No minimum length for typo-detection -- per TOPAS-Academic's author:
+# "An identifier must be a keyword or a macro. When a file is macro
+# expanded then the identifier must be a keyword." Short TOPAS tokens
+# (a, b, al, be, ...) are declared or consumed elsewhere (lattice-parameter
+# keywords, or the token right after a recognized keyword/macro call), so
+# a length gate would only hide short mistakes such as a stray "eee" on
+# its own line (see the "no close match" handling in check_keyword_typos()).
 MIN_TYPO_CHECK_LEN = 0
 
 # Keywords load_single_string_arg_keywords() harvests as "takes exactly one
@@ -859,18 +849,9 @@ def strip_inactive_ifdef_branches(clean_text):
             # The directive's own matched text (e.g. '#ifdef NAME', '#endif')
             # is never real TOPAS code to brace/paren-check either way, so it
             # is always blanked here -- but it MUST still be emitted as its
-            # own piece (real bug, found by tracing a genuine offset drift on
-            # a real corpus file: the loop previously jumped straight from
-            # m.start() to pos = m.end() without ever emitting a piece for
-            # [m.start(), m.end()), silently DELETING the directive's own
-            # character span from the reconstructed line instead of blanking
-            # it -- contradicting this function's own docstring promise to
-            # preserve line lengths. Confirmed on a real file with 8 such
-            # directives before a given str block: the cumulative dropped
-            # length shifted every absolute character offset after them,
-            # which in turn made symmetrize_str.py look up the wrong
-            # physical line number for a site several hundred characters
-            # later in the file).
+            # own piece, so line lengths are kept: dropping the directive's
+            # span would shift every later character offset, and
+            # symmetrize_str.py would then look up the wrong line for a site.
             pieces.append((m.group(0), False))
             pos = m.end()
         pieces.append((line[pos:], currently_active()))
@@ -1931,9 +1912,8 @@ def find_space_group_symbol_spans(text):
 # '#undef', '#seed', '#m_argu' (macro-internal argument marker, e.g.
 # 'macro Foo(x) { #m_argu x ... }') -- the leading '#' isn't a word
 # character, so it strips away during tokenization, leaving the bare
-# directive word looking like an unrecognized identifier (confirmed as a
-# real false positive: '#m_argu sxc' inside a macro body flagged
-# 'm_argu' as unrecognized in a real corpus regression run).
+# directive word looking like an unrecognized identifier (e.g. 'm_argu'
+# from '#m_argu sxc' inside a macro body).
 PREPROCESSOR_WORDS = {
     "define", "ifdef", "ifndef", "if", "else", "elseif", "endif",
     "include", "ingest", "list", "undef", "seed", "m_argu",
@@ -2006,10 +1986,9 @@ def load_reserved_parameter_names(references_dir):
     names.' -- these are internally-updated names usable inside
     equations (see that file's own '## Reserved parameter names'
     section), never declared via prm/local and never a bracket-notation
-    keyword either, so without this they were coming back as
-    unrecognized identifiers everywhere real equations used them (Xo,
-    Yobs, Ycalc, H, K, L, D_spacing, ... -- a large, real false-positive
-    class found in a full corpus regression run). Each table row's first
+    keyword either, so without this they would be reported as
+    unrecognized identifiers wherever equations use them (Xo, Yobs,
+    Ycalc, H, K, L, D_spacing, ...). Each table row's first
     cell is a comma-separated list of names sharing one description;
     parsed by locating the two table's own header rows and reading every
     '| Name(s) | ... |' row until the next '##'/'|---|' section
@@ -2180,12 +2159,8 @@ def find_defined_names(clean_text, keywords=None):
         # a full pre-pass over the WHOLE file (not just registered as a
         # side effect while the main check_keyword_typos() loop happens
         # to walk past the declaration), because a reference can appear
-        # BEFORE its own declaration in the file (a real false positive
-        # found in a corpus regression run: exactly this Nseqs case,
-        # where the reference on an earlier line was still unresolved
-        # even after teaching the main loop to register tags going
-        # forward, since that single left-to-right pass hadn't reached
-        # the later declaration yet when it hit the earlier reference).
+        # BEFORE its own declaration in the file, and a single
+        # left-to-right pass would not yet have seen the declaration.
         for idx, m in enumerate(tokens):
             word = m.group(0)
             if word not in keywords:
@@ -2235,12 +2210,9 @@ def find_defined_names(clean_text, keywords=None):
     for m in re.finditer(r"##([A-Za-z_]\w*)", clean_text):
         names.add(m.group(1))
     # A macro's own PARAMETER names (e.g. 'macro Foo(sh_c22m, sh_c22p)')
-    # are legitimate identifiers throughout that macro's own body, but
-    # were never registered anywhere -- only the macro's own NAME was
-    # harvested, never its parameter list. A real false-positive class
-    # found in a full corpus regression run: spherical-harmonics-style
-    # macro parameter names (sh_c22m, y22p, Lpa, u1, v1, ...) flagged as
-    # unrecognized throughout the macro body that declares and uses them.
+    # are legitimate identifiers throughout that macro's own body (e.g.
+    # spherical-harmonics-style sh_c22m, y22p, Lpa, u1, v1, ...), so they
+    # are registered here as well as the macro's own NAME.
     for m in MACRO_DEF_RE.finditer(clean_text):
         for param in m.group(2).split(","):
             param = param.strip().lstrip("&").strip()
@@ -2249,9 +2221,8 @@ def find_defined_names(clean_text, keywords=None):
     # 'fn NAME(args) { ... }' user-defined functions have the same "own
     # parameter names are legitimate throughout the body" issue as
     # 'macro', but use a different keyword and so aren't matched by
-    # MACRO_DEF_RE at all (a real false positive found in a corpus
-    # regression run: x1/y1/z1/o1/b1 flagged inside a 'fn str_F2(h, k,
-    # l, ...)' body that used them as its own parameters).
+    # MACRO_DEF_RE at all (e.g. x1/y1/z1/o1/b1 inside a
+    # 'fn str_F2(h, k, l, ...)' body that uses them as its parameters).
     for m in FN_DEF_RE.finditer(clean_text):
         for param in m.group(2).split(","):
             param = param.strip().lstrip("&").strip()
@@ -2382,11 +2353,10 @@ def check_keyword_typos(clean_text, keywords, issues):
         # allows a leading underscore -- not a real identifier, just an
         # artifact of TOPAS's own 'value`_error' notation. Recognized by
         # being immediately preceded by a backtick OR a digit -- some
-        # real corpus files write this without the backtick at all (e.g.
-        # 'local !d0_1 4.32982_0.13351', found in a regression run), so
-        # requiring the backtick specifically missed that variant. A bare
+        # files write this without the backtick (e.g.
+        # 'local !d0_1 4.32982_0.13351'). A bare
         # trailing '_' with NOTHING after it (e.g. 'prm !const2
-        # 4.81474_', also found in a regression run) is the same artifact
+        # 4.81474_') is the same artifact
         # with its error digits apparently truncated/missing -- still not
         # a real identifier either way, so exempted the same as the
         # digit-suffixed form (word[1:] == "" for this case).
@@ -2484,11 +2454,9 @@ def harvest_fn_names(text):
     SEPARATE set from keywords_plus_macros, which is what
     find_call_argument_spans() actually checks a callee name against
     before exempting its whole argument list. Without this, 'fn'
-    definitions were invisible to the call-argument exemption -- e.g.
+    definitions would be invisible to the call-argument exemption -- e.g.
     'site_F(h, k, l, x1, y1, z1, o1, b1, d2_inv, f0_Al)' calling a real
-    'fn site_F(...)' still had EVERY one of its own arguments individually
-    typo-checked, a real false-positive class found in a corpus
-    regression run (z1/o1/z2/o2/... flagged throughout)."""
+    'fn site_F(...)' would have every argument typo-checked."""
     names = set()
     for m in FN_DEF_RE.finditer(text):
         names.add(m.group(1))
@@ -2707,8 +2675,7 @@ def adp_terms_match(parsed, required):
 # Without this, a placeholder/non-crystallographic space_group symbol
 # shared by many files in a corpus (real ones exist, e.g. synthetic PDF-fit
 # test files with no real space group) would pay a full subprocess-timeout
-# cost once PER FILE instead of once total -- confirmed as a real,
-# multi-minute slowdown during corpus verification of this check.
+# cost once PER FILE instead of once total (minutes on a large folder).
 _SG_OPERATOR_CACHE = {}
 
 # Which crystal system(s) each built-in lattice-parameter macro (topas.inc)
@@ -3505,19 +3472,12 @@ def check_symmetry_constraints(clean_text, text_with_values, issues):
             if point is None:
                 continue
             stabilizer = symmetry_utils.find_stabilizer(point, symops, 0.0015)
-            # Coordinate (x/y/z) independent-refinement-vs-required-tie
-            # checking was deliberately REMOVED here (previously flagged a
-            # coordinate refined independently when site symmetry would
-            # otherwise tie/fix it) -- confirmed directly by the user
-            # (TOPAS-Academic's author) as a false-positive class, not a
-            # real risk: "the act of refining on x or y independently means
-            # that TOPAS will treat these coordinates as being different to
-            # each other" -- i.e. writing a coordinate independently is
-            # itself the deliberate signal that it should be treated as
-            # independent, a normal and valid modeling choice, not an
-            # accidental omission worth flagging. ADP (u11..u23)
-            # fixed/tied checking below is unaffected -- only ever
-            # confirmed, never objected to.
+            # Coordinates (x/y/z) refined independently where site symmetry
+            # would tie them are deliberately NOT flagged. Per TOPAS-Academic's
+            # author: "the act of refining on x or y independently means that
+            # TOPAS will treat these coordinates as being different to each
+            # other" -- a valid modelling choice, not an omission. ADP
+            # (u11..u23) fixed/tied checking below still applies.
 
             adp_forms = {n: extract_keyword_form(site_slice, n) for n in symmetry_utils.ADP_NAMES}
             if any(f is not None for f in adp_forms.values()):
@@ -3676,8 +3636,8 @@ def skill_macro_texts():
 
 
 def check_file(path, keywords, library_arities, library_bodiless, single_arg_keywords, e_arg_keywords, zero_arg_keywords, extra_text=None):
-    with open(path, encoding="utf-8", errors="ignore") as f:
-        text = f.read()
+    # UTF-8 (an editor, Claude) or the Windows code page (TOPAS GUI, topas_install.write_inp)
+    text = topas_install.read_topas_text(path)
     if extra_text:
         # Mirrors tc.exe's own documented command-line convention
         # (references/20-miscellaneous.md, "Batch mode operation"):

@@ -194,13 +194,14 @@ def write_rietveld_job(folder, data, instrument, slits, phases, wavelength=None)
     """<data stem>_rietveld_job.json in folder for /topasaid-build: Rietveld (quantitative rules)
     of data with phases [(name, cif path)]. Returns the job's path."""
     from datetime import datetime
+    from topas_install import topas_path
     stem = os.path.splitext(os.path.basename(data))[0].replace(".", "p")
     job = {"schema": 2, "workflows": ["rietveld"], "mode": "create_and_run",
            "created": datetime.now().isoformat(timespec="seconds"),
-           "out": os.path.join(folder, f"{stem}_rietveld.inp").replace("\\", "/"),
-           "data": data.replace("\\", "/"), "data_mode": "file", "rules": "quantitative",
+           "out": topas_path(os.path.join(folder, f"{stem}_rietveld.inp"), check=False),
+           "data": topas_path(data, check=False), "data_mode": "file", "rules": "quantitative",
            "instrument": instrument, "radiation_kind": "cw",
-           "phases": [{"source": "cif", "path": c.replace("\\", "/"), "name": n, "confidence": "definite"}
+           "phases": [{"source": "cif", "path": topas_path(c, check=False), "name": n, "confidence": "definite"}
                       for n, c in phases]}
     if slits:
         job["variable_slits"] = slits

@@ -496,12 +496,14 @@ def num_or_none(text: str, cast=float):
     return value
 
 
-def as_posix(path: str | None) -> str | None:
-    """Forward slashes everywhere. Windows backslashes survive a JSON round-trip
-    only as escaped pairs, and TOPAS accepts forward slashes on every platform."""
+def job_path_text(path: str | None) -> str | None:
+    """Forward slashes, except a network path \\\\server\\share\\..., which keeps its
+    backslashes (topas_install.topas_path): TOPAS reads //server/share/... as relative to
+    the .inp's folder. Windows backslashes survive a JSON round-trip as escaped pairs."""
     if not path:
         return None
-    return Path(path).as_posix()
+    from topas_install import topas_path
+    return topas_path(path, check=False)
 
 
 # --------------------------------------------------------------------------
@@ -921,12 +923,10 @@ class PhaseRow(ttk.Frame):
         src = self.source_var.get()
         d = {
             "source": src,
-            "path": as_posix(self.path_var.get().strip()) if src != "pawley" else None,
-            # A fallback name here used to write a fake "phase" into the job
-            # file for an untouched row -- is_blank() then read that name back
-            # on the next load as something the user had typed, so the row
-            # never counted as blank again. Leave it empty; "(unnamed phase)"
-            # is a display-only fallback (problems(), refresh_summary()).
+            "path": job_path_text(self.path_var.get().strip()) if src != "pawley" else None,
+            # Left empty for an untouched row, so is_blank() still sees it as
+            # blank on the next load; "(unnamed phase)" is a display-only
+            # fallback (problems(), refresh_summary()).
             "name": self.name_var.get().strip(),
             "confidence": "definite" if self.definite.get() else "maybe",
         }
@@ -2942,7 +2942,7 @@ class Wizard(tk.Tk):
             "workflows": self.active_stages(),
             "mode": self.mode.get(),
             "created": datetime.now().isoformat(timespec="seconds"),
-            "out": as_posix(self.out_var.get().strip()),
+            "out": job_path_text(self.out_var.get().strip()),
         }
         extra = self.extra.get("1.0", "end").strip()
 
@@ -2953,10 +2953,10 @@ class Wizard(tk.Tk):
                 job["extra"] = extra
             return job
 
-        job["data"] = as_posix(self.data_var.get().strip())
+        job["data"] = job_path_text(self.data_var.get().strip())
         job["data_mode"] = self.data_mode.get()
         if self.data_mode.get() == "dir":
-            job["data_files"] = [as_posix(str(f)) for f in self.data_files()]
+            job["data_files"] = [job_path_text(str(f)) for f in self.data_files()]
         # rules names a subset of the RIETVELD conventions, so it is meaningless
         # on any other tab and must not leak into its job file.
         if self.on("rietveld"):
@@ -2983,7 +2983,7 @@ class Wizard(tk.Tk):
             if self._slits_apply() and self.slits.value() is not None:
                 job["variable_slits"] = self.slits.value()
             job["search_match"] = {
-                "library": as_posix(self.sm_lib.get().strip()),
+                "library": job_path_text(self.sm_lib.get().strip()),
                 "chemistry": self.sm_chem.get("1.0", "end").strip(),
                 "then_rietveld": self.sm_then_riet.get(),
             }
@@ -3068,7 +3068,7 @@ class Wizard(tk.Tk):
                 if molecular:
                     solve["fragment_source"] = self.zmat_source.get()
                     if self.zmat_source.get() == "file":
-                        solve["fragment_file"] = as_posix(self.zmat_path.get().strip())
+                        solve["fragment_file"] = job_path_text(self.zmat_path.get().strip())
                     else:
                         solve["fragment_text"] = self.zmat_text.get("1.0", "end").strip()
             if not molecular:

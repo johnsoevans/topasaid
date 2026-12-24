@@ -37,6 +37,9 @@ Usable as a library:
     macro_browser_html, found = topas_install.get_macro_browser_html()
     ref_pdf, found = topas_install.get_technical_reference_pdf()
     keyword_tree_html, found = topas_install.get_keyword_tree_html()
+    tc = topas_install.find_tc(); env = topas_install.tc_env(tc)
+    text_in_inp = topas_install.topas_path(path)   # a path as tc.exe can open it
+    topas_install.write_inp(path, text); text = topas_install.read_topas_text(path)
 
 Or as a CLI (handy for Claude to shell out to before reading a file):
     python topas_install.py --inc-dir
@@ -45,6 +48,8 @@ Or as a CLI (handy for Claude to shell out to before reading a file):
     python topas_install.py --macro-browser-html
     python topas_install.py --technical-reference-pdf
     python topas_install.py --keyword-tree-html
+    python topas_install.py --rp-macros
+    python topas_install.py --topas-path PATH
 
 kernel_structure_tree.html (the "Show Schema" page, pre-rendered from
 TOPAS's internal kernel data-structure listing) is resolved the same
@@ -178,6 +183,120 @@ def find_tc(why=""):
                 return p
     raise SystemExit(("Could not locate tc.exe -- set TOPAS_DIR to your TOPAS install root. "
                       + why).strip())
+
+
+# What tc.exe (TOPAS 7 and 9) can read, found by test:
+# - an .inp in the Windows code page (cp1252 here), not UTF-8: a UTF-8 'é' reaches TOPAS as 'Ã©';
+# - no apostrophe anywhere in a path, even inside quotes: ' starts a comment;
+# - paths of at most 259 characters (Windows MAX_PATH less its terminating NUL);
+# - a network path only with backslashes (see topas_path).
+INP_ENCODING = "mbcs" if os.name == "nt" else "utf-8"   # mbcs: the Windows (ANSI) code page
+TOPAS_PATH_MAX = 259
+
+
+class TopasPathError(ValueError):
+    """A path tc.exe cannot open, whatever way it is written."""
+
+
+def _short_path(s):
+    """The Windows 8.3 short form of s (the longest part of it that exists, the rest appended),
+    or s itself when there is none: off on the volume, a network share, or not Windows."""
+    if os.name != "nt":
+        return s
+    import ctypes
+    head, tail = s, []
+    while head and not os.path.exists(head):
+        head, name = os.path.split(head)
+        if not name:
+            return s
+        tail.insert(0, name)
+    if not head:
+        return s
+    pre = "\\\\?\\" if len(head) >= 260 and not head.startswith("\\\\") else ""
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(pre + head, buf, len(buf))
+    if not n or n >= len(buf):
+        return s
+    short = buf.value[len(pre):] if buf.value.startswith(pre) else buf.value
+    return os.path.join(short, *tail)
+
+
+def _encodable(s):
+    try:
+        s.encode(INP_ENCODING)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def path_problem(s):
+    """Why tc.exe cannot open the path s as written (topas_path's form), or None."""
+    if "'" in s:
+        return (f"TOPAS cannot use a path with an apostrophe ('), which it reads as the start of a "
+                f"comment: {s}\nRename that folder or file, or copy the files to a folder without one.")
+    if len(s) > TOPAS_PATH_MAX:
+        return (f"the path is {len(s)} characters long and TOPAS cannot open one longer than "
+                f"{TOPAS_PATH_MAX}: {s}\nUse a folder nearer the top of the drive.")
+    if not _encodable(s):
+        return (f"the path has characters TOPAS cannot read (outside the Windows code page): {s}\n"
+                "Rename that folder or file, or copy the files to a folder with a plain name.")
+    return None
+
+
+def topas_path(p, check=True):
+    """A file path as written into an .inp (xdd, Rietveld_Plot_*, out, Create_..._file) or into a
+    job file for /topasaid-build, in a form tc.exe (TOPAS 7 and 9) can open:
+    - forward slashes, except a network (UNC) path \\\\server\\share\\..., which keeps its
+      backslashes: tc.exe reads //server/share/... as relative to the .inp's folder;
+    - a path with a non-ASCII character (données) or longer than TOPAS_PATH_MAX is given in its
+      Windows 8.3 short form where the disk has one (DONNES~1), so it works whatever encoding the
+      .inp is saved in (write_inp, or UTF-8 from an editor);
+    - check=True raises TopasPathError (path_problem) for a path TOPAS still cannot open:
+      an apostrophe, too long, or characters outside the code page. Job files pass check=False:
+      the build that reads them reports the problem."""
+    s = os.path.normpath(os.fspath(p))
+    if not s.isascii() or len(s) > TOPAS_PATH_MAX:
+        s = _short_path(s)
+    s = s if s.startswith("\\\\") else s.replace("\\", "/")
+    if check:
+        problem = path_problem(s)
+        if problem:
+            raise TopasPathError(problem)
+    return s
+
+
+def write_inp(path, text, newline=None):
+    """Write a file tc.exe will read (.inp, .str, .inc) in the Windows code page: TOPAS does not
+    read UTF-8. A character the code page lacks is written as '?'."""
+    with open(path, "w", encoding=INP_ENCODING, errors="replace", newline=newline) as f:
+        f.write(text)
+
+
+def read_topas_text(path):
+    """Text of an .inp/.out/.inc, whichever way it was saved: UTF-8 (an editor, Claude) if it
+    decodes as UTF-8, else the Windows code page (TOPAS's own .out, the TOPAS GUI, write_inp).
+    Line ends become \\n, as open() in text mode gives them."""
+    with open(path, "rb") as f:
+        b = f.read()
+    try:
+        text = b.decode("utf-8")
+    except UnicodeDecodeError:
+        text = b.decode(INP_ENCODING, errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+RP_MACROS_MISSING = ("this TOPAS does not load topasaid_macros.inc (the Rietveld_Plot_ macros): "
+                     "install it with topas-editor, or copy topas-inp-writer's "
+                     "scripts/topasaid_macros.inc into the TOPAS folder and add the line "
+                     "#include topasaid_macros.inc to its local.inc; check with "
+                     "python topas_install.py --rp-macros")
+
+
+def rp_macros_hint(tc_output):
+    """RP_MACROS_MISSING when tc.exe stopped at a Rietveld_Plot_/RP_ macro it does not know, else ''."""
+    if re.search(r"\{\s*(?:Rietveld_Plot|RP)_\w+\s*\}\s*\n\s*unknown or misplaced keyword", tc_output or ""):
+        return RP_MACROS_MISSING
+    return ""
 
 
 def tc_env(tc_path=None):
@@ -362,7 +481,20 @@ def main():
         group.add_argument("--" + dest.replace("_", "-"), action="store_true", help=help_text)
     group.add_argument("--example", metavar="REL_PATH",
                         help='Resolve an example file, e.g. "cf/alvo4a.inp" (path style used in references/examples-index.md).')
+    group.add_argument("--topas-path", metavar="PATH",
+                       help="Print PATH as it must be written in an .inp (topas_path: a network path "
+                            "keeps backslashes; non-ASCII or very long paths get their 8.3 short "
+                            "form); exit status 1, with the reason, if TOPAS cannot open it at all.")
     args = parser.parse_args()
+
+    if args.topas_path:
+        s = topas_path(args.topas_path, check=False)
+        print(s)
+        problem = path_problem(s)
+        if problem:
+            print("(" + problem + ")", file=sys.stderr)
+            sys.exit(1)
+        return
 
     if args.example:
         path, found = resolve_example(args.example)
