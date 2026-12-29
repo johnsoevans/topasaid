@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "databases": [
+    {
+      "id": "inorganic",
+      "name": "Inorganic",
+      "version": "2027",
+      "available": true,
+      "entries": 59314,
+      "bytes": 6160384,
+      "file": "pxrd_inorganic_2027.sqlite",
+      "url": "https://github.com/johnsoevans/topasaid/releases/download/database-2027/pxrd_inorganic_2027.sqlite",
+      "sha256": "f8f2761d1c171ddfd36e9c25c425f0dbc7004bac4ddf72ba89bb88d8a153e4b0"
+    },
+    {
+      "id": "all",
+      "name": "Inorganic and organic",
+      "version": "2027",
+      "available": true,
+      "entries": 479974,
+      "bytes": 47513600,
+      "file": "pxrd_all_2027.sqlite",
+      "url": "https://github.com/johnsoevans/topasaid/releases/download/database-2027/pxrd_all_2027.sqlite",
+      "sha256": "7be3cef26e1e47191d4fcecf2db413cab24adec4b3e6e72970f19439d95deb86"
+    },
+    {
+      "id": "cifs",
+      "name": "Inorganic and organic, with CIFs",
+      "version": "2027",
+      "available": false,
+      "entries": 479974,
+      "bytes": 1826600000
+    }
+  ]
+}

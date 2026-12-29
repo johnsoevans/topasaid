@@ -27,7 +27,7 @@ keeps its own `R`-sequence under the same rule.)
 
 ### Peak search
 
-**(FI4) Run the peak search at the default `--sig-mult` 5, not raised, and use area, not height, as `I` in `load xo I { }`.** A raised threshold drops real lines, including lines above 10 sigma, which later stages do not reliably recover. `peak_search.py` reads text or a Bruker `.raw` (converted through `tc.exe`, needs `TOPAS_DIR`); convert other binary formats with the `Out_X_Yobs` recipe in `SKILL.md`.
+**(FI4) Run the peak search at the default `--sig-mult` 5, not raised, and use area, not height, as `I` in `load xo I { }`.** A raised threshold drops real lines, including lines above 10 sigma, which later stages do not reliably recover. `peak_search.py` reads text or a Bruker `.raw` (in Python; a `.raw` it cannot read is converted through `tc.exe`, which needs `TOPAS_DIR`); convert other binary formats with the `Out_X_Yobs` recipe in `SKILL.md`.
 
 ### Stage 1 - shared-shape fit in TOPAS
 

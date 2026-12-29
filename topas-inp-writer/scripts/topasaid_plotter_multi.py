@@ -7,14 +7,18 @@ self.mp_selected, self.picked (the Model list), self.ds, self.app.
 """
 
 import os
+import re
+import threading
+import time
 
 import dash_bootstrap_components as dbc
-from dash import ALL, ctx, html, Input, no_update, Output, State
+from dash import ALL, ctx, html, Input, no_update, Output, set_props, State
 
 from topasaid_plotter_figure import MP_PALETTES, MP_SOFT_CAP
 from topasaid_plotter_data import Dataset, file_kind
-from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _note, _num, _radio, _row, _section, _sub, _text, _tick, _tip,
-                                 list_row, LIST_BOX, read_row_boxes, short_key, ends_style, view_options)
+from read_riet import fnum
+from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _fold, _note, _num, _radio, _row, _section, _text, _tick, _tip,
+                                 list_row, LIST_BOX, read_row_boxes, _row_style, short_key, ends_style, view_options)
 
 
 class MultiPatterns:
@@ -37,6 +41,33 @@ class MultiPatterns:
         elif d.changed():
             d.reload()
         return d.patterns
+
+    def preload(self):
+        """Read the Model list's other files in a thread, so the first Overlay, Waterfall or Surface
+        does not wait for them. Each file is read without the app's lock (held only to keep it).
+        Not .raw: one read_pattern cannot read goes through tc.exe."""
+        if self.preloading is not None and self.preloading.is_alive():
+            return
+        norm = lambda p: os.path.normcase(os.path.abspath(p))      # noqa: E731
+        want = lambda: [p for p in self.mp_files() if norm(p) not in self.mp_cache                    # noqa: E731
+                        and (file_kind(p) == "fit" or os.path.splitext(p)[1].lower() in (".xy", ".xye"))]
+        todo, ds = want(), self.ds
+        if not todo:
+            return
+
+        def work():
+            for path in todo:
+                time.sleep(0.005)                       # the page's own calls go first
+                try:
+                    d = Dataset(path, ds.wavelength, ds.lib_dir)
+                except Exception:                       # noqa: BLE001 - mp_items says so when it is needed
+                    continue
+                with self.lock:
+                    if path not in self.mp_files():     # another list has been opened
+                        return
+                    self.mp_cache.setdefault(norm(path), d)
+        self.preloading = threading.Thread(target=work, daemon=True, name="preload")
+        self.preloading.start()
 
     def mp_items(self, load=False):
         """The pattern list: [{'key', 'path', 'label', 'pat'}], deleted ones left out. One item per
@@ -69,6 +100,8 @@ class MultiPatterns:
         self.mp_errors = errs
         hidden = self.multi["hidden"]
         out = [it for it in out if it["key"] not in hidden]
+        for it in out:
+            self.mn_apply(it["pat"], it["key"])           # Manipulate's shift
         mem, cap = self.multi, MP_SOFT_CAP                # new items ticked up to the soft cap
         ticked = sum(1 for it in out if it["key"] in mem["seen"] and it["key"] not in mem["off"])
         for it in out:
@@ -97,6 +130,7 @@ class MultiPatterns:
             mem["hidden"].add(it["key"])
             mem["scale"].pop(it["key"], None)
             mem["color"].pop(it["key"], None)
+            self.manip.pop(it["key"], None)
         files = self.mp_files()
         if not files:
             return None, None
@@ -123,6 +157,8 @@ class MultiPatterns:
             m[k].clear()
         m["scale"].clear()
         m["color"].clear()
+        self.manip.clear()
+        self.mp_sent = None
         self.mp_selected = set()
         self.surface["before"] = None
 
@@ -156,10 +192,21 @@ class MultiPatterns:
         mem = self.multi
         read_row_boxes(ticks, facs, changed, self.mp_keys, mem["scale"], mem["off"].discard, mem["off"].add)
 
+    def mp_seen(self, ticks, facs):
+        """The page's tick and scale boxes as they are now, into what mp_list knows the page to have:
+        ticking 100 rows is no reason to build them all again at the next change."""
+        if not self.mp_sent:
+            return
+        on = {self.mp_keys.get(d["id"]["key"]): bool(d.get("value")) for d in ticks or []}
+        fac = {self.mp_keys.get(d["id"]["key"]): fnum(d.get("value")) for d in facs or []}
+        rows, cur = self.mp_sent
+        if len(on) == len(rows):
+            self.mp_sent = ([(k, lab, on.get(k, o), fac.get(k) or 1.0) for k, lab, o, _ in rows], cur)
+
     def mp_rows(self, items, cur):
         """One row per pattern: tick box, colour swatch (set by the figure callback), name, scale."""
         rows = [list_row("mp", self.mp_key(it["key"]), it["label"], it["key"] not in self.multi["off"],
-                         it["key"] == cur, scale=self.multi["scale"].get(it["key"], 1.0), title=it["path"])
+                         it["key"] == cur, scale=self.multi["scale"].get(it["key"], 1.0), title=it["path"], row_id=True)
                 for it in items]
         return rows or _note("Open several files (Open… with Ctrl/Shift, or Open folder…), or a file "
                              "with several patterns (xdd or ranges).")
@@ -169,74 +216,98 @@ class MultiPatterns:
         st = self.st
         tip = lambda key, text, row: html.Div([row, _tip(key + "_box", text)], id=key + "_box")    # noqa: E731
         return _section(children=[
+            _fold("mp_select", "Select patterns", children=[
             _bar(_btn("Tick all", "mp_tick_all"), _btn("Tick 1 in", "mp_tick_nth"),
                  dbc.Input(id="mp_nth", type="number", min=1, step=1, value=2, debounce=True, size="sm",
                            style={"width": "48px"}),
-                 _btn("Untick all", "mp_untick_all")),
-            _tip("mp_invert", "select the rows that are not selected, and unselect the others (Ctrl+I, "
-                 "Cmd+I on a Mac, with the mouse over the list): e.g. select the few to keep, invert, "
-                 "then untick or delete the rest"),
-            _tip("mp_tick_nth", "tick the first row and every nth after it (n: the box), untick the rows between: "
-                 "the whole list, or only the selected rows when two or more are selected (Shift-click a block)"),
+                 _btn("Untick all", "mp_untick_all"), cls="rp-fill"),
+            html.Div(className="rp-grid2", children=[_btn("Tick names", "mp_tick_names"),
+                 dbc.Input(id="mp_names", type="text", placeholder="e.g. bank5 or *_300K_*", size="sm",
+                           style={"minWidth": "0"})]),
+            _tip("mp_tick_names", "Tick the patterns whose name holds the text in the box, and untick the rest "
+                 "(Enter in the box does the same).\n"
+                 "bank5 or *bank5*: every name with bank5 in it. bank5*: names that start with it. "
+                 "* is any text and ? any one character; capitals do not matter.\n"
+                 "Several, separated by commas: names that match any of them."),
+            _tip("mp_invert", "Swap the selection: the selected rows become unselected and the others selected. "
+                 "Shortcut: Ctrl+I (Cmd+I on a Mac) with the mouse over the list.\n"
+                 "e.g. select the few to keep, invert, then untick or delete the rest."),
+            _tip("mp_tick_nth", "Tick the first row and every nth row after it (n: the box beside), and untick the "
+                                "rows between. Works on the whole list, or only on the selected rows when two or "
+                                "more are selected (Shift-click to select a block). Speeds up waterfall plots."),
             html.Div(className="rp-grid2", children=[
                 _btn("Invert selection", "mp_invert"), _btn("Delete unticked", "mp_del"),
                 _btn("Colour selected…", "mp_colour_sel"), _btn("Auto colours", "mp_colour_auto")]),
             _dim("m_focus", html.Div(_tick("mp_focus", "grey all but shown and selected", st["mp_focus"]),
                                      id="mp_focus_box")),
-            _tip("mp_focus_box", "every pattern pale grey except the one shown and the rows selected (Shift-click, "
-                 "Ctrl-click, here or on the plot): overlay and waterfall draw those in Style's Observed and "
-                 "Calculated colours (blue and red), none thicker; surface in the Colour palette, the rest on a "
-                 "grey scale. Colours picked in the list still apply"),
-            _tip("mp_del", "remove the unticked patterns from this list and the Model list (the files are not changed)"),
-            _tip("mp_colour_sel", "one colour for every selected row (click a name, Shift-click or Ctrl-click more); "
-                 "used by overlay and waterfall, and by Surface shading"),
-            _tip("mp_colour_auto", "back to the Colour palette: the selected rows, or every row when none is selected"),
+            _tip("mp_focus_box", "Draw every pattern in a pale colour except the one shown and the selected rows "
+                                 "(select with Shift-click or Ctrl-click, in the list or on the plot).\n"
+                                 "Overlay and waterfall draw those in Style's Observed and Calculated colours. "
+                                 "Surface draws them in the Colour palette and the rest on a grey scale. Colours "
+                                 "set in the list still apply."),
+            _tip("mp_del", "Remove the unticked patterns from this list and from the Model list. The files are "
+                 "not changed."),
+            _tip("mp_colour_sel", "Give every selected row one colour (click a name, then Shift-click or "
+                 "Ctrl-click for more). Used by overlay and waterfall, and by surface shading."),
+            _tip("mp_colour_auto", "Go back to the Colour palette's colours for the selected rows (every row when "
+                                   "none is selected)."),
             html.Div(id="mp_note", className="rp-note"),
             html.Div(id="mp_rows", style=LIST_BOX,
-                     title="click a name to show it; Shift-click selects a block, Ctrl-click one more; Esc clears. "
-                           "Ticking a selected row's box, or picking a selected row's colour, sets them all"),
-            _dim("m_show", tip("mp_show", "what each ticked pattern draws in Overlay and Waterfall: its Yobs "
-                               "only, or its Yobs with its Ycalc as a solid line (fits only)",
+                     title="Click a name to show that pattern. Shift-click selects a block, Ctrl-click adds one "
+                           "more, Esc clears the selection.\n"
+                           "Ticking a selected row's box, or picking a selected row's colour, applies to every "
+                           "selected row.")]),
+            _fold("mp_display", "Display choices", children=[
+            _dim("m_show", tip("mp_show", "What is shown in overlay and waterfall for fits: Yobs only, or Yobs with"
+                                          " its Ycalc as a solid line.",
                 _row("Show", _radio("mp_show", [("obs", "Yobs"), ("calc", "Yobs + Ycalc")], st["mp_show"])))),
-            _dim("m_calc", tip("mp_calc", "the colour of the Ycalc lines in Overlay and Waterfall (Show: Yobs + "
-                               "Ycalc): red for all of them (red is then left out of the patterns' colours), or "
-                               "each pattern's own colour",
+            _dim("m_calc", tip("mp_calc", "The colour of the Ycalc lines in overlay and waterfall.\n"
+                                          "red: all of them red.\n"
+                                          "pattern's colour: each in its own pattern's colour.",
                 _row("Ycalc colour", _radio("mp_calc", [("red", "red"), ("same", "pattern's colour")],
                                             st["mp_calc"])))),
-            _dim("m_pal", tip("mp_palette", "auto: distinct colours up to 9 patterns (10 when Ycalc is not red), "
-                              "viridis above; surface: viridis unless a series is picked. With 'grey all but shown and "
-                              "selected' ticked: not used in overlay and waterfall; in surface, the shown and selected rows",
+            _dim("m_pal", tip("mp_palette", "auto: distinct colours, viridis for more. Surface uses viridis unless "
+                                            "one of the 'series' palettes is picked.\n"
+                                            "With 'grey all but shown and selected' ticked, the palette is not used"
+                                            " in overlay and waterfall; in surface it colours only the shown and "
+                                            "selected rows.",
                 _row("Colour palette", _dropdown("mp_palette", st["mp_palette"] if st["mp_palette"] in dict(MP_PALETTES)
                                                  else "viridis", [{"label": l, "value": v} for v, l in MP_PALETTES])))),
-            _dim("m_ticks", tip("mp_ticks", "off at start (quicker with many patterns); auto: each in waterfall, off in "
-                "overlay and surface; shown pattern: its phases in lanes under the plot (choose them in Rietveld "
-                "phases); each: every pattern's under its own baseline, waterfall only (height: Style's tick height)",
+            _dim("m_ticks", tip("mp_ticks", "off: no hkl ticks (quicker).\n"
+                                            "auto: each pattern's ticks in waterfall; none in overlay and surface.\n"
+                                            "shown pattern: the phases of the pattern shown, in lanes under the "
+                                            "plot (choose the phases in Rietveld phases).\n"
+                                            "each (waterfall): every pattern's ticks under its own baseline "
+                                            "(height: Style's hkl tick height).",
                 _row("hkl ticks", _radio("mp_ticks", [("auto", "auto"), ("off", "off"), ("current", "shown pattern"),
                                                       ("each", "each (waterfall)")], st["mp_ticks"]), stack=True))),
-            _dim("m_shade", tip("mp_shade", "surface: a see-through band in each row's picked colour (Colour "
-                "selected… or the row's colour box); rows on auto colours are not shaded. Opacity 0-1",
+            _dim("m_shade", tip("mp_shade", "Surface only: a see-through band over each row that has a picked "
+                "colour (from Colour selected… or the row's colour box). Rows on auto colours are not shaded. "
+                "α: the opacity, 0 to 1.",
                 _row("Surface shading", _bar(_radio("mp_shade", [("off", "off"), ("on", "picked colours")], st["mp_shade"]),
                                      _num("mp_shade_alpha", st["mp_shade_alpha"], 0.05, "84px", before="α")),
                      stack=True))),
-            _dim("m_norm", tip("mp_norm", "max: the same highest point; mean: the same mean intensity",
-                _row("Normalise", _radio("mp_norm", [("none", "none"), ("max", "max"), ("area", "mean")],
-                                         st["mp_norm"])))),
-            _dim("m_step", tip("mp_offset", "y: % of the tallest pattern between neighbours; x: % of the x range each "
-                "pattern sits right of the one below (negative: left), for a pseudo-3D look. Or drag on the plot "
-                "with the middle mouse button (wheel) held down: the top pattern follows the mouse",
+            _dim("m_step", tip("mp_offset", "The waterfall's spacing.\n"
+                "y: the gap between neighbours, as % of the tallest pattern.\n"
+                "x: how far each pattern sits to the right of the one below, as % of the x range (negative: to "
+                "the left), for a pseudo-3D look.\n"
+                "Or drag on the plot with the middle mouse button (the wheel) held down: the top pattern follows "
+                "the mouse.",
                 _row("Waterfall step", _bar(_num("mp_offset", st["mp_offset"], 1, "88px", before="y", unit="%"),
                                             _num("mp_xoffset", st["mp_xoffset"], 0.5, "88px", before="x", unit="%"))))),
-            _dim("m_names", tip("mp_labels", "auto: legend in overlay, at the right-hand end in waterfall",
+            _dim("m_names", tip("mp_labels", "Where the pattern names go. auto: a legend in overlay; at the "
+                                "right-hand end of each pattern in waterfall.",
                 _row("Names", _radio("mp_labels", [("auto", "auto"), ("legend", "legend"), ("end", "at right"),
-                                                   ("off", "off")], st["mp_labels"])))),
-            _sub("Series"),
-            _dim("m_order", tip("mp_var", "list order: as listed above. first / last number: a number in each file name "
-                "(e.g. run_300K_0012: 300 first, 12 last) orders the patterns, spaces the waterfall and the surface "
-                "rows by it",
+                                                   ("off", "off")], st["mp_labels"]))))]),
+            _fold("mp_order", "Series order", children=[
+            _dim("m_order", tip("mp_var", "list order: as in the pattern list box.\n"
+                                          "first / last number: a number in each file name (e.g. run_300K_0012: 300"
+                                          " is the first, 12 the last) orders the patterns and spaces the waterfall"
+                                          " and surface rows.",
                 _row("Order by", _radio("mp_var", [("order", "list order"), ("first", "first number"),
                                                    ("last", "last number")], st.get("mp_var") or "order"), stack=True))),
             _dim("m_varname", _row("Its name", _text("mp_var_label", st.get("mp_var_label") or "",
-                                                     placeholder="e.g. T (K)"))),
+                                                     placeholder="e.g. T (K)")))]),
         ])
 
     def multi_callbacks(self):
@@ -248,8 +319,19 @@ class MultiPatterns:
         @app.callback(Output("mp_rows", "children"), Output("view", "options"),
                       Input("version", "data"), Input("pattern", "value"))
         def mp_list(_v, pidx):
-            items = self.mp_items()
-            return self.mp_rows(items, self.mp_current(pidx)), view_options(len(items))
+            """The rows. When only the pattern shown has changed (stepping through a list), just the two
+            rows' styles are sent: building 80 rows again keeps the page busy for seconds."""
+            items, cur = self.mp_items(), self.mp_current(pidx)
+            sig = [(it["key"], it["label"], it["key"] not in self.multi["off"],
+                    self.multi["scale"].get(it["key"], 1.0)) for it in items]
+            was, self.mp_sent = self.mp_sent, (sig, cur)
+            if was == (sig, cur):               # the page has these very rows (mp_seen)
+                return no_update, no_update
+            if was and was[0] == sig and was[1] != cur and {was[1], cur} <= {x[0] for x in sig}:
+                for key in (was[1], cur):
+                    set_props({"type": "mp_row", "key": self.mp_key(key)}, {"style": _row_style(key == cur)})
+                return no_update, no_update
+            return self.mp_rows(items, cur), view_options(len(items))
 
         @app.callback(Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
                       Input("graph", "relayoutData"), State("view", "value"), prevent_initial_call=True)
@@ -335,14 +417,25 @@ class MultiPatterns:
 
         @app.callback(Output({"type": "mp_tick", "key": ALL}, "value"),
                       Input("mp_tick_all", "n_clicks"), Input("mp_untick_all", "n_clicks"),
-                      Input("mp_tick_nth", "n_clicks"), State("mp_nth", "value"),
+                      Input("mp_tick_nth", "n_clicks"), Input("mp_tick_names", "n_clicks"),
+                      Input("mp_names", "n_submit"), State("mp_nth", "value"), State("mp_names", "value"),
                       prevent_initial_call=True)
-        def mp_tick_all(_a, _u, _n, nth):
-            """Tick all, Untick all, and Tick 1 in n (mp_nth_ticks)."""
+        def mp_tick_all(_a, _u, _n, _b, _e, nth, names):
+            """Tick all, Untick all, Tick 1 in n (mp_nth_ticks) and Tick names (mp_name_ticks)."""
             trig = ctx.triggered_id
+            if trig in ("mp_tick_names", "mp_names"):
+                items = self.mp_items()
+                on = self.mp_name_ticks(items, names)
+                set_props("mn_status", {"children": f"{len(on)} of {len(items)} patterns ticked (names with {names.strip()})"
+                                        if on else f"No pattern's name matches {names.strip()}: ticks not changed"
+                                        if (names or "").strip(" ,") else "Type part of a name in the box first"})
+                if not on:
+                    return [no_update] * len(ctx.outputs_list)
             self.surface["before"] = None           # a surface zoom's picks are no longer undone
             keys = [it["key"] for it in self.mp_items()]
-            if trig == "mp_tick_nth":
+            if trig in ("mp_tick_names", "mp_names"):
+                off = set(keys) - on
+            elif trig == "mp_tick_nth":
                 on, off = self.mp_nth_ticks(keys, nth)
             else:
                 on, off = (set(keys), set()) if trig == "mp_tick_all" else (set(), set(keys))
@@ -352,6 +445,15 @@ class MultiPatterns:
                 k = self.mp_keys.get(o["id"]["key"])
                 out.append(["on"] if k in on else [] if k in off else no_update)
             return out
+
+    @staticmethod
+    def mp_name_ticks(items, names):
+        """Tick names: the keys of the patterns whose list name matches any of the comma-separated
+        names (* and ? as wildcards; without them, any name holding the text); capitals ignored."""
+        pats = [p.strip().lower() for p in (names or "").split(",") if p.strip()]
+        pats = [p if "*" in p or "?" in p else f"*{p}*" for p in pats]
+        pats = [re.compile(".*".join(".".join(map(re.escape, q.split("?"))) for q in p.split("*")), re.S) for p in pats]
+        return {it["key"] for it in items if any(p.fullmatch(it["label"].lower()) for p in pats)}
 
     def mp_nth_ticks(self, keys, nth):
         """Tick 1 in n: (keys to tick, keys to untick). The rows are the selected ones when two or

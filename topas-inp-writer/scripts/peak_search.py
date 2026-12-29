@@ -62,8 +62,8 @@ import os
 import sys
 
 import numpy as np
-from scipy.ndimage import percentile_filter
-from scipy.signal import find_peaks, savgol_filter
+# scipy (find_peaks, savgol_filter) is imported in search() only: reading a pattern and its
+# background need numpy alone, so the plotter opens a file without loading scipy (1-9 s on Windows)
 
 # the sibling modules (read_pattern, topas_install) import from this folder
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,14 +86,28 @@ CU_KA2_KA1 = 1.544426 / 1.540596
 def rolling_percentile_bkg(y, step_deg, window_deg, pct=10):
     """Local background as a moving low percentile.
 
-    Uses scipy's C-level percentile_filter: O(N*w) rather than the O(N^2) of a
-    per-point boolean mask over the whole array, which dominated runtime on
-    4000+ point scans.
+    The same values as scipy.ndimage.percentile_filter(y, percentile=pct, size=size,
+    mode="nearest") (the order statistic int(size * pct / 100) of each centred window, the ends
+    padded with the end values). Once scipy is loaded (Find peaks, search-match) that filter;
+    before then numpy (windows of a strided view, np.partition in blocks of rows), so reading a
+    pattern does not load scipy: ~0.03 s for a 5000-point scan, 0.4 s for 60000 points.
     """
     size = max(3, int(round(window_deg / step_deg)))
     if size % 2 == 0:
         size += 1
-    return percentile_filter(y, percentile=pct, size=size, mode="nearest")
+    y = np.asarray(y)
+    if y.size == 0:
+        return y.copy()
+    if "scipy.ndimage" in sys.modules:                 # scipy loaded already: its C filter, ~40x faster
+        from scipy.ndimage import percentile_filter
+        return percentile_filter(y, percentile=pct, size=size, mode="nearest")
+    rank = size - 1 if pct >= 100 else int(float(size) * pct / 100.0)
+    win = np.lib.stride_tricks.sliding_window_view(np.pad(y, size // 2, mode="edge"), size)
+    out = np.empty_like(y)
+    step = max(1, 4_000_000 // size)                   # rows per block: ~32 MB of float64 at a time
+    for i in range(0, len(y), step):
+        out[i:i + step] = np.partition(win[i:i + step], rank, axis=1)[:, rank]
+    return out
 
 
 def integration_half_widths(positions, default_half, step_deg):
@@ -234,6 +248,7 @@ def search(x, y, *, bkg_window=2.0, sig_mult=5.0, smooth_pts=9, min_width_pts=3,
     `strip_from` is the 2theta above which Rachinger stripping was applied, or
     None if it was not requested.
     """
+    from scipy.signal import find_peaks, savgol_filter
     step = float(np.median(np.diff(x)))
 
     strip_from = None

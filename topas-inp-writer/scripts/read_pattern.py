@@ -11,8 +11,8 @@
 Used by the plotter, peak_search.py and the search-match screen: what is drawn or screened.
 Refinements never use it: a generated .inp keeps xdd "file.raw" on the original file and
 TOPAS reads it. A file this module cannot read raises UnsupportedFormat, and callers fall back
-to converting it through TOPAS (peak_search.convert_raw). check_read_pattern.py compares this
-reader with TOPAS on any number of files; run it before a release and after adding a format.
+to converting it through TOPAS (peak_search.convert_raw). Every format below was checked
+against TOPAS's own reading of the same files; check a new format the same way before using it.
 
 Formats
 -------
@@ -23,7 +23,7 @@ Formats
 - Text columns (.xy, .xye, .xyd, .dat, ...): x y [esd]; lines that are not numbers (headers,
   '#' comments) are skipped.
 
-Layouts (offsets in bytes, little-endian; checked against TOPAS by check_read_pattern.py):
+Layouts (offsets in bytes, little-endian; checked against TOPAS):
   v2  file header 256: range count uint16 @4; Ka1 float @190, Ka2 @194, Ka2/Ka1 ratio @198.
       range header (length uint16 @0, normally 68): steps uint16 @2, time/step float @8,
       step float @12, 2theta start float @16. Data follows the range header.
@@ -209,18 +209,58 @@ def _raw_v4(b, path):
 
 
 # ---- text columns ------------------------------------------------------------------------------
+def _xdd_counts(lines):
+    """TOPAS's XDD layout (also GSAS-style 'start step end' files): a first numeric line
+    'start step end [...]', then the counts, any number a line. (x, y) when the counts are exactly
+    the (end - start) / step + 1 points the header gives, else None (then read as columns)."""
+    nums, head = [], None
+    for line in lines:
+        parts = line.replace(",", " ").split()
+        if not parts or parts[0].startswith(("#", "'")):
+            continue
+        try:
+            vals = [float(p) for p in parts]
+        except ValueError:
+            if head is None:
+                continue                         # a text header line before the numbers
+            return None
+        if head is None:
+            head = vals                          # x y [esd] columns fail here, on their first line
+            if len(head) < 3 or not (head[1] > 0 and head[2] > head[0]):
+                return None
+            n_expected = int(round((head[2] - head[0]) / head[1])) + 1
+        elif len(nums) + len(vals) > n_expected:
+            return None                          # more numbers than the header's points: not XDD
+        else:
+            nums.extend(vals)
+    if head is None:
+        return None
+    start, step, end = head[:3]
+    if not (step > 0 and end > start):
+        return None
+    n = int(round((end - start) / step)) + 1
+    if n < 2 or len(nums) != n or abs(start + (n - 1) * step - end) > step * 1e-3:
+        return None
+    return start + step * np.arange(n), np.array(nums)
+
+
 def read_text_columns(path) -> list[PatternRange]:
-    """x y [esd] columns; lines that do not start with two numbers are skipped."""
-    rows = []
+    """x y [esd] columns; lines that do not start with two numbers are skipped. TOPAS's XDD layout
+    (start step end, then the counts) is read too (_xdd_counts)."""
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            parts = line.replace(",", " ").split()
-            try:
-                vals = [float(p) for p in parts[:3]]
-            except ValueError:
-                continue
-            if len(vals) >= 2:
-                rows.append(vals if len(vals) == 3 else vals[:2] + [np.nan])
+        lines = fh.readlines()
+    xdd = _xdd_counts(lines)
+    if xdd is not None:
+        return [PatternRange(x=xdd[0], y=xdd[1], esd=None, meta={"format": "xdd (start step end, counts)"})]
+    rows = []
+    for line in lines:
+        parts = line.replace(",", " ").split()
+        try:
+            vals = [float(p) for p in parts[:3]]
+        except ValueError:
+            continue
+        if len(vals) >= 2:
+            rows.append(vals if len(vals) == 3 else vals[:2] + [np.nan])
     if len(rows) < 2:
         raise UnsupportedFormat(f"{os.path.basename(path)}: no x y columns found")
     a = np.array(rows)

@@ -11,8 +11,8 @@ import os
 
 from dash import ALL, ClientsideFunction, ctx, html, Input, no_update, Output, State
 
-from topasaid_plotter_figure import (build_figure, export_settings, is_on, MultiFigureBuilder, with_title,
-                                     write_shown)
+from pattern_ops import write_shown
+from topasaid_plotter_figure import build_figure, export_settings, is_on, MultiFigureBuilder, with_title
 from topasaid_plotter_export import export_figure, IMG_FORMATS, write_data_url
 from topasaid_plotter_data import MANIPULATED, save_settings, save_user_defaults, settings_path, USER_DEFAULTS
 from topasaid_plotter_ui import (_bar, _btn, _check, _num, _row, _section, _sub, _text, _tick, _tip, ask_save_path,
@@ -28,30 +28,35 @@ class SaveExport:
                                                if self.ds.source else "") + "rietveld.png")),
             _bar(_btn("Save", "export", primary=True), _btn("Save as…", "export_browse"),
                  _num("dpi", st["dpi"], 50, "100px", unit="dpi")),
-            _tip("export_browse", "choose the folder and name in a dialog (else the file is saved next to the data)"),
-            _tip("export", "the extension sets the format: .png .svg .jpg (instant), .pdf (vector, via headless "
-                 "Chrome/Edge, ~30 s), .html; drawn at Style's Width × Height. Saved next to the data file"),
+            _tip("export_browse", "Choose the folder and file name in a dialog."),
+            _tip("export", "Save the plot next to the data file. The extension sets the format: .png, .svg, .jpg "
+                 "(instant), .pdf (vector, via headless Chrome/Edge, ~30 s) or .html. Drawn at the Size set in "
+                 "Style settings."),
             html.Div(_tick("export_size", "Show at export size", st.get("export_size")), id="export_size_box"),
-            _tip("export_size_box", "on: the plot is drawn at Style's Width × Height, as it is exported (scroll to "
-                 "see it all); off: drawn to fill the space beside the panel, redrawn when the window changes. "
-                 "Exports always use Width × Height."),
+            _tip("export_size_box", "On: the plot on screen is drawn at the Size set in Style settings, as it will "
+                                    "be exported (scroll to see it all).\n"
+                                    "Off: it fills the space beside the panel and is redrawn when the window "
+                                    "changes (default).\n"
+                                    "Exports always use the style Size."),
             html.Div(_check("export_dark", "export dark (dark theme only)", st.get("export_dark")), id="export_dark_box"),
-            _tip("export_dark_box", "Ticked: with the dark theme, exports are drawn dark as on screen. Unticked: "
-                 "exports are always drawn light (white background), as journals and most slides need. With the "
-                 "light theme it does nothing."),
+            _tip("export_dark_box", "Ticked: with the dark theme, exports are drawn dark, as on screen.\nUnticked: "
+                 "exports are always drawn light (white background), as journals and most slides need.\nDoes "
+                 "nothing with the light theme."),
             _bar(_btn("Save all models as PNG", "export_all")),
-            _tip("export_all", "one PNG per file in the Model list (or the file shown), named after the .riet or "
-                 "pattern file and saved next to it (an existing PNG of that name is replaced); single view, "
-                 "current style, zoom and dpi"),
+            _tip("export_all", "Save one PNG per file in the Model list (or just the file shown), named after the "
+                               "filename and saved next to it; an existing PNG of that name is replaced. Single "
+                               "view, with the current style, zoom and dpi."),
             _sub("Patterns"),
             _bar(_btn("Write patterns as shown", "write_shown"), _check("write_x_shown", "x in the units shown", False)),
-            _tip("write_shown", "the shown pattern (overlay / waterfall: every ticked one) as "
-                 "<file>_manipulated.xye next to its data file: background subtracted, normalised and scaled as on "
-                 "screen; not the waterfall offset or Magnify. Unticked x: 2θ"),
+            _tip("write_shown", "Write the pattern displayed (overlay / waterfall: every ticked one) as "
+                 "<file>_manipulated.xye next to its data file: shifted, background subtracted, normalised and "
+                 "scaled as on screen, but without the waterfall offset or Magnify. x is in 2θ unless 'x in the units shown' "
+                 "is ticked."),
             _sub("Settings"),
             _bar(_btn("Save settings", "save"), _btn("Save as my defaults", "save_defaults")),
-            _tip("save", "for this file: <stem>_rplot.json next to it"),
-            _tip("save_defaults", "style and display choices used for every plot (~/.topas_rplot_defaults.json)"),
+            _tip("save", "Save TopasAId_plotter settings for this file only, as <stem>_rplot.json next to it."),
+            _tip("save_defaults", "Save the style and display choices as TopasAId_plotter defaults for every plot "
+                                  "(~/.topas_rplot_defaults.json)."),
             self.session_section(),
         ])
 
@@ -60,35 +65,41 @@ class SaveExport:
         """Write patterns as shown: the shown pattern (single view) or every ticked one (overlay /
         waterfall) to <stem>_manipulated.xye next to its data file. Returns the status text."""
         unit = s.get("xunit", "native") if x_shown else "native"
-        jobs = []                                     # (pattern, folder, factor, note)
+        jobs = []                                     # (pattern, folder, factor, note, item key)
         if s.get("view") in MULTI_VIEWS:
             items = self.mp_items(load=True)
             if len(items) > 1:
                 on = [it for it in items if it["key"] not in self.multi["off"] and it["pat"] is not None
                       and it["pat"].has_obs]
                 drawn = [{"pat": it["pat"], "label": it["label"], "current": False,
-                          "scale": self.multi["scale"].get(it["key"], 1.0)} for it in on]
+                          "scale": self.multi["scale"].get(it["key"], 1.0),
+                          "sub": self.mn_get(it["key"])["sub"]} for it in on]
                 curves = MultiFigureBuilder(drawn, s).curves()
                 norm = s.get("mp_norm", "none")
                 for it, c in zip(on, curves):
                     note = ("normalised to the same " + ("maximum" if norm == "max" else "mean") if norm != "none"
                             else "") + (" x " if norm != "none" and c.get("scale", 1.0) != 1.0 else "") + \
                            (f"row scale {c['scale']:g}" if c.get("scale", 1.0) != 1.0 else "")
-                    jobs.append((it["pat"], os.path.dirname(os.path.abspath(it["path"])), c["factor"], note))
+                    jobs.append((it["pat"], os.path.dirname(os.path.abspath(it["path"])), c["factor"], note, it["key"]))
         if not jobs:
             pat = self.pattern_at(s.get("pattern"))
             if pat is None or not pat.has_obs or not self.ds.source:
                 return "Nothing to write: no data shown"
-            jobs.append((pat, os.path.dirname(os.path.abspath(pat.file or self.ds.source)), 1.0, ""))
+            key = self.mp_current(s.get("pattern"))
+            f = self.multi["scale"].get(key, 1.0)
+            jobs.append((pat, os.path.dirname(os.path.abspath(pat.file or self.ds.source)), f,
+                         "row scale" if f != 1 else "", key))
         written, errs = [], []
-        for pat, folder, f, note in jobs:
+        for pat, folder, f, note, key in jobs:
             stem = os.path.splitext(os.path.basename(pat.file or self.ds.source))[0]
             path = os.path.join(folder, (stem if stem.endswith(MANIPULATED) else stem + MANIPULATED) + ".xye")
             if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(pat.file or "")):
                 errs.append(f"{stem}: would overwrite the file it was read from")
                 continue
             try:
-                write_shown(path, pat, s, f, unit, note)
+                m = self.mn_get(key)
+                write_shown(path, pat, s, f, unit, note, sub=m["sub"],
+                            shift=self.mn_shift_text(key, pat.axis).replace("°", " deg").replace("µs", "us"))
                 written.append(path)
             except Exception as e:                    # noqa: BLE001 - reported in the status line
                 errs.append(f"{stem}: {e}")
@@ -116,9 +127,9 @@ class SaveExport:
     def save_callbacks(self):
         app, ds = self.app, self.ds
 
-        @app.callback(Output("write_status", "children"), Input("write_shown", "n_clicks"),
+        @app.callback(Output("write_status", "children"), Input("write_shown", "n_clicks"), Input("mn_write", "n_clicks"),
                       *self.settings_states(), State("write_x_shown", "value"), prevent_initial_call=True)
-        def write_as_shown(_n, *states):
+        def write_as_shown(_n, _n2, *states):
             s, (x_shown,) = self.shown_settings(states)
             return self.write_data(s, is_on(x_shown))
 
@@ -291,6 +302,9 @@ class SaveExport:
         def make(i):
             d = self.model_dataset(paths[i])
             names = [ph.name for pat in d.patterns for ph in pat.phases]
+            for k, pat in enumerate(d.patterns):          # Manipulate's shifts
+                self.mn_apply(pat, self.pattern_key(k) if d is self.ds
+                              else f"{os.path.normcase(os.path.abspath(paths[i]))}|{k}")
             st = self.picked_obs(dict(s, phases=[n for n in names if n not in off]),
                                  f"{os.path.normcase(os.path.abspath(paths[i]))}|0")
             return build_figure(d, with_title(d, st))

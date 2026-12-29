@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 - unreleased
+- Settings panel: download a ready-made COD database (inorganic, or inorganic and organic)
+- compressed search-match libraries; own CIFs can be added to them
+- new Manipulate pattern panel: zero/displacement shift, scale, subtract, align patterns
+- library entries can be written as calculated powder patterns
+- search-match: better scoring, faster on large searches, chemistry searches with element groups, exclusions and number of elements
+- search-match: every phase accepted needs a line of its own
+- views can be opened in new browser tabs; Run in Claude button for Rietveld set up
+- faster with many .riet files
+- panels tidied with pull-down headings, all closed at start; manual updated
+
 ## 2.1.1 - 2026-12-24
 - bug fixes on network and OneDrive paths
 - bug fix on v7 number of parameters text

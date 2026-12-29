@@ -10,6 +10,7 @@ topas-inp-writer.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -42,31 +43,24 @@ if str(TIW_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(TIW_SCRIPTS))
 
 import topas_install  # noqa: E402  (topas-inp-writer)
+import pxrd_compressed as PC  # noqa: E402  (topas-inp-writer)
 
 TC_TIMEOUT = 600          # default seconds for one tc.exe run
 DB_NAME = "pxrd_library.sqlite"   # inside the library folder (pxrd_library/ by convention)
+# compress_library.py's output is for the screen, the plotter and for adding entries (write_target)
+COMPRESSED_ONLY = ("a compressed library serves scoring.py, the plotter, import_cifs.py and library.py "
+                   "fetch / process only; verify.py and the other library.py commands need a full library "
+                   "(" + DB_NAME + " and its folder). The entries added to a compressed library are in a "
+                   "full library of their own, the folder FILE_added beside it")
+
+
 CONVENTIONS = SKILL_DIR / "references" / "search-match-conventions.md"
-CIF_ZIP = "cif.zip"       # inside the library folder: library.py pack-cifs moves cif/*.cif into it
-_open_zips: dict = {}
 
 
 def cif_file(lib, rel) -> Path:
-    """Absolute path of a library CIF (rel: the entry's cif_path, 'cif/<stem>.cif'). The loose
-    file when it exists; else the member of the same name in lib/cif.zip, extracted to that path
-    first (so it is read from the zip once and then reused). The zip is opened once a process.
-    A CIF in neither gives the path anyway: the caller's open reports it missing."""
-    lib = Path(lib)
-    p = lib / rel
-    if not p.exists() and (lib / CIF_ZIP).exists():
-        import zipfile
-        z = _open_zips.get(lib) or _open_zips.setdefault(lib, zipfile.ZipFile(lib / CIF_ZIP))
-        try:
-            data = z.read(Path(rel).name)
-        except KeyError:
-            return p.resolve()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
-    return p.resolve()
+    """Absolute path of a CIF of a full library, extracted from its zip if need be
+    (pxrd_compressed.cif_file)."""
+    return Path(PC.cif_file(lib, rel))
 
 
 # --------------------------------------------------------------------------
@@ -112,12 +106,56 @@ def threshold(name: str):
 DEFAULT_LIB = Path.home() / "topasaid" / "pxrd_library"
 
 
-def lib_dir(arg: str | None) -> Path:
-    p = arg or os.environ.get("TOPAS_SEARCH_LIB", "").strip() or str(DEFAULT_LIB)
+def plotter_default() -> str:
+    """The default library saved by the TopasAId plotter (Set as default, Download database), or '' when
+    there is none or it has gone. The file and key are plot_library.py's USER_DEFAULTS, LIB_DEFAULT_KEY."""
+    try:
+        p = json.loads((Path.home() / ".topas_rplot_defaults.json").read_text(encoding="utf-8")).get("lib_dir_default")
+        return p if p and Path(p).exists() else ""
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+
+
+def lib_dir(arg: str | None, work: bool = True, saved: bool = False) -> Path:
+    """The library given (--lib, else $TOPAS_SEARCH_LIB, else with saved the plotter's default, else
+    DEFAULT_LIB), resolved: a folder, or
+    a .sqlite file. The full library's own file (DB_NAME) gives its folder; a compressed library's
+    file stays a file. saved: for the screen, which only reads; adding entries never picks the plotter's
+    default by itself. work: make the
+    build's work folders (cif/, str/, batches/, sticks/) in a folder, for library.py and
+    import_cifs.py; the screen only reads, so it passes False."""
+    p = arg or os.environ.get("TOPAS_SEARCH_LIB", "").strip() or (saved and plotter_default()) or str(DEFAULT_LIB)
     d = Path(p).resolve()
-    for sub in ("cif", "str", "batches", "sticks"):
-        (d / sub).mkdir(parents=True, exist_ok=True)
+    if d.is_file() and d.name == DB_NAME:
+        d = d.parent
+    if work and not d.is_file():
+        for sub in ("cif", "str", "batches", "sticks"):
+            (d / sub).mkdir(parents=True, exist_ok=True)
     return d
+
+
+def write_target(arg: str | None) -> tuple[Path, Path | None]:
+    """Where to add entries: (full library folder to work in, compressed file to update or None).
+    The kind is read from the file's contents (PC.resolve), not its name.
+    A full library is its own folder. A compressed one keeps too little to import into (no file
+    hashes, failures, searches or full reflection lists), so new entries go through the usual code
+    into a small full library in its side folder (PC.added_folder), and compress_library.add then
+    copies them into the file. That folder is kept: it stops anything being fetched twice, and
+    the additions can be put back when the compressed file is rebuilt.
+    Where there is no library yet, a full one is started in the folder."""
+    p = lib_dir(arg, work=False)
+    try:
+        path, kind = PC.resolve(p)
+    except ValueError as e:
+        if p.is_file() or p.suffix.lower() == ".sqlite" or any(p.glob("*.sqlite")):
+            raise SystemExit(f"Cannot add to {p}: {e}")
+        return lib_dir(arg), None
+    path = Path(path)
+    if kind == "compressed":
+        return lib_dir(PC.added_folder(path)), path
+    if path.name != DB_NAME:
+        raise SystemExit(f"{path}: a full library's file must be called {DB_NAME}")
+    return lib_dir(path), None
 
 
 # --------------------------------------------------------------------------

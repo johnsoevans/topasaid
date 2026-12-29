@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import math
 import re
-from pathlib import Path
 
 import numpy as np
 
@@ -52,6 +51,17 @@ def read_fit(text):
     return read_riet.Pattern.from_riet(str(path))
 
 
+def entry_of_stem(conn, stem):
+    """The library entry (row) with this stem, or None. A stem starts with its entry id, the table's key;
+    looking for the stem itself reads the whole table (1.6 s with 500 000 entries), so that is only for
+    a stem that does not."""
+    parts = stem.split("_")
+    ids = ["_".join(parts[:i]) for i in range(1, len(parts) + 1)]
+    row = conn.execute(f"SELECT * FROM entries WHERE entry_id IN ({','.join('?' * len(ids))}) AND stem = ?",
+                       (*ids, stem)).fetchone()
+    return row or conn.execute("SELECT * FROM entries WHERE stem = ?", (stem,)).fetchone()
+
+
 def phase_results(out_text, conn, tmpl=None):
     """Per phase: wt%, scale, cell drift vs the library cell, size, strain, limits.
     tmpl (models.Template) names the size and strain parameters. A strain at its lower
@@ -65,7 +75,7 @@ def phase_results(out_text, conn, tmpl=None):
     fitted = {ph.name: ph for ph in (fit.phases if fit else [])}
     for name, s, e in str_blocks(out_text):
         blk = out_text[s:e]
-        row = conn.execute("SELECT * FROM entries WHERE stem = ?", (name,)).fetchone()
+        row = entry_of_stem(conn, name)
         ph = fitted.get(name)
         info = ph.info if ph else {}
         cell = {k: info.get(k) for k in ("a", "b", "c")}           # the .riet's Rietveld_Plot_Str block

@@ -5,11 +5,12 @@
 - The file dialogs (ask_open_paths, ask_save_path): Tk in a child process.
 - Widgets (_radio, _num, _text, _dropdown, _row, _dim, _section, _note, _colour, ...) and row
   helpers for the two lists with tick and scale boxes (short_key, read_row_boxes, _row_style).
-- The user manual for the Help panel (manual_text).
+- The user manual for the Help panel (manual_text; manual_sections: its parts by panel).
 """
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -19,7 +20,28 @@ from dash import dcc, html, no_update
 
 from read_riet import FIT_EXT, fnum
 from topasaid_plotter_figure import DEFAULTS, is_on, PRESETS, to_hex
-from plot_library import lib_specs, PEAKS_SUFFIX, STICK_EXTS
+from plot_library import lib_specs, PEAKS_SUFFIX, STICK_EXTS, USER_DEFAULTS
+
+
+def nmf_on():
+    """Whether the Multivariate panel (clusters and NMF) is shown (in development, not released): only when its
+    module, topasaid_plotter_nmf.py, is beside this one AND "nmf": true is in the user defaults
+    file (~/.topas_rplot_defaults.json). TOPASAID_NMF=0 or 1 in the environment overrides the
+    file (tests). Without the module nothing of it exists in the app."""
+    import importlib.util
+    if importlib.util.find_spec("topasaid_plotter_nmf") is None:
+        return False
+    env = os.environ.get("TOPASAID_NMF", "").strip()
+    if env in ("0", "1"):
+        return env == "1"
+    try:
+        with open(USER_DEFAULTS, encoding="utf-8") as fh:
+            return json.load(fh).get("nmf") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+NMF_ON = nmf_on()
 
 
 PHASE_SHOW = ("ticks", "sticks")                   # 'show' values set in the Rietveld phases section
@@ -40,6 +62,7 @@ FONTS = ["Arial", "Helvetica", "Calibri", "Segoe UI", "Times New Roman", "Georgi
 OPEN_TYPES = [("Fits and patterns", "*.inp *" + FIT_EXT + " *.xy *.xye *.raw"),
               ("Peak lists", "*" + PEAKS_SUFFIX),
               ("Stick files", " ".join("*" + e for e in STICK_EXTS)), ("TopasAId sessions", "*.zip"),
+              *([("Ordered file lists", "*.list")] if NMF_ON else []),
               ("All files", "*.*")]
 PEAK_TYPES = [("Peak lists", "*" + PEAKS_SUFFIX), ("Text files", "*.txt *.dat *.pks"), ("All files", "*.*")]
 _DIALOG = threading.Lock()
@@ -180,7 +203,11 @@ GREY = {"color": "var(--rp-grey, #666)", **SMALL}
 NARROW = "62px"                          # two number boxes on one row
 WIDE = "100%"                            # a drop-down or text box beside a label: the rest of the row
 COLOUR_KEYS = ("obs_color", "calc_color", "diff_color", "bkg_color", "frame_color")
-TIP_DELAY = {"show": 500, "hide": 0}
+# hover texts: shown only after the mouse rests on a control for a second, and never on a click
+# (Bootstrap's default trigger "hover focus" also opens one when a click focuses the button)
+TIP_DELAY = {"show": 1000, "hide": 0}
+RAIL_DELAY = {"show": 300, "hide": 0}          # the rail's icons: their names, wanted at once
+TIP_TRIGGER = "hover"
 
 
 def _radio(id_, opts, val):
@@ -233,7 +260,8 @@ def _btn(text, id_, primary=False, **kw):
 
 def _tip(target, text):
     """A hover text for the control with id target (a long one, beside it)."""
-    return dbc.Tooltip(text, target=target, placement="right", delay=TIP_DELAY, className="rp-tip")
+    return dbc.Tooltip(text, target=target, placement="right", delay=TIP_DELAY, trigger=TIP_TRIGGER,
+                       className="rp-tip")
 
 
 def _bar(*children, cls="", **kw):
@@ -269,7 +297,7 @@ def active_in(s, view):
         "c_obs": S or focus, "c_calc": S or (calc and (focus or s.get("mp_calc", "red") == "red")), "c_diff": S,
         "c_bkg": S, "m_show": O or W, "m_calc": calc and not focus, "m_focus": O or W or F,
         "m_pal": ((O or W) and not focus) or F, "m_ticks": O or W or F,
-        "m_norm": O or W or F, "m_step": W, "m_names": O or W, "m_order": O or W or F, "m_varname": F or T,
+        "mn": not T, "m_norm": O or W or F, "m_step": W, "m_names": O or W, "m_order": O or W or F, "m_varname": F or T,
         "m_shade": F, "tr": T,
     }
 
@@ -278,6 +306,25 @@ def _sub(text, step=None):
     """A group heading inside a panel: small capitals over a line; step: a number in a circle in
     front, for a panel whose groups are steps done in turn (Search match)."""
     return html.Div(([html.Span(str(step), className="rp-step-no")] if step else []) + [text], className="rp-sub")
+
+
+def _fold(key, text, children):
+    """A group heading that opens and closes its controls: the browser's own <details>, so no
+    server call. fold_<key>: closed each time the page opens;
+    folddot_<key>: a dot, shown when a setting inside is not the preset's or default (tplot.fold_dots)."""
+    return html.Details(id="fold_" + key, className="rp-fold", open=False, children=[
+        html.Summary([text, html.Span("●", id="folddot_" + key, className="rp-dot", style={"display": "none"},
+                                      title="A setting in here differs from the preset or the default.")],
+                     className="rp-sub"),
+        *children])
+
+
+# Style settings' pull-down groups: the settings in each
+FOLDS = {"text": ("font_family", "font_pt", "tick_pt", "legend_pt", "title", "title_file", "xlabel", "ylabel"),
+         "lines": ("line_pt", "marker_pt", "stick_pt", "fill_alpha", "frame_pt"),
+         "hkl": ("tick_layout", "tick_h", "tickline_pt", "diff_h"),
+         "legend": ("legend_pos", "legend_len_pt", "legend_line_pt", "pie_pos", "pie_size"),
+         "colours": COLOUR_KEYS}
 
 
 def _note(text, **kw):
@@ -323,15 +370,39 @@ def _section(children, **kw):
 # panel's div is panel_<key>, its rail button rail_<key>; RietApp.page() builds them all at start
 # and tplot.panel (callbacks.js) shows one at a time.
 PANELS = [("files", "Open / import", "folder2-open", False), ("display", "Display", "sliders", False),
+          ("manip", "Manipulate pattern", "plus-slash-minus", False),
           ("multi", "Multiple patterns", "water", False), ("peaks", "Peak search", "activity", False),
-          ("search", "Search match", "search", False), ("phases", "Rietveld phases", "gem", False),
+          ("search", "Search Match and Entries", "search", False), ("phases", "Rietveld phases", "gem", False),
           ("trends", "Trends", "graph-up-arrow", False), ("save", "Save / Export", "floppy", False),
-          ("rietveld", "Run Rietveld", "play-circle", True), ("style", "Style settings", "palette", True)]
+          ("rietveld", "Rietveld set up", "play-circle", True), ("style", "Style settings", "palette", True),
+          ("settings", "Settings", "gear", True)]
+# each panel title's hover text
+PANEL_TIPS = {
+    "files": "Open fits (.riet, .inp) or files to fill the Model list in the top bar.",
+    "display": "Plot display options.",
+    "manip": "Shift, scale, normalise or align patterns, and remove backgrounds.",
+    "multi": "Select patterns and colours in multiple pattern plots.",
+    "peaks": "Find or import peaks.",
+    "search": "Find phases in a pattern.",
+    "phases": "How to display Rietveld fit phases.",
+    "trends": "Plot refined values from Rietveld fits or a results.txt file.",
+    "save": "Save plots, manipulated patterns, settings or session.",
+    "rietveld": "Create a Rietveld fit with TopasAId.",
+    "style": "Fonts, sizes, line widths, colours and theme.",
+    "settings": "Download a search-match database.",
+}
+if NMF_ON:                                          # in development: after Trends (topasaid_plotter_nmf.py)
+    PANELS.insert(PANELS.index(next(p for p in PANELS if p[0] == "trends")) + 1,
+                  ("nmf", "Multivariate analysis", "diagram-3", False))
+    PANEL_TIPS["nmf"] = "Sort patterns into clusters of similar ones, or split them into components (NMF)."
 PANEL_KEYS = [k for k, *_ in PANELS]
 # the message elements the status area shows (newest first; each keeps its own latest message)
-STATUS_SOURCES = ["status", "lib_status", "pk_status", "export_status", "write_status", "rr_status", "tr_status"]
-STOP_ROUND_T = ("end after the round going on: the phases picked so far are kept (ticked, best first, with "
-                "scores) as if Rounds had been that number; the wide-cell pass is skipped")
+STATUS_SOURCES = ["status", "lib_status", "pk_status", "export_status", "write_status", "rr_status", "tr_status",
+                  "mn_status", "db_status"]
+if NMF_ON:
+    STATUS_SOURCES.append("nmf_status")
+STOP_ROUND_T = ("Stop at the end of the round now running. The phases picked so far are kept. The wide-cell pass is"
+                " skipped.")
 
 
 def _checked(v):
@@ -355,12 +426,12 @@ def _swatch(colour):
             "border": "none" if colour else "1px solid #bbb"}
 
 
-DEL_TIP = "remove from this list (the file is not changed); with this row selected, every selected row"
+DEL_TIP = ("Remove from this list. When this row is selected, every selected row is removed.")
 
 
 def list_row(kind, key, label, on, current, colour=None, scale=1.0, extra=(), title=None, row_id=False,
-             sw_title="colour: click to pick one (for every selected row when this one is selected)",
-             fac_title="scale factor (1 = as measured)", fac=True, delete=True):
+             sw_title="Colour: click to pick one (for every selected row).",
+             fac_title="Scale factor (1 = as measured).", fac=True, delete=True):
     """One row of the pattern list (kind 'mp'), the entries list ('lib') or the Rietveld phases
     list ('ph', fac=False, delete=False), built the same way for all: tick box, colour swatch,
     label, extra (e.g. a score), scale box, delete ✕. Component ids are {'type': kind + '_tick' |
@@ -397,17 +468,47 @@ VIEWS = [("single", "Single"), ("overlay", "Overlay"), ("waterfall", "Waterfall"
 def view_options(n):
     """The View buttons. With a single pattern Overlay, Waterfall and Surface are greyed out
     (there is nothing to compare)."""
-    return [{"label": label, "value": v, "disabled": n == 1 and v in ("overlay", "waterfall", "surface")}
-            for v, label in VIEWS]
+    off = lambda v: n == 1 and v in ("overlay", "waterfall", "surface")       # noqa: E731
+    # each name is a link (viewtabs.js): a plain click switches the view; the browser's right-click menu,
+    # Ctrl-click or the middle button opens it in a new tab (Page.view_tab_routes)
+    return [{"label": label if off(v) else html.A(label, href="_tplot/view/" + v, tabIndex=-1, draggable="false",
+                                                  className="rp-tab-link"),
+             "value": v, "disabled": off(v)} for v, label in VIEWS]
 
 
 MANUAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "docs",
                       "topasaid_plotter_manual.md")
+MANUAL_NMF = os.path.join(os.path.dirname(MANUAL), "topasaid_plotter_multivariate.md")      # in development
+
+
 def manual_text():
-    """The user manual (docs/topasaid_plotter_manual.md in the skill), or a note if it is missing."""
+    """The user manual (docs/topasaid_plotter_manual.md in the skill), or a note if it is missing.
+    With the Multivariate panel on (nmf_on), its own manual (MANUAL_NMF) follows as the last section."""
     try:
         with open(MANUAL, encoding="utf-8") as f:
-            return f.read()
+            text = f.read()
     except OSError:
         return (f"The manual was not found ({os.path.normpath(MANUAL)}). It is part of the "
                 "topas-inp-writer skill; reinstall the skill, or ask Claude about the TopasAId plotter.")
+    if NMF_ON and os.path.isfile(MANUAL_NMF):
+        with open(MANUAL_NMF, encoding="utf-8") as f:
+            text = text.rstrip() + "\n\n" + f.read()
+    return text
+
+
+_PANEL_MARK = re.compile(r"^<!-- panel: (\w+) -->[ \t]*$", re.M)
+
+
+def manual_sections():
+    """The manual in parts, [(panel key or None, markdown)]: split at each '<!-- panel: KEY -->'
+    line (a comment, so the file reads the same anywhere), the part from it on being that panel's
+    section; the part before the first is the general one (None). The Help pane gives each part
+    the id man_<key>, and opening Help scrolls to the part of the panel showing (tplot.help)."""
+    text = manual_text()
+    marks = list(_PANEL_MARK.finditer(text))
+    if not marks:
+        return [(None, text)]
+    parts = [(None, text[:marks[0].start()])]
+    for m, nxt in zip(marks, marks[1:] + [None]):
+        parts.append((m.group(1), text[m.end():nxt.start() if nxt else len(text)]))
+    return parts

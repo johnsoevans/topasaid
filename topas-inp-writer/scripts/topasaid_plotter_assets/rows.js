@@ -13,7 +13,8 @@
 // plot's curves and surface rows select the same way (callbacks.js's click calls _rpPick with the
 // order drawn); the pattern list's selection goes to the server (mp_selection) for the map's dashed
 // boxes and the colours of "grey all but shown and selected". Right-click on a pattern in the plot
-// unticks it (mp_click). The selection is kept by row key and repainted when the server redraws the rows.
+// unticks it (mp_click). The selection is kept by row key and repainted when the server redraws the
+// rows, and with it the colour boxes of the pattern and entries rows (_rpColours, from the server).
 (function () {
   var lists = {mp_rows: 'mp', lib_rows: 'lib', phase_rows: 'ph'}, anchor = {};
   var none = function () { var s = {}; for (var id in lists) { s[id] = []; } return s; };
@@ -27,11 +28,30 @@
     var box = document.getElementById(id);
     return box ? Array.prototype.slice.call(box.querySelectorAll('[data-key]')) : [];
   };
+  // a row's colour box: the colour of its curve, an empty outline when it is not drawn (as ui.py's _swatch).
+  // Set only when it differs: a style set makes the observer below call paint again.
+  var fill = function (r, c) {
+    var sw = r.querySelector('[id*="_sw"]');
+    if (!sw || (sw._rpCol === c && sw.style.background === sw._rpBg)) { return; }
+    sw.style.background = c || 'transparent';
+    sw.style.border = c ? 'none' : '1px solid #bbb';
+    sw._rpCol = c;
+    sw._rpBg = sw.style.background;
+  };
   var paint = function () {
     for (var id in lists) {
-      rows(id).forEach(function (r) { r.classList.toggle('rp-sel', sel[id].indexOf(r.dataset.key) >= 0); });
+      var cols = (window._rpColours || {})[lists[id]];       // (not the phases list: the server sets its boxes)
+      rows(id).forEach(function (r) {
+        r.classList.toggle('rp-sel', sel[id].indexOf(r.dataset.key) >= 0);
+        if (cols) { fill(r, cols[r.dataset.key] || ''); }
+        if (id === 'mp_rows') {                    // a cluster's number, over the colour box (plotter.css)
+          var sw = r.querySelector('[id*="_sw"]'), tag = ((window._rpColours || {}).tag || {})[r.dataset.key];
+          if (sw && sw.dataset.tag !== tag) { if (tag) { sw.dataset.tag = tag; } else { delete sw.dataset.tag; } }
+        }
+      });
     }
   };
+  window._rpPaint = paint;                 // callbacks.js's row_colours: new colours from the server
   var sent = '';
   var tell = function () {                 // the pattern selection to the server, when it changes
     var v = JSON.stringify(sel.mp_rows);

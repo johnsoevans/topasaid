@@ -20,7 +20,8 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 .rp-model-dd { width: 260px; }
 .rp-pattern-dd { width: 170px; }
 .rp-file { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
-#model_box:not([style*="none"]) ~ #ds_label { display: none; }     /* the drop-down names the file */
+.rp-nav:has(> #model_box:not([style*="none"])) > #ds_label { display: none; }   /* the drop-down names the file */
+.rp-nav > #ds_label { margin-right: 4px; }
 /* the name over the rail and the side panel (8 px bar padding + 32 + the panel's width (304, or as
    dragged: --rp-side-w, set by layout.js) = the rail's 40 + the panel), ending in a line that continues the panel's edge; 'Models:' starts at the plot's left edge.
    With the panel hidden, the name only as wide as it is */
@@ -33,8 +34,8 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 [data-bs-theme=dark] { --rp-brand: #c99bcc; }
 .rp-brand-main { font-size: 16px; font-weight: 700; letter-spacing: .01em; color: var(--rp-brand); }
 .rp-brand-sub { font-size: 15px; font-weight: 700; letter-spacing: .01em; color: var(--rp-brand); }
-.rp-navlab { color: var(--bs-secondary-color); }
 .rp-nav { display: flex; align-items: center; gap: 2px; flex: none; }
+.rp-navlab { color: var(--bs-secondary-color); }
 .rp-clear { display: flex; align-items: center; gap: 4px; margin-left: 4px; }
 /* segmented choices (the panels' and the View buttons): grey outlines, the chosen one a soft grey
    fill with darker, semibold text; blue is kept for tick boxes and each panel's main button */
@@ -51,6 +52,26 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 .rp-top .rp-seg .btn { padding: 1px 9px; }
 @media (max-width: 1100px) { .rp-top .rp-seg .btn { padding: 1px 6px; } .rp-model-dd { width: 200px; } }
 @media (max-width: 1000px) { .rp-lead { display: none; } .rp-model-dd { width: 160px; } }
+
+/* the View switch as tabs. The tabs stand on the top bar's lower edge; the chosen one has the
+   plot's background and no lower edge, so it opens into the plot. The bar's line is an inset
+   shadow, which the chosen tab covers (an overlapping tab would be clipped by overflow: hidden). */
+.rp-top.rp-tabbed { border-bottom: none; box-shadow: inset 0 -1px 0 var(--bs-border-color); }
+.rp-top.rp-tabbed #view_box { align-self: stretch; display: flex; align-items: flex-end; }
+.rp-top .rp-tabs { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 2px; }
+.rp-top .rp-tabs .btn { padding: 3px 12px 4px; font-size: 12.5px; line-height: 20px;
+  border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; margin: 0;
+  background: transparent; color: var(--bs-secondary-color); }
+.rp-top .rp-tabs .btn:hover { color: var(--bs-emphasis-color); background: rgba(var(--bs-emphasis-color-rgb), .06);
+  border-color: transparent; }
+.rp-top .rp-tabs .btn-check:checked + .btn { color: var(--bs-emphasis-color); background: var(--bs-body-bg);
+  border-color: var(--bs-border-color); font-weight: 600; }
+.rp-top .rp-tabs .btn-check:disabled + .btn { opacity: .45; }
+@media (max-width: 1100px) { .rp-top .rp-tabs .btn { padding: 3px 7px 4px; } }
+/* the name is a link as large as its tab (a right-click anywhere on it: open in a new tab) */
+.rp-tab-link { display: block; margin: -3px -12px -4px; padding: 3px 12px 4px; color: inherit; text-decoration: none; }
+.rp-tab-link:hover { color: inherit; }
+@media (max-width: 1100px) { .rp-tab-link { margin: -3px -7px -4px; padding: 3px 7px 4px; } }
 
 .rp-main { display: flex; flex: 1 1 auto; min-height: 0; }
 
@@ -114,9 +135,16 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 /* buttons in two equal columns (the pattern and entries lists' buttons) */
 .rp-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 4px 0; }
 .rp-grid2 .btn { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a row of buttons and boxes as wide as the two columns */
+.rp-bar.rp-fill { flex-wrap: nowrap; }
+.rp-bar.rp-fill > .btn { flex: 1 1 auto; }
 .rp-sub { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
           color: var(--bs-secondary-color); margin: 12px 0 4px; padding-bottom: 2px;
           border-bottom: 1px solid var(--bs-border-color); }
+/* a heading that opens and closes its group (closed when the page opens) */
+summary.rp-sub { cursor: pointer; user-select: none; }
+summary.rp-sub:hover { color: var(--bs-emphasis-color); }
+.rp-dot { color: var(--bs-primary); font-size: 9px; margin-left: 6px; vertical-align: 1px; }
 .rp-note { font-size: 12px; color: var(--bs-secondary-color); margin: 2px 0; }
 .rp-step-no { display: inline-block; width: 16px; height: 16px; margin-right: 6px; border-radius: 50%;
               background: var(--bs-primary); color: #fff; font-size: 10px; line-height: 16px; text-align: center;
@@ -128,6 +156,7 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 .rp-panels .btn-sm, .rp-status .btn-sm, .rp-top .btn-sm, .rp-help .btn-sm {
   padding: 1px 8px; font-size: 12px; line-height: 20px; border-radius: 4px; }
 .rp-arrow { padding: 1px 5px !important; }
+.rp-tight { padding: 1px 0 !important; letter-spacing: -.01em; }      /* a long label in half the width */
 .rp-panels .form-control-sm, .rp-panels .input-group-sm > .form-control, .rp-panels .input-group-sm > .input-group-text {
   height: 24px; min-height: 24px; padding: 1px 6px; font-size: 12px; line-height: 20px; }
 .rp-panels .input-group-sm > .input-group-text { color: var(--bs-secondary-color); }
@@ -153,7 +182,7 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 .rp-dd { font-size: 12px; min-width: 0; }
 
 /* hover texts */
-.rp-tip .tooltip-inner { max-width: 320px; text-align: left; font-size: 12px; }
+.rp-tip .tooltip-inner { max-width: 320px; text-align: left; font-size: 12px; white-space: pre-line; }
 
 .rp-plot { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 2px 6px 6px; }
 .rp-plot { position: relative; }
@@ -167,6 +196,10 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 .rp-ruler.active { color: var(--bs-primary); background: rgba(var(--bs-primary-rgb), .12);
                    border-color: rgba(var(--bs-primary-rgb), .45); }
 .rp-measuring .js-plotly-plot .nsewdrag { cursor: crosshair !important; }
+/* the move button (move.js), and what Manipulate pattern has applied */
+.rp-moving .js-plotly-plot .nsewdrag { cursor: move !important; }
+.rp-applied { flex: 0 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+              font-size: 12px; color: var(--bs-warning-text-emphasis); padding-right: 6px; }
 
 .rp-help { width: 460px; flex: none; overflow-y: auto; padding: 8px 14px;
            border-left: 1px solid var(--bs-border-color); }
@@ -212,3 +245,8 @@ body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; }
 /* a list row's delete cross (rows.js: row_delete) */
 .rp-del { cursor: pointer; color: var(--bs-secondary-color); padding: 0 3px; font-size: 11px; user-select: none; }
 .rp-del:hover { color: var(--bs-danger); }
+
+/* the pattern list: a cluster's number on its colour box (rows.js: data-tag) */
+[id*="mp_sw"][data-tag] { width: 20px !important; height: 13px !important; text-align: center; flex: none; }
+[id*="mp_sw"][data-tag]::after { content: attr(data-tag); display: block; font-size: 10px; line-height: 13px;
+  font-weight: 600; color: #fff; text-shadow: 0 0 2px #000; }

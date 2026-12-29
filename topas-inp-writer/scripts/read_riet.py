@@ -158,8 +158,54 @@ def read_riet(path):
     return blocks
 
 
+def _read_blocks(path):
+    """read_riet's blocks with each table already an array: a run of number lines is read in one go
+    by numpy (~5x quicker, a series of 80 files). A file it cannot read so (uneven rows, stray
+    text) goes through read_riet."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    blocks, cur, sec, i, n = [], None, None, 0, len(text)
+    try:
+        while i < n:
+            if text[i] == "#":
+                j = text.find("\n", i)
+                j = n if j < 0 else j
+                body = text[i + 1:j].strip()
+                key = body.split(":")[0] if ":" in body else ""
+                if body.startswith(("RP_Pattern", "RP_Phase")):
+                    cur = {"kind": body.split()[0], "meta": {}}
+                    sec = "data"
+                    blocks.append(cur)
+                elif cur is not None and key in ("profile", "reflections"):
+                    sec = key
+                elif cur is not None:
+                    parts = body.split(None, 1)
+                    if len(parts) == 2:
+                        cur["meta"][parts[0]] = parts[1]
+                i = j + 1
+                continue
+            j = text.find("\n#", i)
+            j = n if j < 0 else j + 1
+            chunk = text[i:j]
+            i = j
+            if cur is None or not chunk.strip():
+                if chunk.lstrip()[:1] == "#":
+                    raise ValueError("indented # line")
+                continue
+            if sec in cur or "#" in chunk:                # split tables, indented # lines: the plain way
+                raise ValueError("not one table")
+            cur[sec] = np.loadtxt(chunk.splitlines(), dtype=float, ndmin=2)
+    except ValueError:
+        return read_riet(path)
+    if not blocks or blocks[0]["kind"] != "RP_Pattern":
+        raise ValueError(f"{path}: not a {FIT_EXT} file (no RP_Pattern block first)")
+    return blocks
+
+
 def _block_rows(block, key, ncol):
     v = block.get(key)
+    if isinstance(v, np.ndarray):
+        return v
     return np.array(v, dtype=float) if v else np.zeros((0, ncol))
 
 
@@ -212,6 +258,18 @@ class Phase:
         return ph
 
 
+NO_BKG_MARK = "' calculated pattern, no background"     # first line of entries_to_powder.py's files
+
+
+def has_no_bkg(path):
+    """Whether the pattern file path says in its first line that it has no background (NO_BKG_MARK)."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(NO_BKG_MARK)) == NO_BKG_MARK.encode()
+    except OSError:
+        return False
+
+
 class Pattern:
     """One pattern: x, Yobs, Ycalc, weights and its refined phases. Background =
     Ycalc - sum of the phase curves. Also a plain pattern (from_xy) or none (empty)."""
@@ -231,7 +289,7 @@ class Pattern:
     def from_riet(cls, path, name=None, warnings=()):
         """A .riet file: the RP_Pattern block (X Yobs Ycalc weighting; r_exp, r_p, n_parameters,
         wavelength go to .info) and its phase blocks."""
-        blocks = read_riet(path)
+        blocks = _read_blocks(path)
         data = _block_rows(blocks[0], "data", 4)
         if data.size == 0:
             raise ValueError(f"no data in {path}")
@@ -293,7 +351,8 @@ class Pattern:
             good = np.isfinite(e) & (e > 0)
             p.w[good] = 1.0 / e[good] ** 2
         step = float(np.median(np.diff(p.x))) if len(p.x) > 1 else 0.02
-        p.bkg = peak_search.rolling_percentile_bkg(p.yobs, step, 2.0)
+        p.no_bkg = has_no_bkg(path)                     # calculated without one: none is estimated
+        p.bkg = np.zeros_like(p.yobs) if p.no_bkg else peak_search.rolling_percentile_bkg(p.yobs, step, 2.0)
         if not wavelength:
             p.warnings.append("no wavelength: give --wavelength to place library sticks")
         return p

@@ -1,33 +1,47 @@
 """RietApp's search-match part (a mixin of topasaid_plotter.RietApp): the Search match
 panel (library search and its matches list, the entries list, Score+add / Score entries), Peak search
-(read or find peak lists) and Run Rietveld (a /topasaid-build job for the ticked entries).
+(read or find peak lists), Entries to Powder (the ticked entries as calculated patterns, entries_to_powder.py) and Rietveld set up (a /topasaid-build job for the ticked entries).
 
 Uses RietApp's state: self.lib_mem (ticks and scale factors), self.lib_keys, self.hits_all,
 self.hits and self.hit_keys (the search's matches), self.lib_scores, self.lib_alts, self.job (the running
 ScoreJob), self.ds, self.app.
 """
 
+import copy
+import json
 import os
 import threading
 import time
 
 import dash_bootstrap_components as dbc
-from dash import ALL, ClientsideFunction, ctx, dcc, html, Input, no_update, Output, State
+from dash import ALL, ClientsideFunction, ctx, dcc, html, Input, no_update, Output, set_props, State
 from dash.exceptions import PreventUpdate
 
 from read_riet import fnum
 from topasaid_plotter_figure import DEFAULTS, is_on
-from plot_library import (default_lib_dir, find_peaks_file, is_peak_spec, is_tick_file, lib_current, LIB_DB,
+from pxrd_compressed import COMPRESSED_DB
+from plot_library import (CHEMISTRY_HELP, default_lib_dir, find_peaks_file, is_peak_spec, is_tick_file, lib_current, LIB_DB, lib_file,
                           LIB_ENV, lib_pos_of, lib_specs, organic_ids, peak_files, PEAKS_SUFFIX, search_library,
                           set_default_lib_dir, warm_library, without)
-from plot_search_match import (data_file_of, instruments, lib_cifs, ScoreJob, scorer_dir,
+from plot_search_match import (data_file_of, instruments, JobRefused, lib_cifs, ScoreJob, scorer_dir,
                                search_match_instrument, write_rietveld_job)
-from topasaid_plotter_ui import (_arrow, _bar, _btn, _check, _dim, _dropdown, _note, _num, _radio, _row,
+from topasaid_plotter_data import extend_models, file_kind, model_entries
+from topasaid_plotter_ui import (_arrow, _bar, _btn, _check, _dim, _dropdown, _fold, _note, _num, _radio, _row,
                                  _row_style, _section, _sub, _tick, _text, _tip, add_lines, ask_open_paths, GREY,
-                                 HITS_HINT, LIB_MAX_ROWS, list_row, LIST_BOX, PEAK_TYPES, short_key)
+                                 HITS_HINT, LIB_MAX_ROWS, list_row, LIST_BOX, PEAK_TYPES, RESCAN_SETTLE_S, short_key, TIP_DELAY,
+                                 TIP_TRIGGER)
 
 
 HIT_BOX = dict(LIST_BOX, maxHeight="140px")         # the matches list: about 6 rows, then it scrolls
+
+
+def _nmax(v):
+    """The n ≤ box: a whole number of elements, or None (blank or not a number)."""
+    v = fnum(v)
+    return int(v) if v is not None and v >= 1 else None
+QUICK_MIN = 5000        # a Score scoring more library entries than this uses the screen's quick mode
+                        # (26 Dec 2026, wide-cell pass off: the same picks at 2k-80k entries; equal
+                        # time at ~5k, quick 1.3-1.9x faster at 20k, 2.5-4x at 80k)
 
 
 class SearchMatch:
@@ -35,66 +49,84 @@ class SearchMatch:
         st = self.st
         scorer = {} if scorer_dir() else {"display": "none"}      # no topas-search-match: no scoring
         return _section([
+            _fold("sm_search", "Search match", children=[
             _note("Four steps, in turn: pick the library, search it, add or score the matches, then look "
                   "through and select the entries."),
             _sub("Library", 1),
             html.Div(_text("lib_dir", st.get("lib_dir") or "", placeholder=default_lib_dir() or "$" + LIB_ENV),
                      id="lib_dir_box"),
-            _tip("lib_dir_box", "the folder holding " + LIB_DB + " (blank: the default set with Set as default, "
-                 "else $" + LIB_ENV + ", else ~/topasaid/pxrd_library)"),
+            _tip("lib_dir_box", "The library file: the full library (" + LIB_DB + ") or a compressed one ("
+                 + COMPRESSED_DB + ": small and fast, fewer lines an entry, close duplicates folded). Its CIFs "
+                 "(cif.zip, for Rietveld set up) are looked for beside it. A folder also works (its " + LIB_DB +
+                 ", else its compressed file). If blank: the library saved with Set as default, else $" + LIB_ENV +
+                 ", else ~/topasaid/pxrd_library."),
             _bar(_btn("Select database", "lib_db_browse"), _btn("Set as default", "lib_db_default")),
-            _tip("lib_db_browse", "pick the library's " + LIB_DB + "; its folder goes in the box"),
-            _tip("lib_db_default", "remember this library folder for every plot (~/.topas_rplot_defaults.json): "
-                 "used whenever the box is blank"),
+            _tip("lib_db_browse", "Pick the library file, full (" + LIB_DB + ") or compressed (" + COMPRESSED_DB
+                 + "); its path goes in the box above."),
+            _tip("lib_db_default", "Remember this library file for every plot (in "
+                 "~/.topas_rplot_defaults.json). It is used whenever the box is blank."),
             _sub("Set search chemistry", 2),
-            dbc.Input(id="lib_query", debounce=0.5, placeholder="e.g. Al2O3, Zn O or Al-O; Ca-F", size="sm"),
-            dbc.Tooltip(html.Div("An id, formula, name or chemistry.\n"
-                                 "Ca+F: CaF2 only; Ca F: CaF2, Ca5(PO4)3F, ...; Ca-F: Ca, CaF2, F2, ...\n"
-                                 "Wildcards * and ?: icsd_1*, *fluorite*, La?O3; * alone: everything\n"
-                                 "Several searches separated by ; e.g. Al-O; Zn+O; CaF2",
-                                 style={"whiteSpace": "pre-line", "textAlign": "left"}),
-                        target="lib_query", placement="right", delay={"show": 300, "hide": 0}, className="rp-tip"),
+            _bar(dbc.Input(id="lib_query", debounce=0.5, placeholder="e.g. Al2O3, Zn O, Ba-[TM]-O !Co",
+                           size="sm", style={"flex": "1 1 auto", "minWidth": "0"}),
+                 _num("lib_nmax", None, 1, "96px", before="n ≤", min=1, max=20),
+                 cls="rp-nowrap"),
+            dbc.Tooltip(html.Div(CHEMISTRY_HELP, style={"whiteSpace": "pre-line", "textAlign": "left"}),
+                        target="lib_query", placement="right", delay=TIP_DELAY, trigger=TIP_TRIGGER, className="rp-tip"),
+            _tip("lib_nmax", "Only entries with at most this many elements (blank: any number). The same as adding "
+                             "n<=3 to the search, but applies to every search separated by ;.\n"
+                             "E.g. Fe O with 2: the iron oxides only (FeO, Fe2O3, Fe3O4), not FeTiO3."),
             html.Div(_tick("lib_no_org", "exclude organics", True), id="lib_no_org_box"),
-            _tip("lib_no_org_box", "leave the organic entries (C and H in the formula: the library's 'organic' "
-                 "flag where it has one) out of the matches, their count, Add all and Score+add. Off: list and "
-                 "score them too. Score entries scores the entries list as it is"),
+            _tip("lib_no_org_box", "Leave organic entries (C and H in the formula, or the library's 'organic' flag "
+                                   "where it has one) out of the matches, their count, Add all and Score+add. "
+                                   "Untick to list and score them too.\n"
+                                   "Score entries always scores the existing entries list as it is."),
             # the matches: what the search is doing or found, then a ticked list (Add selected)
             html.Div(HITS_HINT, id="lib_hits_note", className="rp-note"),
             html.Div(id="lib_match_rows", style=HIT_BOX),
             _sub("Add or score the chemistry matches", 3),
             html.Div(className="rp-grid2", children=[
                 _btn("Add selected", "lib_add_sel", disabled=True), _btn("Add all", "lib_add_all", disabled=True),
-                _btn("Score+add", "lib_score_add", disabled=True, style=scorer),
+                _btn("Score+add", "lib_score_add", style=scorer),
                 _btn("More rounds", "lib_more", style=scorer)]),
-            _tip("lib_add_sel", "add the ticked matches to the entries list"),
-            _tip("lib_add_all", "add every match listed to the entries list"),
-            _tip("lib_score_add", "About 5-30 s per 1000 matches; the progress and Stop are in the status area "
-                 "(bottom left). Find peaks in the pattern shown (threshold under Peak search), then score the "
-                 "ticked matches (none ticked: every match of the search, also those past the list's 200) with "
-                 "topas-search-match's screen (Python only, no TOPAS) and add the best to the entries list, best "
-                 "first, with the entries that explain the pattern ticked: one entry per group of look-alikes (the "
-                 "others are named in its score's hover), the number of groups in 'List best'."),
-            _tip("lib_more", "after a scoring run: go on from it without starting again: the ticked entries count "
-                 "as found (their peaks explained first, in list order; untick a doubtful pick, tick a phase you "
-                 "know is there), then as many more rounds as 'Rounds' look for further phases among the same "
-                 "matches (all of the search's, not only those listed)"),
+            _tip("lib_add_sel", "Add just the ticked matches to the entries list."),
+            _tip("lib_add_all", "Add every match listed to the entries list."),
+            dcc.ConfirmDialog(id="lib_add_ask"),
+            _tip("lib_score_add", "Find the peaks in the pattern shown (threshold under Peak search), score the "
+                                  "ticked matches and add the best to the entries list. "
+                                  "With none ticked, every match of the search is scored, including those past the "
+                                  "200 listed; with no chemistry set, the whole library is (as *), which can take a"
+                                  " minute or more.\n"
+                                  "The entries that explain the pattern are ticked. Look-alikes are grouped: one "
+                                  "entry per group is added (hover over its score for the others), and List best "
+                                  "sets how many groups are added.\n"
+                                  "Takes about 1-2 s per 1000 matches (Python only, no TOPAS). Progress and Stop "
+                                  "are in the status area, bottom left."),
+            _tip("lib_more", "After a scoring run, carry on from it instead of starting again. The ticked entries "
+                             "count as found, and their peaks are explained first, in list order: untick a doubtful"
+                             " pick, or tick a phase you know is there.\n"
+                             "The specified number of rounds of searching are performed against the same chemistry "
+                             "matches."),
             _bar(_num("lib_best", 50, 10, "126px", before="List best"), _num("lib_rounds", 3, 1, "110px", before="Rounds"),
                  cls="rp-nowrap", style=scorer),
-            _tip("lib_best", "Score+add lists the best this many look-alike groups (the phases that explain "
-                 "the pattern always, even weak ones)"),
-            _tip("lib_rounds", "rounds of the screen for Score+add and Score entries (and the "
-                 "extra rounds of More rounds): each round picks (ticks) the entry that best explains the peaks "
-                 "still unexplained. More rounds can find weaker phases but also pick chance matches"),
-            html.Div(_tick("lib_quick", "quick search", False), id="lib_quick_box", style=scorer),
-            _tip("lib_quick_box", "less accurate but much faster if searching the whole database "
-                 "(no difference below about 1000 entries)"),
+            _tip("lib_best", "How many look-alike groups (distinct structures) are kept."),
+            _tip("lib_rounds", "Rounds of scoring for Score+add and Score entries (and the extra rounds of More "
+                               "rounds). Each round selects the entry that best explains the peaks still "
+                               "unexplained. More rounds can find weaker phases, but can also pick chance matches."),
+            html.Div(_tick("lib_use_off", "apply the best phase's offset to the data", False), id="lib_use_off_box",
+                     style=scorer),
+            _tip("lib_use_off_box", "When scoring ends, shift the data by the sample displacement found for the first "
+                 "phase picked, so that the peaks move onto its lines. The value is given in the status line and "
+                 "goes in Manipulate pattern's Amount box, where it can be changed or reset.\n"
+                 "Scoring already considers this offset (with this ticked or not). The best phase can be wrong, "
+                 "and its cell slightly different: check it before relying on the displacement."),
             _sub("View/select entries", 4),
-            _bar(_arrow("lib_prev", "◀", "previous entry (Shift+←; ← alone with one model and one pattern). "
-                                         "The highlighted entry is drawn part-way up the view"),
+            _bar(_arrow("lib_prev", "◀", "Previous entry (Shift+←; ← alone when one model with one pattern is "
+                                         "open). The highlighted entry is drawn part-way up the plot. Tick an entry"
+                                         " to keep it drawn; the box beside it scales it (1 = automatic)."),
                  _num("lib_pos", lib_pos_of(st), 1, "52px"),
-                 _arrow("lib_next", "▶", "next entry (Shift+→; → alone with one model and one pattern). "
-                                         "Tick an entry to keep it drawn; the box beside it scales it "
-                                         "(1 = automatic)"),
+                 _arrow("lib_next", "▶", "Next entry (Shift+→; → alone when one model with one pattern is open). "
+                                         "Tick an entry to keep it drawn; the box beside it scales it (1 = "
+                                         "automatic). The highlighted entry is drawn part-way up the plot."),
                  _btn("Tick all", "lib_tick_all"), _btn("Untick all", "lib_untick_all")),
             # two equal columns; the scoring's extras join the grid once there are scores
             html.Div(className="rp-grid2", children=[
@@ -103,26 +135,27 @@ class SearchMatch:
                 _btn("Score entries", "lib_score", style=scorer),
                 html.Div(id="lib_score_extras", style={"display": "none"}, children=[
                     _btn("Clear scores", "lib_unscore"), _btn("Delete look-alikes", "lib_dedupe")])]),
-            _tip("lib_invert", "select the entries that are not selected, and unselect the others (Ctrl+I, "
-                 "Cmd+I on a Mac, with the mouse over the list): e.g. select the few to keep, invert, "
-                 "then untick or delete the rest"),
-            _tip("lib_clear", "remove the library entries and stick files from the list, keeping the peak lists "
-                 "(the library itself is not changed)"),
-            _tip("lib_keep", "remove the unticked entries from this list (the library itself is not changed)"),
-            _tip("lib_colour_auto", "every entry back to the default colour sequence (a row's colour box picks one)"),
-            _tip("lib_score", "About 5-30 s per 1000 entries; the progress and Stop are in the status area. Runs "
-                 "topas-search-match's screen (Python only, no TOPAS) on the pattern shown with just these "
-                 "library entries: reorders the list best first, ticks the entries that explain the pattern, and "
-                 "shows each entry's score (– = no match). Stick and peak files are not scored."),
-            _tip("lib_unscore", "remove the scores from the list (the order and ticks stay)"),
-            _tip("lib_dedupe", "keep the best entry of each group of look-alikes the scoring found (same structure, "
-                 "same lines: shown as 'alternative' in a score's hover) and remove the rest; ticked entries are kept"),
-            html.Div(id="lib_rows", style=LIST_BOX),
-            _sub("Draw entries"),
+            _tip("lib_invert", "Swap the selection: the selected entries become unselected and the others "
+                 "selected. Shortcut: Ctrl+I (Cmd+I on a Mac) with the mouse over the list.\n"
+                 "e.g. select the few to keep, invert, then untick or delete the rest."),
+            _tip("lib_clear", "Remove the library entries and stick files from the list; the peak lists stay."),
+            _tip("lib_keep", "Remove the unticked entries from this list."),
+            _tip("lib_colour_auto", "Put every entry back on the default colour sequence. (To pick a colour, "
+                 "click a row's colour box.)"),
+            _tip("lib_score", "Score just the entries in this list against the pattern shown: the list is reordered"
+                              " best first, the entries that explain the pattern are ticked, and each entry's score"
+                              " is shown (– = no match). Stick files and peak lists are not scored.\n"
+                              "Takes about 1-2 s per 1000 entries (Python only, no TOPAS). Progress and Stop are in"
+                              " the status area."),
+            _tip("lib_unscore", "Remove the scores from the list; the order and ticks stay."),
+            _tip("lib_dedupe", "Keep the best entry of each group of look-alikes (same structure, same lines; shown"
+                               " as 'alternative' when you hover over a score). Ticked entries are always kept."),
+            html.Div(id="lib_rows", style=LIST_BOX)]),
+            _fold("sm_display", "Entry display options", children=[
             _dim("lib_show", html.Div(_tick("lib_show", "show the entries", st.get("lib_show", True)),
                                       id="lib_show_box")),
-            _tip("lib_show_box", "draw the library entries, stick files and peak lists on the plot (untick to hide them all "
-                 "without changing the list or its ticks)"),
+            _tip("lib_show_box", "Draw the library entries, stick files and peak lists on the plot. Untick to hide "
+                                 "them all without changing the list."),
             _dim("lib_draw", _row("Highlighted", _num("lib_view_pct", st.get("lib_view_pct"), 5, "150px",
                                                       unit="% of the view"))),
             html.Div("0 = the entry's own scale", className="rp-note rp-indent"),
@@ -134,7 +167,18 @@ class SearchMatch:
                  _row("Draw entries as", _radio("lib_mode", [("sticks", "sticks"), ("lanes", "hkl ticks"), ("both", "both")],
                                                 st.get("lib_mode") or DEFAULTS["lib_mode"])),
                  _row("Stick lines", _radio("lib_dash", [("solid", "solid"), ("dash", "dashed")],
-                                            st.get("lib_dash") or DEFAULTS["lib_dash"]))),
+                                            st.get("lib_dash") or DEFAULTS["lib_dash"])))]),
+            html.Div(style=scorer, children=_fold("sm_powder", "Entry to powder", children=[   # the peak shape is topas-search-match's
+                _bar(_num("ep_size", 9999, "any", "142px", before="size L", unit="nm", min=0.3),
+                     _num("ep_strain", 0.0001, "any", "126px", before="strain G", min=0), cls="rp-nowrap"),
+                _bar(_btn("Entries to pattern", "ep_make")),
+                _tip("ep_size", "Lorentzian size broadening: TOPAS CS_L, in nm. 9999 = none."),
+                _tip("ep_strain", "Gaussian strain broadening: TOPAS Strain_G, FWHM = value × tanθ in °2θ. 0.0001 = none."),
+                _tip("ep_make", "Calculate a powder pattern for each ticked entry and add it to the pattern list.\n"
+                     "Uses the library's intensities, the Instrument under Rietveld set up and the search-match "
+                     "peak shape. Points as the pattern shown, within the entry's own range; highest point 10000, "
+                     "no background or noise.\n"
+                     "Files go in entries_to_powder beside the open file.")])),
         ])
 
     def peaks_section(self):
@@ -143,17 +187,18 @@ class SearchMatch:
             _sub("Read or find peaks"),
             _bar(_btn("Find peaks", "pk_find", primary=True), _num("pk_sig", 5.0, 0.5, "124px", before="threshold",
                                                                    unit="σ")),
-            _tip("pk_find", "peak search of the pattern shown (peak_search.py); writes <stem>" + PEAKS_SUFFIX
-                 + " next to it, overwriting an older one"),
+            _tip("pk_find", "Find the peaks in the pattern shown and write them to <stem>" + PEAKS_SUFFIX
+                 + " next to it."),
             _bar(_btn("File…", "pk_file"), _btn("Folder…", "pk_dir"), _check("pk_sub", "include subfolders", True)),
             _bar(_btn("Clear peaks", "lib_clear_peaks")),
-            _tip("lib_clear_peaks", "remove the peak lists from the list (their files are kept)"),
-            _tip("pk_file", "read one or more peak lists"),
-            _tip("pk_dir", "read every *" + PEAKS_SUFFIX + " file in a folder"),
+            _tip("lib_clear_peaks", "Remove the peak lists from the entries list (under Search match). Their "
+                 "files are kept."),
+            _tip("pk_file", "Read one or more peak list files."),
+            _tip("pk_dir", "Read every *" + PEAKS_SUFFIX + " file in a folder."),
             html.Div(_tick("pk_labels", "label peak positions", st.get("pk_labels", True)), id="pk_labels_box"),
-            _tip("pk_labels_box", "write each peak's position (the x axis's units) at the top of its stick, in the "
-                 "peak list's colour; labels that would overlap a stronger peak's are left out (hover a stick for "
-                 "its position). Single view, peaks drawn as sticks"),
+            _tip("pk_labels_box", "Write each peak's position (in the x axis units) at the top of its stick, in the"
+                                  " peak list's colour. Labels that would overlap a stronger peak's are left out; "
+                                  "hover over a stick to see its position. Single view, with peaks drawn as sticks."),
             _note("Peak lists join the entries list under Search match, ticked: tick or untick them there "
                   "to show or hide them."),
         ])
@@ -169,10 +214,16 @@ class SearchMatch:
         """Pattern number pidx of the file shown (the first if blank; the last if past the end),
         or None if it has none."""
         pats = self.ds.patterns
-        return pats[min(pidx or 0, len(pats) - 1)] if pats else None
+        if not pats:
+            return None
+        i = min(pidx or 0, len(pats) - 1)
+        if self.manip or hasattr(pats[i], "_raw"):      # Manipulate's shift
+            self.mn_apply(pats[i], self.pattern_key(i))
+        return pats[i]
 
     def lib_folder(self, ldir):
-        """The library folder: the one typed in the Search match panel, else the one the plotter was opened with."""
+        """The library (a file, full or compressed, or a folder): the one typed in the Search match panel, else
+        the one the plotter was opened with."""
         return (ldir or "").strip() or self.ds.lib_dir
 
     def library_rows(self, text, ldir, pos):
@@ -188,7 +239,7 @@ class SearchMatch:
             rows.append(list_row("lib", self.lib_key(sp), labels.get(sp, f"{os.path.basename(sp)} (not loaded)"),
                                  sp in self.lib_mem["on"], sp == cur, scale=self.lib_mem["scale"].get(sp, 1.0),
                                  extra=score, row_id=True, title=sp,
-                                 fac_title="height factor on the entry's own scale (1 = as found)"))
+                                 fac_title="Height factor on the entry's own scale (1 = as found)."))
         if len(specs) > len(shown):
             rows.append(_note(f"... and {len(specs) - len(shown)} more entries, not shown (at most "
                               f"{LIB_MAX_ROWS} rows): ◀ ▶ still step through them; Delete unticked or "
@@ -213,8 +264,17 @@ class SearchMatch:
 
         @app.callback(Output("lib_hits_note", "children"), Output("lib_match_rows", "children"),
                       Input("lib_query", "value"), Input("lib_ids", "value"), Input("lib_no_org", "value"),
-                      State("lib_dir", "value"), State({"type": "lib_hit", "key": ALL}, "value"))
-        def lib_search(q, text, no_org, ldir, ticks):
+                      Input("lib_nmax", "value"),
+                      State("lib_dir", "value"), State({"type": "lib_hit", "key": ALL}, "value"), locked=False)
+        def lib_search_cb(q, *a):
+            """lib_search, with the library loaded first, before the app's lock is taken: a search typed
+            while it is still loading then does not freeze the rest of the page."""
+            if (q or "").strip():
+                warm_library(self.lib_folder(a[3]))
+            with self.lock:
+                return lib_search(q, *a)
+
+        def lib_search(q, text, no_org, nmax, ldir, ticks):
             """Step 2: the search's matches as a ticked list (the first LIB_MAX_ROWS) under a line saying
             how many were found; with 'exclude organics' ticked the organic entries are left out of
             both (and so of Add all and Score+add); those already in the entries list greyed,
@@ -231,7 +291,8 @@ class SearchMatch:
                 if not (q or "").strip():
                     return HITS_HINT, []
                 try:
-                    self.hits_all = search_library(lib, q, limit=None)   # all: counted once
+                    self.hits_all = search_library(lib, q, limit=None,   # all: counted once
+                                                   max_elements=_nmax(nmax))
                 except Exception as e:                  # noqa: BLE001 - no library: no matches
                     return f"No library: {e}", []
                 if not self.hits_all:
@@ -271,39 +332,46 @@ class SearchMatch:
         @app.callback(Output("lib_dir", "value"), Input("lib_db_browse", "n_clicks"),
                       State("lib_dir", "value"), prevent_initial_call=True, locked=False)
         def lib_db_browse(_n, ldir):
-            """Select database: the system's open dialog for the library's sqlite file; the box gets its folder."""
+            """Select database: the system's open dialog for a library file (full or compressed); the box
+            gets the file's path."""
             cur = self.lib_folder(ldir)
+            cur = os.path.dirname(cur) if cur and os.path.isfile(cur) else cur
             start = cur if cur and os.path.isdir(cur) else self.open_home()
             try:
-                got = ask_open_paths(start, title="Library database (" + LIB_DB + ")",
-                                     filetypes=[("PXRD library", LIB_DB), ("SQLite", "*.sqlite"),
-                                                ("All files", "*.*")])
+                got = ask_open_paths(start, title="Library database (" + LIB_DB + " or a compressed library)",
+                                     filetypes=[("PXRD libraries", "*.sqlite"), ("All files", "*.*")])
             except Exception:                           # noqa: BLE001 - no file dialog here: type the folder
                 return no_update
-            return os.path.dirname(os.path.abspath(got[0])) if got else no_update
+            if not got:
+                return no_update
+            return os.path.abspath(got[0])
 
         @app.callback(Output("pk_status", "children", allow_duplicate=True), Output("lib_dir", "placeholder"),
                       Input("lib_db_default", "n_clicks"), State("lib_dir", "value"), prevent_initial_call=True)
         def lib_db_default(_n, ldir):
-            """Set as default: the library folder in the box (blank: the one in use) is remembered."""
-            folder = os.path.abspath(self.lib_folder(ldir))
-            if not os.path.isfile(os.path.join(folder, LIB_DB)):
-                return f"Not set: no {LIB_DB} in {folder}", no_update
+            """Set as default: the library file in the box (blank: the one in use; a folder: its library
+            file) is remembered."""
+            given = os.path.abspath(self.lib_folder(ldir))
+            db = lib_file(given)[0]
+            if db is None:
+                return f"Not set: {given} is not a library file (nor a folder holding {LIB_DB} or {COMPRESSED_DB})", no_update
+            db = os.path.abspath(db)
             try:
-                set_default_lib_dir(folder)
+                set_default_lib_dir(db)
             except OSError as e:
                 return f"Could not save the default: {e}", no_update
-            self.ds.lib_dir = folder                 # a blank box now means this folder
-            return f"Default library: {folder}", folder
+            self.ds.lib_dir = db                     # a blank box now means this library
+            return f"Default library: {db}", db
 
         @app.callback(Output("lib_add_sel", "disabled"), Output("lib_add_all", "disabled"),
                       Output("lib_score_add", "disabled", allow_duplicate=True),
                       Input("lib_query", "value"), prevent_initial_call="initial_duplicate")
         def lib_search_buttons(q):
-            """Add selected, Add all and Score+add are greyed out until there is a search."""
+            """Add selected and Add all are greyed out until there is a search; Score+add works without
+            one (no chemistry: the whole library, as '*')."""
             off = not (q or "").strip()
             busy = self.job is not None and self.job.alive
-            return off, off, off or busy
+            return off, off, busy
 
         @app.callback(Output("lib_rows", "children"),
                       Input("lib_ids", "value"), Input("lib_dir", "value"), Input("version", "data"),
@@ -344,7 +412,8 @@ class SearchMatch:
 
         @app.callback(Output("lib_ids", "value"), Output("lib_pos", "value"),
                       Output({"type": "lib_tick", "key": ALL}, "value"),
-                      Input("lib_add_sel", "n_clicks"), Input("lib_add_all", "n_clicks"), Input("lib_add", "data"),
+                      Input("lib_add_sel", "n_clicks"), Input("lib_add_all", "n_clicks"),
+                      Input("lib_add_ask", "submit_n_clicks"), Input("lib_add", "data"),
                       Input("lib_clear", "n_clicks"), Input("lib_prev", "n_clicks"), Input("lib_next", "n_clicks"),
                       Input("lib_tick_all", "n_clicks"), Input("lib_untick_all", "n_clicks"),
                       Input("lib_keep", "n_clicks"), Input("lib_clear_peaks", "n_clicks"),
@@ -352,7 +421,7 @@ class SearchMatch:
                       State("lib_ids", "value"), State("lib_pos", "value"),
                       State({"type": "lib_tick", "key": ALL}, "value"),
                       State({"type": "lib_hit", "key": ALL}, "value"), prevent_initial_call=True)
-        def lib_edit(_s, _a, added, _c, _p, _n, _ta, _ua, _k, _cp, _dd, rdel, _mc, text, pos, ticks, hit_ticks):
+        def lib_edit(_s, _a, _ask, added, _c, _p, _n, _ta, _ua, _k, _cp, _dd, rdel, _mc, text, pos, ticks, hit_ticks):
             """Add the ticked matches (Add selected), every match listed (Add all), or files read (the first one added becomes the
             current entry; unticked, except peak lists from Peak search: lib_add's tick);
             Clear entries / Clear peaks; Delete unticked; Delete
@@ -403,9 +472,17 @@ class SearchMatch:
                 else:
                     mem["on"] -= set(specs)
                 return keep, keep, [["on"] if trig == "lib_tick_all" else []] * len(same)
+            if trig == "lib_add_all" and len(self.hits) > LIB_MAX_ROWS:      # OK comes back as lib_add_ask
+                set_props("lib_add_ask", {"displayed": True, "message":
+                          f"The search found {len(self.hits):,} entries. Add all adds only the first "
+                          f"{LIB_MAX_ROWS}, unticked, and the page may be busy for a while.\n\n"
+                          f"Add the first {LIB_MAX_ROWS}? (Or Cancel, and narrow the search or tick the ones you "
+                          "want and press Add selected.)"})
+                return keep, keep, same
             picked = [self.hit_keys.get(s["id"]["key"]) for s, v in zip(ctx.states_list[3], hit_ticks or []) if v]
             items = {"lib_add_sel": [e for e in picked if e],
-                     "lib_add_all": [e for e, _ in self.hits[:LIB_MAX_ROWS]],
+                     "lib_add_all": [e for e, _ in self.hits],
+                     "lib_add_ask": [e for e, _ in self.hits[:LIB_MAX_ROWS]],
                      "lib_add": (added or {}).get("items", [])}.get(trig, [])
             if not items:
                 return keep, keep, same
@@ -454,12 +531,76 @@ class SearchMatch:
             return ({"items": files, "tick": True, "t": time.time()},
                     f"Added {len(files)} peak list{'s' if len(files) > 1 else ''}")
 
+    def powder_callbacks(self):
+        """Entries to Powder: the ticked entries as calculated .xy patterns, added to the Model list."""
+        @self.app.callback(Output("reload_req", "data", allow_duplicate=True),
+                           Output("open_req", "data", allow_duplicate=True),
+                           Output("pk_status", "children", allow_duplicate=True),
+                           Input("ep_make", "n_clicks"), State("ep_size", "value"), State("ep_strain", "value"),
+                           State("lib_ids", "value"), State("lib_dir", "value"), State("pattern", "value"),
+                           State("rr_inst", "value"), State("rr_slits", "value"), prevent_initial_call=True,
+                           locked=False, running=[(Output("ep_make", "disabled"), True, False)])
+        def ep_make(_n, size, strain, text, ldir, pidx, inst_name, slits):
+            """The calculation runs without the lock. The file shown stays: its points are the next run's."""
+            refuse = lambda msg: (no_update, no_update, f"Entries to pattern: {msg}")               # noqa: E731
+            size, strain, ds = fnum(size), fnum(strain), self.ds
+            if not size or size <= 0 or strain is None or strain < 0:
+                return refuse("give a size above 0 nm and a strain of 0 or more")
+            with self.lock:
+                pat, source, home, lib = self.pattern_at(pidx), ds.source, ds.home, self.lib_folder(ldir)
+                phases = [p for p in ds.library({"lib_ids": text, "lib_dir": ldir})
+                          if p.spec in self.lib_mem["on"] and not is_peak_spec(p.spec)]
+                x = (pat._raw["x"] if hasattr(pat, "_raw") else pat.x) if source and pat else None
+            if not phases:
+                return refuse("tick the entries first (peak lists cannot be converted)")
+            if x is not None and pat.axis == "tof":
+                return refuse("the pattern shown must have a 2θ axis")
+            lam = getattr(pat, "lam", None)
+            try:
+                import entries_to_powder as EP          # here: scipy.special only when it is used
+                inst = EP.load_instrument(inst_name, slits, lam)
+                if source and lam and abs(lam / inst["wavelength"] - 1) > 1e-3:
+                    return refuse(f"the pattern shown has wavelength {lam:g} Å, {inst['name']} {inst['wavelength']:g} Å: "
+                                  "pick its instrument under Rietveld set up")
+                folder = home if os.path.basename(home) == EP.FOLDER else os.path.join(home, EP.FOLDER)
+                paths, bad = EP.write_patterns(phases, x, lib, folder, inst, size, strain)
+            except Exception as e:                      # noqa: BLE001 - shown in the status line
+                return refuse(str(e))
+            left = f"; left out: {'; '.join(bad[:3])}" + (f" and {len(bad) - 3} more" if len(bad) > 3 else "") if bad else ""
+            if not paths:
+                return refuse("nothing written" + left)
+            msg = f"{len(paths)} pattern{'s' if len(paths) > 1 else ''} written to {folder} ({inst['name']}){left}"
+            with self.lock:
+                if ds.source != source:
+                    return no_update, no_update, msg + ". Another file was opened meanwhile: open them from there"
+                norm = {os.path.normcase(os.path.abspath(p)) for p in paths}      # made again after a ✕: listed again
+                self.picked["gone"] -= norm
+                back = {k for k in self.multi["hidden"] if k.rsplit("|", 1)[0] in norm}
+                self.multi["hidden"] -= back
+                self.multi["off"] -= back
+                if not source:                          # nothing open: they are the list
+                    return no_update, {"paths": paths, "t": time.time()}, msg
+                models = self.models_now()[0]           # a plain pattern on its own has no list yet
+                have = {os.path.normcase(m["path"]) for m in models}
+                if ds.model_file and os.path.normcase(os.path.abspath(ds.model_file)) not in have:
+                    models = model_entries([ds.model_file]) + models
+                    have |= {os.path.normcase(m["path"]) for m in models}
+                self.picked["models"] = extend_models(models, [p for p in paths if os.path.normcase(os.path.abspath(p)) not in have])
+            return time.time(), no_update, msg
+
     def scoring_callbacks(self):
         """Score entries and Score+add (a ScoreJob thread; a 0.25 s timer shows its progress in the status
         area, with Stop, and puts the result in the list when it is done), Stop, and Clear scores. The
         buttons stay as they are, greyed out while a job runs."""
         app, mem = self.app, self.lib_mem
         hide = {"display": "none"}
+
+        app.clientside_callback(ClientsideFunction("tplot", "score_box"),
+                                Output("job_box", "style", allow_duplicate=True),
+                                Output("job_label", "children", allow_duplicate=True),
+                                Output("job_prog", "value", allow_duplicate=True),
+                                Input("lib_score", "n_clicks"), Input("lib_score_add", "n_clicks"),
+                                Input("lib_more", "n_clicks"), prevent_initial_call=True)
 
         @app.callback(Output("lib_job_tick", "disabled"),
                       Output("lib_score", "disabled", allow_duplicate=True),
@@ -468,24 +609,35 @@ class SearchMatch:
                       Input("lib_score", "n_clicks"), Input("lib_score_add", "n_clicks"),
                       Input("lib_more", "n_clicks"), State("lib_query", "value"), State("lib_ids", "value"), State("lib_dir", "value"),
                       State("pattern", "value"), State("pk_sig", "value"), State("lib_best", "value"),
-                      State("lib_rounds", "value"), State("lib_no_org", "value"), State("lib_quick", "value"),
-                      State({"type": "lib_hit", "key": ALL}, "value"), prevent_initial_call=True)
-        def lib_score_start(_s, _a, _m, q, text, ldir, pidx, sig, best, rounds, no_org, quick, hit_ticks):
+                      State("lib_rounds", "value"), State("lib_no_org", "value"),
+                      State({"type": "lib_hit", "key": ALL}, "value"), State("rr_inst", "value"),
+                      State("rr_slits", "value"), State("lib_nmax", "value"), State("lib_use_off", "value"),
+                      prevent_initial_call=True, locked=False)
+        def lib_score_start(_s, _a, _m, q, text, ldir, pidx, sig, best, rounds, no_org, hit_ticks,
+                            inst, slits, nmax, use_off):
             """Score entries: the listed entries. Score+add: Find peaks with the threshold given,
             then the ticked matches (none ticked: every match of the search) with the listed entries
             (the screen uses the same threshold); the peaks join the list at the top, unticked; of the matches only the
             best `best` look-alike groups are listed (one entry each). More rounds: the last run
             again, on the list as it is plus that run's matches, with the ticked entries as found
-            (fixed) and `rounds` rounds after them, quick search or not as that run was. quick: the
-            screen's quick mode (the "quick search" tick box)."""
-            refuse = lambda msg: (no_update, no_update, no_update, msg)      # noqa: E731
+            (fixed) and `rounds` rounds after them, quick search or not as that run was. The screen's
+            quick mode is used when more than QUICK_MIN library entries are scored. inst, slits: the instrument and slits
+            chosen under Rietveld set up (the pattern's instrument; the search-match default until
+            changed), used by the screen too.
+            Runs without the lock, and the slow part (the library search, Find peaks) is in the job's
+            thread (prepare): the job box, with Stop, is there as soon as the button is pressed."""
+            # refused: one tick of the timer, which hides the box the page has shown (score_box)
+            refuse = lambda msg: (False, no_update, no_update, msg)          # noqa: E731
             if self.job and self.job.alive:
                 return refuse("Scoring is already running.")
+            if self.nmf and self.nmf.job is not None and self.nmf.job.is_alive():       # (they share the job box)
+                return refuse(f"Wait for the {self.nmf.job.what} run to finish.")
             pat, lib = self.pattern_at(pidx), self.lib_folder(ldir)
+            pat = copy.copy(pat)                        # as shifted now, whatever is done to it meanwhile
             specs, first, note, sig_mult = lib_specs({"lib_ids": text}), [], "", None
             keep, nbest, fixed, hits, trig = list(specs), None, [], [], ctx.triggered_id
             nrounds = min(max(int(fnum(rounds) or 3), 1), 20)
-            quick = is_on(quick)
+            quick = None                                # set below: by run size, or as the last run
             if trig == "lib_more":
                 last = self.last_run
                 if not last:
@@ -500,40 +652,59 @@ class SearchMatch:
                 specs = lib_specs({"lib_ids": add_lines(text, hits)})
                 trig = "lib_score_add" if trig == "add" else "lib_score"
             elif trig == "lib_score_add":
-                if not (q or "").strip():
-                    return refuse("Score+add: set a chemistry (e.g. Zr-Mo-O, or Al-O; Zn-O) in step 2 first.")
-                picked = {self.hit_keys.get(s["id"]["key"]) for s, v in zip(ctx.states_list[-1], hit_ticks or []) if v}
-                if picked:                              # the ticked matches only
-                    hits = [h for h in self.hits if h[0] in picked]
-                else:
-                    try:
-                        hits = search_library(lib, q, limit=None)
-                    except Exception as e:              # noqa: BLE001 - no library
-                        return refuse(f"Score+add: no library: {e}")
-                if not hits:
-                    return refuse(f"Score+add: no matches for '{q.strip()}'")
-                if is_on(no_org) and not picked:        # ticked by hand: scored as ticked
-                    org = organic_ids(lib)
-                    n0, hits = len(hits), [h for h in hits if h[0] not in org]
-                    if n0 > len(hits):
-                        note += f" {n0 - len(hits)} organic entr{'y' if n0 - len(hits) == 1 else 'ies'} left out."
-                    if not hits:
-                        return refuse(f"Score+add: every match for '{q.strip()}' is organic "
-                                      "(untick 'exclude organics' to score them)")
+                q = (q or "").strip() or "*"            # no chemistry: the whole library
+                hit_states = next((s for s in ctx.states_list if isinstance(s, list)), [])   # the lib_hit ALL state
+                picked = {self.hit_keys.get(s["id"]["key"]) for s, v in zip(hit_states, hit_ticks or []) if v}
+                hits = [h for h in self.hits if h[0] in picked]      # the ticked matches only
+                if picked and not hits:
+                    return refuse("Score+add: the ticked matches are no longer listed; search again.")
                 nbest = max(1, int(fnum(best) or 50))
                 sig_mult = fnum(sig) or 5.0
+            button = "add" if trig == "lib_score_add" else "score"
+            is_quick = lambda sp: sum(1 for s in sp if not is_peak_spec(s) and not is_tick_file(s)) > QUICK_MIN  # noqa: E731
+            if quick is None:
+                quick = is_quick(specs)
+
+            def prepare(job, hits=hits):
+                """Score+add: the matches to score (searched here when none is ticked) and the peaks."""
+                note, first = "", []
+                if not hits:
+                    job.stage("searching the library")
+                    try:
+                        hits = search_library(lib, q, limit=None, max_elements=_nmax(nmax))
+                    except Exception as e:              # noqa: BLE001 - no library
+                        raise JobRefused(f"Score+add: no library: {e}") from e
+                    if not hits:
+                        raise JobRefused(f"Score+add: no matches for '{q.strip()}'")
+                    if is_on(no_org):                   # (ticked by hand: scored as ticked)
+                        org = organic_ids(lib)
+                        n0, hits = len(hits), [h for h in hits if h[0] not in org]
+                        if n0 > len(hits):
+                            note += f" {n0 - len(hits)} organic entr{'y' if n0 - len(hits) == 1 else 'ies'} left out."
+                        if not hits:
+                            raise JobRefused(f"Score+add: every match for '{q.strip()}' is organic "
+                                             "(untick 'exclude organics' to score them)")
+                job.stage("finding peaks")
                 try:
                     path, n = find_peaks_file(pat, sig_mult)
                     first, note = [os.path.abspath(path)], f" Found {n} peaks ({sig_mult:g} σ)." + note
                 except Exception as e:                  # noqa: BLE001 - scoring goes on without the list
                     note = f" (Find peaks failed: {e})" + note
-                hits = [eid for eid, _ in hits]
-                specs = lib_specs({"lib_ids": add_lines(text, first + hits)})
-            button = "add" if trig == "lib_score_add" else "score"
+                ids = [eid for eid, _ in hits]
+                job.specs = lib_specs({"lib_ids": add_lines(text, first + ids)})
+                job.first, job.keep, job.note = first, keep + first, note
+                job.quick = is_quick(job.specs)
+                job.again.update(hits=ids, quick=job.quick)
             self.job = ScoreJob(pat, lib, specs, sig_mult, first, note, button=button,
                                 best=nbest, keep=keep + first, rounds=nrounds, fixed=fixed, quick=quick,
+                                instrument=inst or None, slits=slits or None,
+                                prepare=prepare if trig == "lib_score_add" and ctx.triggered_id != "lib_more" else None,
                                 again=dict(button=button, hits=hits, best=nbest, sig_mult=sig_mult,
-                                           quick=quick)).start()
+                                           quick=quick))
+            at = self.mp_current(pidx)
+            self.job.at = (at, self.mn_sig(at))         # what was scored: the pattern and its shift
+            self.job.mn_key = at if is_on(use_off) else None
+            self.job.start()
             return False, True, True, ""
 
         @app.callback(Output("lib_ids", "value", allow_duplicate=True),
@@ -546,46 +717,32 @@ class SearchMatch:
                       Output("lib_score_add", "disabled", allow_duplicate=True),
                       Output("job_box", "style"), Output("job_label", "children"), Output("job_prog", "value"),
                       Output("lib_rows", "children", allow_duplicate=True),
-                      Input("lib_job_tick", "n_intervals"), State("lib_query", "value"), State("lib_dir", "value"),
-                      prevent_initial_call=True)
-        def lib_score_tick(_n, q, ldir):
+                      Input("lib_job_tick", "n_intervals"), State("lib_dir", "value"),
+                      prevent_initial_call=True, locked=False)
+        def lib_score_tick(_n, ldir):
             """While the job runs: its progress (stage: done/total and seconds, and a bar) in the
             status area, with Stop. When it is done: the list reordered best first, the picks
             ticked (the tick boxes are set here too, so the redraw that the reorder triggers sees
             them), the scores shown, and the new rows sent at once (lib_rows then skips building
-            them again: rows_sent), so they do not wait behind the redraw."""
+            them again: rows_sent), so they do not wait behind the redraw. The progress is sent
+            without the lock (a redraw going on does not hold it up); only the result takes it."""
             job, keep = self.job, [no_update] * len(ctx.outputs_list[4])
-            idle = (True, False, not (q or "").strip(), hide, "", 0)
+            idle = (True, False, False, hide, "", 0)
             if job is None:
                 return (no_update,) * 4 + (keep, no_update) + idle + (no_update,)
             if job.alive:
+                job.polls = getattr(job, "polls", 0) + 1
                 lab = (f"{'Score+add' if job.button == 'add' else 'Score entries'}: {job.label or 'starting'} "
                        f"({job.elapsed})" + (", ending after this round" if job.stopping else ""))
                 return ((no_update,) * 4 + (keep, no_update, False, True, True)
                         + ({}, lab, round(100 * job.frac), no_update))
-            self.job = None
-            if job.error:
-                return (no_update,) * 3 + (job.error, keep, no_update) + idle + (no_update,)
-            _, ticked, info, note, alts = job.result
-            self.lib_scores, self.lib_alts, self.last_run = info, set(alts), job.again
-            if job.stopping:
-                note += f"; stopped after round {job.rounds_done}"
-            mem["on"] = set(ticked)
-            rows = [self.lib_keys.get(o["id"]["key"]) for o in ctx.outputs_list[4]]
-            order = job.order()
-            text = "\n".join(order)
-            # highlight the best match (the highlighted entry is drawn even unticked): the peak list on
-            # top stays unticked and so is not drawn
-            pos = next((i + 1 for i, sp in enumerate(order) if not is_peak_spec(sp)), 0)
-            new_rows = self.library_rows(text, ldir, pos)
-            self.rows_sent = (text, ldir)
-            return ((text, pos, time.time(),
-                     f"{note} ({job.elapsed}). Hover a score for its details.{job.note}",
-                     [["on"] if sp in mem["on"] else [] for sp in rows], {"display": "contents"})
-                    + idle + (new_rows,))
+            with self.lock:
+                if self.job is not job:                 # another tick has just collected it
+                    return (no_update,) * 4 + (keep, no_update) + idle + (no_update,)
+                return self.lib_score_done(job, keep, idle, ldir, ctx.outputs_list[4])
 
         @app.callback(Output("pk_status", "children", allow_duplicate=True),
-                      Input("lib_stop", "n_clicks"), prevent_initial_call=True)
+                      Input("lib_stop", "n_clicks"), prevent_initial_call=True, locked=False)
         def lib_score_stop(_s):
             if self.job:
                 self.job.stop()
@@ -593,7 +750,7 @@ class SearchMatch:
             return no_update
 
         @app.callback(Output("pk_status", "children", allow_duplicate=True),
-                      Input("lib_stop_round", "n_clicks"), prevent_initial_call=True)
+                      Input("lib_stop_round", "n_clicks"), prevent_initial_call=True, locked=False)
         def lib_score_stop_round(_s):
             if self.job and self.job.alive:
                 self.job.stop_round()
@@ -605,29 +762,66 @@ class SearchMatch:
                       Output("pk_status", "children", allow_duplicate=True),
                       Input("lib_unscore", "n_clicks"), prevent_initial_call=True)
         def lib_unscore(_n):
-            self.lib_scores, self.lib_alts = {}, set()
+            self.lib_scores, self.lib_alts, self.lib_fits = {}, set(), {}
             return time.time(), hide, ""
 
+    def lib_score_done(self, job, keep, idle, ldir, tick_outs):
+        """lib_score_tick's answer once the job has ended (under the lock): its result or error."""
+        mem = self.lib_mem
+        self.job = None
+        if job.error:
+            return (no_update,) * 3 + (job.error, keep, no_update) + idle + (no_update,)
+        _, ticked, info, note, alts = job.result
+        self.lib_scores, self.lib_alts, self.last_run = info, set(alts), job.again
+        self.lib_fits, self.lib_fits_for = dict(job.fits), getattr(job, "at", None)
+        if getattr(job, "mn_key", None):
+            job.note = (job.note or "") + self.mn_offset_from_score(job)
+        if job.stopping:
+            note += f"; stopped after round {job.rounds_done}"
+        mem["on"] = set(ticked)
+        rows = [self.lib_keys.get(o["id"]["key"]) for o in tick_outs]
+        order = job.order()
+        text = "\n".join(order)
+        # highlight the best match (the highlighted entry is drawn even unticked): the peak list on
+        # top stays unticked and so is not drawn
+        pos = next((i + 1 for i, sp in enumerate(order) if not is_peak_spec(sp)), 0)
+        t_rows = time.time()
+        new_rows = self.library_rows(text, ldir, pos)
+        self.rows_sent = (text, ldir)
+        job.log(f"list rows {time.time() - t_rows:.1f} s, shown at {time.time() - job.t0:.1f} s, "
+                f"{getattr(job, 'polls', 0)} progress polls")
+        return ((text, pos, time.time(),
+                 f"{note} ({job.elapsed}). Hover a score for its details.{job.note}",
+                 [["on"] if sp in mem["on"] else [] for sp in rows], {"display": "contents"})
+                + idle + (new_rows,))
+
     def rietveld_section(self):
-        """Run Rietveld: a topasaid job for the ticked library entries; Claude runs it."""
+        """Rietveld set up: a topasaid job for the ticked library entries; Claude runs it."""
         names = instruments()
         inst, slits = search_match_instrument()
         return _section([
             _row("Instrument", _dropdown("rr_inst", inst if inst in [n for n, _ in names] else None,
                                          [{"label": n, "value": n} for n, _ in names])),
+            _tip("rr_inst", "The instrument the pattern was measured on. Score entries and Score+add use it "
+                 "too (radiation and monochromator for the line intensities); it starts as the library's own."),
             _row("Slits", _radio("rr_slits", [("fixed", "fixed"), ("variable", "variable")], slits)),
             _row("Data file", _text("rr_data", "", placeholder="the pattern's own file")),
             _bar(_btn("Write Rietveld job", "rr_write", primary=True)),
-            _tip("rr_write", "a job for /topasaid-build: Rietveld refinement (quantitative rules) of the pattern "
-                 "shown with the ticked library entries; written as <data stem>_rietveld_job.json next to the "
-                 "opened file"),
+            _tip("rr_write", "Write a job for /topasaid-build: a Rietveld refinement (quantitative rules) of the "
+                             "pattern shown with the ticked library entries. Saved as <data stem>_rietveld_job.json"
+                             " next to the opened file. Copy the instructions into your AI agent's window."),
             html.Div(id="rr_cmd_row", style={"display": "none"}, children=[
                 html.Code(id="rr_cmd", style={"fontSize": "11px", "wordBreak": "break-all"}),
-                dcc.Clipboard(target_id="rr_cmd", title="copy the command",
-                              style={"display": "inline-block", "marginLeft": "4px", "cursor": "pointer"})]),
+                dcc.Clipboard(target_id="rr_cmd", title="Copy the command",
+                              style={"display": "inline-block", "marginLeft": "4px", "cursor": "pointer"}),
+                _bar(_btn("Run in Claude", "rr_run")),
+                _tip("rr_run", "Start a new Claude Code session in its own window that builds and runs this job "
+                     "(the command above). It does not know this conversation and asks its own permissions. "
+                     "TOPAS runs one job at a time: wait for one to finish before starting another. "
+                     "To work on the result with Claude here instead, copy the command and paste it.")]),
         ])
 
-    # ---- callbacks: Run Rietveld --------------------------------------------------------------------
+    # ---- callbacks: Rietveld set up --------------------------------------------------------------------
     def rietveld_callbacks(self):
         """Write Rietveld job: a /topasaid-build job for the ticked library entries."""
         ds, mem = self.ds, self.lib_mem
@@ -661,5 +855,58 @@ class SearchMatch:
             if needs and not lam:
                 return refuse(f"{inst} needs a wavelength, and the pattern shown has none.")
             path = write_rietveld_job(ds.home, os.path.abspath(data), inst, slits, [cifs[i] for i in ids], lam)
+            self.rr_job = path
             return (f"Wrote {path} ({len(ids)} phase{'s' if len(ids) > 1 else ''}). Paste this into "
-                    "Claude to build and run the refinement:", f'/topasaid-build "{path}"', {"marginTop": "2px"})
+                    "Claude to build and run the refinement, or press Run in Claude:",
+                    f'/topasaid-build "{path}"', {"marginTop": "2px"})
+
+        @self.app.callback(Output("rr_status", "children", allow_duplicate=True),
+                           Input("rr_run", "n_clicks"), prevent_initial_call=True)
+        def rr_run(_n):
+            """Run in Claude: the job just written, in a new Claude Code session in its own console
+            (topasaid_wizard.launch_claude, as the wizard does)."""
+            path = getattr(self, "rr_job", None)
+            if not path or not os.path.isfile(path):
+                return "Write the Rietveld job first."
+            if os.name != "nt":
+                return "Run in Claude works on Windows only: copy the command and run it in Claude Code."
+            from pathlib import Path
+            import topasaid_wizard                      # here, not at start-up: it loads tkinter
+            err = topasaid_wizard.launch_claude(Path(path))
+            if err:
+                return err
+            self.await_fit(path)
+            return (f"Started Claude Code in a new window on {os.path.basename(path)}: it builds the .inp and "
+                    "runs TOPAS there. Its files go next to the job. The fit opens here when TOPAS first writes it, "
+                    "and is read again after each run (auto-reload on change).")
+
+    def await_fit(self, job):
+        """Note the fit a job will write (its out: <base>.inp), for fit_written to look for."""
+        with open(job, encoding="utf-8") as fh:
+            out = json.load(fh)["out"]
+        self.fit_wait = [w for w in self.fit_wait if w["out"] != out]
+        self.fit_wait.append({"out": out, "since": time.time(), "shown": self.ds.source})
+
+    def fit_written(self):
+        """(the job waited for, its .riet) once a run started by Run in Claude has written one, else None.
+        Looks in the job's folder and plot\\ for <base>.riet (else <base>_*.riet) newer than the start and
+        unchanged for RESCAN_SETTLE_S; older files of the same name are not it."""
+        now = time.time()
+        for w in self.fit_wait:
+            folder, base = os.path.dirname(w["out"]), os.path.splitext(os.path.basename(w["out"]))[0].lower()
+            found = []
+            for d in (folder, os.path.join(folder, "plot")):
+                try:
+                    files = [e for e in os.scandir(d) if file_kind(e.name) == "fit"]
+                except OSError:                         # no plot folder
+                    continue
+                for e in files:
+                    stem = os.path.splitext(e.name)[0].lower()
+                    if stem != base and not stem.startswith(base + "_"):
+                        continue
+                    fs = os.stat(e.path)                # (scandir's own can be out of date on Windows)
+                    if fs.st_size and fs.st_mtime >= w["since"] and now - fs.st_mtime >= RESCAN_SETTLE_S:
+                        found.append((stem == base, fs.st_mtime, os.path.abspath(e.path)))
+            if found:
+                return w, max(found)[2]
+        return None

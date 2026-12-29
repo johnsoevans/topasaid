@@ -23,14 +23,32 @@ Uses topas-inp-writer's scripts (`cif_to_str.py`, `peak_search.py`, `topas_insta
   characters is fine). Network paths and accented names work.
 - **The library** (`pxrd_library.sqlite`, and the CIFs in `cif/` and/or `cif.zip`, where
   `library.py pack-cifs` moves finished entries' CIFs; `str/`, `sticks/`, `batches/` for work in
-  progress) is the user's own. Its folder is `--lib DIR`, else `$TOPAS_SEARCH_LIB`, else
-  `~/topasaid/pxrd_library` (in the user's home folder, never inside the skill, which an update
-  replaces). If the user wants another folder, set it for them with `setx TOPAS_SEARCH_LIB DIR`
+  progress) is the user's own. Its folder (or its `pxrd_library.sqlite`) is `--lib DIR`, else
+  `$TOPAS_SEARCH_LIB`, else (for the screen, `scoring.py`, only) the TopasAId plotter's default library,
+  else `~/topasaid/pxrd_library` (in the user's home folder, never inside
+  the skill, which an update replaces). If the user wants another folder, set it for them with `setx TOPAS_SEARCH_LIB DIR`
   (it applies to new shells; pass `--lib DIR` until then). If there is no library yet, offer
   to build one: `fetch` for the user's chemistry (previewed) and `import_cifs.py` for their own
   CIFs. Before the first screen, say which library is used (its folder and number of usable
   entries). If none is given and none is found, or the user may mean another one, ask: an
   existing library, or build a new one.
+- **A compressed library** (`pxrd_library_compressed.sqlite`, made from the full one by
+  `compress_library.py`, beside it by default: the strongest lines of each entry to d = 1.34 Å,
+  close duplicates folded together; small and fast) serves the screen and the plotter. Give
+  `--lib` the file, or a folder holding only it. `verify.py` needs the full library and stops
+  with the reason otherwise, so screen with the full library whenever the result will be
+  verified. A compressed screen warns where the pattern goes past its lines' range.
+  - **A ready-made one:** the plotter's Settings → Download database fetches COD's inorganic entries
+    (~59,000, 6 MB) and makes it the plotter's default. Offer it to a user with no library. It has no
+    CIFs: to verify or refine its hits, `fetch` those entries into a full library first.
+  - **Adding to it:** `import_cifs.py FOLDER --lib FILE` and `library.py --lib FILE fetch …`
+    work as for a full library; the kind is read from the file, not its name. New entries are
+    prepared in a small full library beside it, `FILE_added/` (their CIFs in its
+    `cif_added.zip`), then copied into the file. Keep that folder with the file: it records
+    failures and past searches, and a rebuild puts its entries back. To remove one:
+    `library.py --lib FILE_added remove ID`, then `compress_library.py FILE`.
+  - **Its CIFs** are read from `cif.zip` beside it, the full library's own; there is no point
+    in a separate one. `--cif-zip NAME` names another zip, also on an existing FILE.
 - **The starter library** (`starter_library/` in this skill: 8 COD entries, ZnO, Al2O3, CaF2,
   rutile, anatase, quartz, ZrO2, SnO2) is only an example, for a one-off test of the skill
   (e.g. topas-inp-writer's `test_examples/quantitative_analysis/CPD-1D.xy`), used where it is
@@ -88,12 +106,15 @@ Three things describe the instrument, from three places:
 ```
 python library.py fetch --elements Fe Ti O [--require O] [--exclude ...] [--precursors Fe2O3 TiO2] [--dry-run]
 python library.py fetch --cod-ids 9000971 ...       # named COD entries
-python import_cifs.py FOLDER_OR_FILE ... [--source usr]
+python import_cifs.py FOLDER_OR_FILE ... [--source usr] [--lib LIB]   # LIB full or compressed, as for fetch
 python library.py list --elements Zn O | show ID | remove ID ... | prefer ID | note ID TEXT
 python library.py check-adp [--dry-run]           # reject entries with absurd ADPs (older libraries)
+python compress_library.py LIBDIR [--preset small|accurate] [--status]   # the compressed library; rerun to update
+python compress_library.py LIBDIR --out FILE --include IDS --dedup 0 --cif-zip NAME --pack-cifs   # only these entries
 
 python scoring.py PATTERN --elements Zn O Al Ca F --out RUNDIR [--instrument "NAME"] [--slits fixed|variable]
-                  [--wavelength Å] [--sample-t 293] [--quick]
+                  [--wavelength Å] [--sample-t 293] [--quick | --exact]
+python scoring.py PATTERN --chemistry "Ba-[TM]-O n<=3 !Co; Ba+O" --out RUNDIR ...   # the plotter's syntax
 
 python verify.py rank    RUNDIR/<stem>_screen.json
 python verify.py accept  SCREEN.json --start 1,2 [--keep ID] [--eliminate ID]
@@ -107,10 +128,27 @@ python verify.py report  SCREEN.json
   structures already present are skipped.
 - **Screen** (`PATTERN` is `.raw`, `.xy` or `.xye`): writes `<stem>_screen.json` and prints the
   shortlist, the unexplained peaks and the exclusions. A "main phase missing" warning means
-  stop and ask; never add another chemistry yourself. `--quick` is for screens of many
-  thousands of entries (SM12a): 4–12× faster, the same round picks in every test, the
-  wide-cell pass sometimes weaker. Use it only when the user asks for speed or agrees to it
-  for a large search; the normal screen is the default.
+  stop and ask; never add another chemistry yourself.
+- **Chemistry** (`--elements` / `--require`, or `--chemistry` with the plotter's search syntax,
+  which the screen JSON records and `accept`'s weak-phase sweep reuses). Parts separated by
+  spaces must all hold; `;` separates alternatives:
+  `Zn O` contains Zn and O (others allowed) · `Zn-V-O` made only of these (any of them) ·
+  `Zn+O` exactly these · `ZnO` that composition · `!Pb` or `not Pb` no Pb ·
+  `n<=3` or `nelements<=3` (also `<`, `=`, `>=`, `>`) number of elements ·
+  `[TM]` `[Ln]` `[RE]` `[An]` `[AM]` `[AE]` `[Hal]` `[Ch]` `[PGM]` element groups (transition
+  metals, lanthanides, rare earths incl. Sc and Y, actinides, alkali, alkaline earth, halogens,
+  chalcogens, platinum group) wherever an element may stand · `Ba-Ti-*` Ba, Ti and at most one
+  other element (each `*` one more). Example: `Ba-[TM]-O n<=3 !Co` = Ba, O and transition
+  metals only, at most three elements, no Co. Text and wildcard searches are refused. A group
+  or `*` widens the chemistry: use one only when the user's description calls for it (SM3), and
+  quote the query you used. The element count includes dopants and water.
+- Above `QUICK_AUTO` (5,000) candidates the screen is quick by default (SM12a): the same
+  picks as the normal screen in every test, 2–4× faster on large searches. Say so with the
+  results; `--exact` forces the normal screen (when the user asks, or a result looks doubtful).
+- Scores include coverage (SM12b): a phase is scored by how much of the pattern it explains as
+  well as by its lines, so a phase making up a third of the pattern scores about 0.5. Organic
+  entries measured cold are scored at their expected room-temperature cell, and with a library
+  that stores hkl the best organic cells are refitted to the peaks.
 - **Verify:** `rank` refines all shortlisted phases at once (stop and ask if it warns); `accept`
   adds phases by significance and line support, starting from the phase `rank` prints as
   `Start accept from:`; `combos`

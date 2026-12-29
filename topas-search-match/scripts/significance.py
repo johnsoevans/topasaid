@@ -18,8 +18,7 @@ is measured against the pattern's own noise and misfit:
     residual of the model without it: lines that support it, lines expected to be
     clear that are absent (contradicted).
   * own lines: supported line groups where the other phases of the model give less than
-    OVERLAP_FRACTION of the phase's line at its core: what a second polymorph needs
-    (SM19a).
+    OVERLAP_FRACTION of the phase's line at its core: every phase needs one (SM19a).
   * lod3: the wt% at which the phase would reach z = 3 on this pattern.
   * prefilter: a phase's matched-filter z on a model's residual from its library
     sticks (no TOPAS run), over a cell-scale grid: decides which candidates get a
@@ -39,6 +38,8 @@ Z_ADD = sm.threshold("Z_ADD")
 LINE_Z = sm.threshold("LINE_Z")
 OVERLAP_FRACTION = sm.threshold("OVERLAP_FRACTION")
 TRIAL_CELL_RANGE = sm.threshold("TRIAL_CELL_RANGE")
+BOUND_MARGIN = 0.85          # z_bounds is trusted to this fraction (its binning; tested against z())
+BINNED_MARGIN = 0.85         # and z_binned to this one (z was up to 1.09 times z_binned in the tests)
 
 
 # --------------------------------------------------------------------------
@@ -235,6 +236,104 @@ class Prefilter:
                 if z > best[0]:
                     best = (z, float(s))
         return (None, start_scale) if best[0] == -np.inf else (round(best[0], 2), round(best[1], 5))
+
+    def z_bounds(self, lines, cell_range=TRIAL_CELL_RANGE, n_scale=21, widths=(1.0, 2.0), h=0.01, block=400):
+        """At least the z that z() finds (to BOUND_MARGIN) for each of lines [(d, rel)], start scale 0, much
+        faster. z = sum w r f / sqrt(s2 sum w f^2), f a sum of peaks a_i P_i: the numerator is
+        sum a_i C(t_i), C the residual under one peak at t; and as no peak is negative, sum w f^2 >=
+        sum a_i^2 S(t_i), S the sum w P^2 of one. Lines are added up in bins of h degrees."""
+        x, wr = self.x, self.w * self.r
+        t = np.arange(x[0] - 1, x[-1] + 1 + h, h)
+        nb, C, S = len(t), [], []
+        for wf in widths:
+            fw = wf * (sm.tchz_fwhm(t, self.inst["tchz"]) + 0.03)
+            nw = int(np.ceil(6 * fw.max() / self.step))
+            idx = np.searchsorted(x, t)[:, None] + np.arange(-nw, nw + 1)[None, :]
+            ok, idx = (idx >= 0) & (idx < len(x)), np.clip(idx, 0, len(x) - 1)
+            u = (x[idx] - t[:, None]) / (fw[:, None] / 2)
+            prof = np.where(ok, 0.5 / (1 + u ** 2) + 0.5 * np.exp(-np.log(2) * u ** 2), 0.0)
+            C.append(np.sum(wr[idx] * prof, axis=1))
+            S.append(np.sum(self.w[idx] * prof ** 2, axis=1))
+        out = np.full(len(lines), -np.inf)
+        for b in range(0, len(lines), block):
+            part = lines[b:b + block]
+            who = np.repeat(np.arange(len(part)), [len(d) for d, _ in part])
+            d, rel = (np.concatenate([p[k] for p in part]) if part else np.zeros(0) for k in (0, 1))
+            for s in np.linspace(-cell_range, cell_range, n_scale):
+                A = np.zeros(len(part) * nb)
+                for la, lo in self.lines:
+                    tt = sm.d_to_tth(d * (1 + s), lo)
+                    tt = tt + self.c0 + self.c1 * np.cos(np.radians(tt / 2))
+                    with np.errstate(invalid="ignore"):
+                        keep = np.isfinite(tt) & (tt > x[0] - 1) & (tt < x[-1] + 1)
+                    j = np.minimum(np.rint((tt[keep] - t[0]) / h).astype(np.int64), nb - 1)
+                    A += np.bincount(who[keep] * nb + j, weights=rel[keep] * la, minlength=len(A))
+                A = A.reshape(len(part), nb)
+                A2 = A * A
+                for c, ss in zip(C, S):
+                    num, den = A @ c, A2 @ ss
+                    z = np.where(den > 0, num / np.sqrt(np.where(den > 0, den, 1.0) * self.st["s2"]), -np.inf)
+                    out[b:b + block] = np.maximum(out[b:b + block], z)
+        return out
+
+    def z_binned(self, d, rel, cell_range=TRIAL_CELL_RANGE, n_scale=21, widths=(1.0, 2.0), h=0.01):
+        """z() with start scale 0, its lines put in bins of h degrees: all the scales in one matrix product, several
+        times as fast and within about 10% (BINNED_MARGIN)."""
+        from scipy import sparse
+        x = self.x
+        if not hasattr(self, "_peaks"):         # one peak at each bin (rows) on the pattern's points, for each width
+            t = np.arange(x[0] - 1, x[-1] + 1 + h, h)
+            self._bins, self._peaks = t, []
+            for wf in widths:
+                fw = wf * (sm.tchz_fwhm(t, self.inst["tchz"]) + 0.03)
+                nw = int(np.ceil(6 * fw.max() / self.step))
+                idx = np.searchsorted(x, t)[:, None] + np.arange(-nw, nw + 1)[None, :]
+                ok = (idx >= 0) & (idx < len(x))
+                u = (x[np.clip(idx, 0, len(x) - 1)] - t[:, None]) / (fw[:, None] / 2)
+                prof = 0.5 / (1 + u ** 2) + 0.5 * np.exp(-np.log(2) * u ** 2)
+                rows = np.broadcast_to(np.arange(len(t))[:, None], idx.shape)
+                self._peaks.append(sparse.csr_matrix((prof[ok], (rows[ok], idx[ok])), shape=(len(t), len(x))))
+        t = self._bins
+        S, J, V = [], [], []
+        for i, s in enumerate(np.linspace(-cell_range, cell_range, n_scale)):
+            for la, lo in self.lines:
+                tt = sm.d_to_tth(d * (1 + s), lo)
+                tt = tt + self.c0 + self.c1 * np.cos(np.radians(tt / 2))
+                with np.errstate(invalid="ignore"):
+                    keep = np.isfinite(tt) & (tt > x[0] - 1) & (tt < x[-1] + 1)
+                J.append(np.minimum(np.rint((tt[keep] - t[0]) / h).astype(np.int64), len(t) - 1))
+                V.append(rel[keep] * la)
+                S.append(np.full(len(J[-1]), i))
+        A = sparse.csr_matrix((np.concatenate(V), (np.concatenate(S), np.concatenate(J))), shape=(n_scale, len(t)))
+        best = -np.inf
+        for P in self._peaks:
+            F = (A @ P).toarray()
+            den = (F * F) @ self.w
+            with np.errstate(invalid="ignore", divide="ignore"):
+                z = np.where(den > 0, F @ (self.w * self.r) / np.sqrt(den * self.st["s2"]), -np.inf)
+            best = max(best, float(z.max()))
+        return best
+
+    def best_entries(self, conn, entries, least, top, key):
+        """The top entries of a large list, [(z, cell scale, entry_id)] best first: z of least or more, and only
+        the best of each key(entry). The same as z_entries of them all, but the entries are taken in
+        order of their z_bounds, until none left could get in, and those that z_binned rules out are passed over."""
+        pk = entry_peaks(conn, [e["entry_id"] for e in entries], self.inst)
+        entries = [e for e in entries if e["entry_id"] in pk]
+        limit = self.z_bounds([pk[e["entry_id"]] for e in entries]) / BOUND_MARGIN
+        best = {}
+        for i in np.argsort(-limit, kind="stable"):
+            got = sorted((v[0] for v in best.values()), reverse=True)
+            need = got[top - 1] if len(got) >= top else least
+            if limit[i] < need:
+                break
+            k = key(entries[i])
+            if self.z_binned(*pk[entries[i]["entry_id"]]) / BINNED_MARGIN < max(need, best[k][0] if k in best else need):
+                continue
+            z, cs = self.z(*pk[entries[i]["entry_id"]])
+            if z is not None and z >= least and (k not in best or z > best[k][0]):
+                best[k] = (z, cs, entries[i]["entry_id"])
+        return sorted(best.values(), reverse=True)[:top]
 
     def z_entries(self, conn, entries):
         """{entry_id: (z, cell scale)} for entries (dicts with entry_id; cell_scale used as start)."""

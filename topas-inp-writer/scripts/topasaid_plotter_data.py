@@ -134,16 +134,17 @@ def natural_key(name):
 
 
 MANIPULATED = "_manipulated"       # Write patterns as shown: <stem>_manipulated.xye
+PLOTTER_FILES = (MANIPULATED, "nmf_components", "_nmf")      # name endings of .xy(e) files that are not data
 
 
 def folder_files(folder, recursive=False):
     """What Open folder lists: the .riet files, else (none there) the plain patterns (DATA_EXTS),
-    leaving out files written by Write patterns as shown unless the folder holds nothing else."""
+    leaving out files the plotter wrote (PLOTTER_FILES) unless the folder holds nothing else."""
     out = riet_files(folder, recursive)
     if out:
         return out
     data = riet_files(folder, recursive, lambda f: os.path.splitext(f)[1].lower() in DATA_EXTS)
-    own = [f for f in data if not os.path.splitext(os.path.basename(f))[0].endswith(MANIPULATED)]
+    own = [f for f in data if not os.path.splitext(os.path.basename(f))[0].endswith(PLOTTER_FILES)]
     return own or data
 
 
@@ -346,9 +347,16 @@ def load_settings(inp, extra=None):
 
 
 def save_user_defaults(st):
-    """Save as my defaults: the style and display settings (the default library folder,
-    saved by Set as default, stays)."""
-    out = {k: st.get(k) for k in DEFAULTS if k not in INP_ONLY_KEYS}
+    """Save as my defaults: the style and display settings. Keys of the file that are not
+    settings stay as they were (the default library folder saved by Set as default, and any
+    other switch kept there)."""
+    try:
+        with open(USER_DEFAULTS, encoding="utf-8") as fh:
+            old = json.load(fh)
+    except (OSError, ValueError):
+        old = {}
+    out = {k: v for k, v in (old.items() if isinstance(old, dict) else []) if k not in DEFAULTS}
+    out.update({k: st.get(k) for k in DEFAULTS if k not in INP_ONLY_KEYS})
     lib = default_lib_dir()
     if lib:
         out[LIB_DEFAULT_KEY] = lib

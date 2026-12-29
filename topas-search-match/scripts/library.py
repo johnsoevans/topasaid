@@ -185,8 +185,21 @@ ATOMIC_WEIGHTS = dict(
 # ==========================================================================
 # Database
 # ==========================================================================
-def open_db(lib: Path | str, inst: dict | None = None) -> sqlite3.Connection:
-    conn = sqlite3.connect(Path(lib) / sm.DB_NAME)
+def open_db(lib: Path | str, inst: dict | None = None, create: bool = False) -> sqlite3.Connection:
+    """The full library in folder lib (or its pxrd_library.sqlite). create: start one when there is
+    none (open_target). Otherwise a missing library, or a compressed one, stops with the
+    reason, so a compressed library's folder never gains an empty full library (which a folder
+    given to the screen or the plotter would then prefer)."""
+    lib = Path(lib)
+    if lib.is_file():
+        if lib.name != sm.DB_NAME:
+            raise SystemExit(f"{lib} is not a full library ({sm.DB_NAME}): {sm.COMPRESSED_ONLY}.")
+        lib = lib.parent
+    if not create and not (lib / sm.DB_NAME).is_file():
+        if any(lib.glob("*.sqlite")):
+            raise SystemExit(f"{lib} holds no full library: {sm.COMPRESSED_ONLY}.")
+        raise SystemExit(f"No library in {lib}: build one with library.py fetch or import_cifs.py.")
+    conn = sqlite3.connect(lib / sm.DB_NAME)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     # Added after the first libraries were built, so older databases gain it here.
@@ -217,6 +230,35 @@ def open_db(lib: Path | str, inst: dict | None = None) -> sqlite3.Connection:
     if inst is not None:
         sync_instrument(conn, inst)
     return conn
+
+
+def open_target(arg, inst):
+    """(conn, folder, base) to add entries to the library arg (--lib): the full library's
+    connection and folder, and base, the CompressedLib it is to be added to (sm.write_target; None
+    for a full library). Prints which library it is. After adding, call finish_target."""
+    lib, comp = sm.write_target(arg)
+    base = sm.PC.CompressedLib.load(comp) if comp else None
+    new = not (lib / sm.DB_NAME).is_file()
+    conn = open_db(lib, inst, create=True)
+    if base is None:
+        n = conn.execute("SELECT COUNT(*) FROM entries WHERE status = 'ok'").fetchone()[0]
+        print(f"Full library {lib / sm.DB_NAME}: {n} usable entries")
+        return conn, lib, None
+    print(f"C{base.describe()[1:]}\n  in {base.folder}; new entries are prepared in {lib}")
+    if new:       # as small as the compressed file needs: blobs, and organics only as far as its lines
+        set_setting(conn, "compact", 1)
+        top = sm.d_to_tth(base.meta["dmin"], inst["wavelength"])
+        if math.isfinite(top):
+            set_setting(conn, "organic_tth_max", math.ceil(top))
+    return conn, lib, base
+
+
+def finish_target(conn, lib, base, inst):
+    """Copy what was added in a side folder (open_target) into its compressed library."""
+    if base is not None:
+        import compress_library
+        pack_cifs(conn, lib, sm.PC.ADDED_CIF_ZIP)
+        compress_library.add(base.path, inst)
 
 
 def has_c_and_h(formula) -> bool:
@@ -252,15 +294,6 @@ def set_setting(conn, key, value):
     else:
         conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, str(value)))
     conn.commit()
-
-
-def entry_rules(conn, eid, st=None) -> tuple:
-    """(tth_max or None, cut_pct or None) for one entry: the organic settings when it is organic."""
-    st = st or get_settings(conn)
-    r = conn.execute("SELECT organic FROM entries WHERE entry_id = ?", (eid,)).fetchone()
-    if r is not None and r[0]:
-        return st["organic_tth_max"], st["organic_cut_pct"]
-    return None, None
 
 
 def sync_instrument(conn, inst):
@@ -597,15 +630,16 @@ def _sg_key(sg):
     return re.sub(r"[\s_]", "", (sg or "")).lower()
 
 
-def same_structure(conn, meta, formula):
-    """An entry already in the library (ok or pending) with the same elements, space group
+def same_structure(conn, meta, formula, base=None):
+    """An entry already in the library (ok or pending; or in base, a CompressedLib) with the same elements, space group
     and cell (lengths within DUP_CELL_TOL, angles within 0.5 deg), or None."""
     tol = sm.threshold("DUP_CELL_TOL")
     els = set(parse_formula(formula or ""))
     if not els or not all(meta.get(k) for k in ("a", "b", "c")):
         return None
-    for r in conn.execute("SELECT entry_id, formula, sg, a, b, c, al, be, ga FROM entries "
-                          "WHERE status IN ('ok', 'pending')"):
+    rows = conn.execute("SELECT entry_id, formula, sg, a, b, c, al, be, ga FROM entries "
+                        "WHERE status IN ('ok', 'pending')")
+    for r in itertools.chain(rows, base.rows_with(els) if base is not None else ()):
         if set(parse_formula(r["formula"] or "")) != els or _sg_key(r["sg"]) != _sg_key(meta["sg"]):
             continue
         if not all(r[k] for k in ("a", "b", "c")):
@@ -617,11 +651,13 @@ def same_structure(conn, meta, formula):
 
 
 def ingest(conn, lib: Path, raw: bytes, original: str, source: str, prefix: str,
-           allow_update=False, cod_revision=None, check_structure=False) -> list[tuple[str, str]]:
+           allow_update=False, cod_revision=None, check_structure=False, base=None) -> list[tuple[str, str]]:
     """Returns [(outcome, entry_id)] with outcome in new|skip|update|updated|same.
     Checks cheapest first: original-bytes SHA, database code, trimmed-text hash; with
     check_structure (own CIFs), also the same structure already present (same_structure):
-    outcome 'same', with the existing entry's id."""
+    outcome 'same', with the existing entry's id. base: the CompressedLib being added to
+    (open_target), whose entries count as present; it stores no revisions, so one of its entries
+    is processed again only with allow_update."""
     sha = sm.sha256_bytes(raw)
     hit = conn.execute("SELECT entry_id FROM entries WHERE source_sha256 = ?", (sha,)).fetchone()
     if hit:
@@ -650,6 +686,12 @@ def ingest(conn, lib: Path, raw: bytes, original: str, source: str, prefix: str,
             kept = conn.execute("SELECT preferred, note FROM entries WHERE entry_id = ?", (eid,)).fetchone()
             delete_entry(conn, lib, eid)
             outcome = "updated"
+        elif base is not None and eid in base.index:
+            if not allow_update:
+                results.append(("skip", eid))
+                continue
+            outcome = "updated"
+            kept = dict(preferred=0, note=None)
         else:
             outcome = "new"
         # No _chemical_formula_sum: derive it from the sites, so the entry has a
@@ -662,7 +704,7 @@ def ingest(conn, lib: Path, raw: bytes, original: str, source: str, prefix: str,
                 meta["z"] = meta["z"] or z_sites
                 formula_source = "sites"
         if check_structure and outcome == "new":
-            twin = same_structure(conn, meta, meta["formula"])
+            twin = same_structure(conn, meta, meta["formula"], base)
             if twin:
                 print(f"  {Path(original).name}: same structure as {twin} (elements, space group, cell): skipped")
                 results.append(("same", twin))
@@ -1198,16 +1240,18 @@ def clean(conn, lib: Path) -> dict:
     return n
 
 
-def pack_cifs(conn, lib: Path) -> dict:
-    """Move loose cif/*.cif into lib/cif.zip (member name = file name), except the CIFs of
+def pack_cifs(conn, lib: Path, zip_name=sm.PC.CIF_ZIP) -> dict:
+    """Move loose cif/*.cif into lib/zip_name (member name = file name), except the CIFs of
     entries still pending or converted (the build reads them). A file whose member is already in
-    the zip (a copy smcommon.cif_file extracted) is only removed. Appends; safe to re-run."""
+    the zip (a copy cif_file extracted) is only removed; a changed one (--update) is added again,
+    and the last member of a name is the one read. Appends; safe to re-run."""
+    import warnings
     import zipfile
     busy = {Path(r[0]).name for r in conn.execute(
         "SELECT cif_path FROM entries WHERE status IN ('pending', 'converted') AND cif_path IS NOT NULL")}
     files = sorted((lib / "cif").glob("*.cif"))
-    zpath = lib / sm.CIF_ZIP
-    sm._open_zips.pop(lib, None)
+    zpath = lib / zip_name
+    sm.PC.close_zip(zpath)
     out = dict(added=0, removed=0, kept=0, bytes=0)
     with zipfile.ZipFile(zpath, "a", zipfile.ZIP_DEFLATED) as z:
         have = set(z.namelist())
@@ -1216,8 +1260,10 @@ def pack_cifs(conn, lib: Path) -> dict:
             if p.name in busy:
                 out["kept"] += 1
                 continue
-            if p.name not in have:
-                z.write(p, p.name)
+            if p.name not in have or z.read(p.name) != p.read_bytes():
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)      # duplicate name: meant
+                    z.write(p, p.name)
                 have.add(p.name)
                 out["added"] += 1
             done.append(p)
@@ -1616,9 +1662,11 @@ def download(conn, lib, todo, found, pause):
     print("Downloaded: " + ", ".join(f"{v} {k}" for k, v in sorted(outcomes.items())))
 
 
-def fetch(conn, lib, inst, args):
+def fetch(conn, lib, inst, args, base=None):
     """Find the COD entries for the chemistry, report what would be downloaded, download the new
-    ones (asking above --confirm-above) and process them."""
+    ones (asking above --confirm-above) and process them. base: the CompressedLib being added to
+    (open_target): its entries, and those its master had but it leaves out, are not downloaded
+    (a left-out one is when named with --cod-ids)."""
     allowed = set(args.elements or [])
     for p in args.precursors or []:
         allowed |= set(parse_formula(p))
@@ -1635,13 +1683,16 @@ def fetch(conn, lib, inst, args):
     for cid in pinned:                    # asked for by id: fetched whatever its pressure
         found.setdefault(cid, None)
     cached = {r[0] for r in conn.execute("SELECT entry_id FROM entries WHERE source = 'cod'")}
+    if base is not None:
+        cached |= base.index.keys() | (set(base.left_out) - {f"cod_{i}" for i in pinned})
     todo = [i for i in found if f"cod_{i}" not in cached]
     n_hp = 0 if args.include_high_pressure else len(high_p - pinned)
     skips = ([f"{counts['organic']} organic"] if counts["organic"] else []) + \
             ([f"{n_hp} high-pressure"] if n_hp else [])
     print(f"{'-'.join(sorted(allowed)) or 'pinned'}: {len(found)} COD matches"
           + (f" ({', '.join(skips)} skipped)" if skips else "")
-          + f", {len(found) - len(todo)} already in the library, {len(todo)} to download "
+          + f", {len(found) - len(todo)} already in the library"
+          + (" or left out of it" if base is not None and base.left_out else "") + f", {len(todo)} to download "
             f"(about {len(todo) * (args.pause + 0.6) / 60:.0f} min)"
           + ("; --include-high-pressure to keep the high-pressure ones" if n_hp else ""))
     if args.dry_run:
@@ -1721,7 +1772,9 @@ def timing(conn, lib, inst, n):
 # ==========================================================================
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--lib", help="library folder (default $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)")
+    ap.add_argument("--lib", help="the full library's folder, or its pxrd_library.sqlite; fetch and process "
+                                  "also take a compressed library's file (default "
+                    "$TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
     f.add_argument("--elements", nargs="*", default=[])
@@ -1781,14 +1834,21 @@ def main(argv=None):
     sub.add_parser("compact")
     args = ap.parse_args(argv)
 
-    lib = sm.lib_dir(args.lib)
     inst = sm.load_instrument()
+    if args.cmd in ("fetch", "process"):       # these add entries, to a full or a compressed library
+        conn, lib, base = open_target(args.lib, inst)
+        if args.cmd == "fetch":
+            fetch(conn, lib, inst, args, base)
+        else:
+            process(conn, lib, inst, batch=args.batch, check_syntax=args.check_syntax)
+        if not getattr(args, "dry_run", False):
+            finish_target(conn, lib, base, inst)
+        conn.close()
+        return
+    lib = sm.lib_dir(args.lib, work=False)
     conn = open_db(lib, inst)
-    if args.cmd == "fetch":
-        fetch(conn, lib, inst, args)
-    elif args.cmd == "process":
-        process(conn, lib, inst, batch=args.batch, check_syntax=args.check_syntax)
-    elif args.cmd == "remove":
+    lib = sm.lib_dir(args.lib)                 # a full library: its work folders
+    if args.cmd == "remove":
         for eid in args.entry_ids:
             if conn.execute("SELECT 1 FROM entries WHERE entry_id = ?", (eid,)).fetchone() is None:
                 print(f"{eid}: not in the library")

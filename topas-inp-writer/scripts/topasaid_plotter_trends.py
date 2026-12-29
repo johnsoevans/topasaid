@@ -443,9 +443,9 @@ def trends_section(st):
                       html.Span(_tick(f"tr_esd_{i}", "esds", st.get(f"tr_esd_{i}")), id=f"tr_esd_box_{i}",
                                 style={"marginLeft": "10px"})],
                      style={"display": "flex", "alignItems": "center"}),
-            _tip(f"tr_norm_box_{i}", "divide each line by its first value (along x), esds too"),
-            _tip(f"tr_esd_box_{i}", "error bars where the value has one (.riet: wt%, cell and volume; results file: "
-                "the column to the right when its name contains 'esd'). TOPAS writes esds only with do_errors"),
+            _tip(f"tr_norm_box_{i}", "Divide each line (and its esds) by its first value along x."),
+            _tip(f"tr_esd_box_{i}", "Error bars where the value has an esd (results file: the column to the right, "
+                                    "when its name contains 'esd')."),
             line("X", dd("x", "x axis", False)),
             line("y1", dd("y1", "left axis: one or more", True)),
             line("y2", dd("y2", "right axis (optional)", True))]))
@@ -454,10 +454,11 @@ def trends_section(st):
             _note("Pick Trends in the top bar. Each plot draws its y1 (left axis) and y2 (right axis, "
                   "dashed) values against X. Click a point to make its file the Model shown."),
             html.Div(_tick("tr_common", "common x axis (set by plot 1)", st.get("tr_common")), id="tr_common_box"),
-            _tip("tr_common_box", "every plot uses plot 1's X, and their x zooms move together"),
+            _tip("tr_common_box", "Every plot uses plot 1's X, and zooming x in one zooms them all."),
             html.Div(_tick("tr_file_on", "plot from a file (e.g. results.txt)", st.get("tr_file_on")), id="tr_file_on_box"),
-            _tip("tr_file_on_box", "off: the values in the ticked .riet files; on: the columns of a results file. "
-                "With nothing open the results file is used either way"),
+            _tip("tr_file_on_box", "Off: plot any values in the ticked .riet files.\n"
+                                   "On: plot columns from a results.txt file.\n"
+                                   "With no .riet files open, the results file is used either way."),
             html.Div(id="tr_file_box", style={"display": "none"}, children=[
                 dbc.InputGroup([dbc.Input(id="tr_file", value=st.get("tr_file") or "", debounce=True, size="sm",
                                           placeholder="blank: results.txt beside the .inp"),
@@ -472,7 +473,7 @@ def trends_section(st):
                                                 value=st.get("tr_cols") or 2, debounce=True, size="sm")],
                                      size="sm", className="rp-ig", style={"width": "124px"})],
                      id="tr_grid", className="rp-bar"),
-            _tip("tr_grid", f"up to {TREND_MAX} plots, 1-6 per row"),
+            _tip("tr_grid", f"Up to {TREND_MAX} plots, 1-6 per row."),
             *rows)])
 
 
@@ -523,11 +524,15 @@ def register_trends(rapp, ask_open_paths):
         res = []
         on = is_on(common)
         for i, p in enumerate(plots):
-            res += [_opts(xo), p["x"], on and i > 0, _opts(yo), p["y1"], _opts(yo), p["y2"]]
+            # only values that change: each one sent has the plot drawn again
+            x, y1, y2 = [no_update if (v or None) == (st[k] or None) else v
+                         for v, k in zip((p["x"], p["y1"], p["y2"]), ids[i])]
+            res += [_opts(xo), x, on and i > 0, _opts(yo), y1, _opts(yo), y2]
         n = max(1, min(int(n or 4), TREND_MAX))
         res += [{"margin": "6px 0 2px", "display": "block" if i < n else "none"} for i in range(TREND_MAX)]
         # the status line only in Trends, or when a results file is being set up (it says what was read)
-        quiet = view != "trends" and ctx.triggered_id not in ("tr_file", "tr_file_on")
+        tree = getattr(rapp, "nmf", None) and rapp.nmf.clusters.tree_on()       # (the clusters' tree is drawn instead)
+        quiet = (view != "trends" or tree) and ctx.triggered_id not in ("tr_file", "tr_file_on")
         res += [{"display": "block" if src == "file" else "none"}, no_update if quiet else status]
         return res
 

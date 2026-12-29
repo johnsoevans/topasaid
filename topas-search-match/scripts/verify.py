@@ -24,7 +24,8 @@ timeout: a variant of base X is v_X_<variant>.inp/.out/.riet beside it.
     combos  one variant per combination; the base is their union
     po      March-Dollase directions and order-4 spherical harmonics for one phase
     accept  the add-a-phase test from the start phases until no candidate
-            qualifies; start phases must survive removal; eliminations re-tested
+            qualifies; every phase needs a line of its own (SM19a) and start
+            phases must survive removal; eliminations re-tested
     report  <stem>_report.md, final/<stem>_best.inp, .riet and a job.json for
             /topasaid-build
 
@@ -91,6 +92,9 @@ class Session:
         self.screen_path = Path(screen_path).resolve()
         self.screen = json.loads(self.screen_path.read_text())
         self.lib = Path(self.screen["library"])
+        if self.screen.get("library_kind") == "compressed":
+            raise SystemExit(f"{self.screen_path.name} was screened with a compressed library ({self.lib}): "
+                             f"{sm.COMPRESSED_ONLY}. Screen again with --lib on the full library.")
         # the pattern's instrument, as the screen used it (older screens: instrument.toml's)
         sc = self.screen
         own = sc.get("instrument_file")
@@ -461,6 +465,17 @@ def polymorphs_in(S: Session, e, model):
             and composition(S, o) == k]
 
 
+def no_own_line(lines):
+    """Whether a phase's line evidence (significance.line_support) shows no supporting line of
+    its own (SM19a). False when own lines were not worked out (a failed .riet)."""
+    return "own" in lines and not lines["own"]
+
+
+def own_line_reason(poly):
+    """Why SM19a turned a phase down; poly: the model phases sharing its composition."""
+    return "no supporting line of its own" + (f" (polymorph of {', '.join(poly)})" if poly else "")
+
+
 def full_run(S: Session, entries, name, base_text=None):
     """Fully refine a model; returns (result row, phase results, runner)."""
     rundir = S.out / "accept"
@@ -496,19 +511,11 @@ def sweep_candidates(S: Session, exclude):
     seen |= {e["entry_id"] for e in S.screen.get("excluded") or []}
     pool = [dict(entry_id=c["row"]["entry_id"], formula=c["row"]["formula"], sg=c["row"]["sg"])
             for c in scoring.load_candidates(S.conn, S.inst, S.screen["elements"], S.screen.get("require"),
-                                             None, S.screen.get("include_molecular", False))
+                                             None, S.screen.get("include_molecular", False),
+                                             chemistry=S.screen.get("chemistry"))
             if c["row"]["entry_id"] not in seen and not scoring.high_pressure(c["row"])]
     pf = Prefilter(fit, S.inst, rank.get("npar"))
-    zs = pf.z_entries(S.conn, pool)
-    best = {}
-    for e in pool:
-        z, cs = zs[e["entry_id"]]
-        if z is None or z < Z_SWEEP:
-            continue
-        key = (e["formula"], e["sg"])
-        if key not in best or z > best[key][0]:
-            best[key] = (z, cs, e["entry_id"])
-    hits = sorted(best.values(), reverse=True)[:SWEEP_MAX]
+    hits = pf.best_entries(S.conn, pool, Z_SWEEP, SWEEP_MAX, key=lambda e: (e["formula"], e["sg"]))
     S.state["sweep"] = dict(n_scored=len(pool), hits=[dict(entry_id=eid, z=z, cell_scale=cs) for z, cs, eid in hits])
     print(f"Weak-phase sweep: {len(pool)} library entries outside the shortlist scored on the rank residual; "
           f"{len(hits)} at z >= {Z_SWEEP:g}" + (": " + ", ".join(f"{eid} {z:.1f}" for z, cs, eid in hits) if hits else ""))
@@ -568,8 +575,8 @@ def cmd_accept(S: Session, start, alts, keep, eliminate):
         cand = [c for c in cand if c["entry_id"] != add["entry_id"]]
     # Start phases were never put through the add-a-phase test: they must earn their place the
     # same way, here as the significance of each when removed from the converged model.
-    # SM19a: in the final model, a phase sharing its composition with another needs a supporting
-    # line of its own (start phases never took the add test; later additions can cover a line).
+    # SM19a: every phase of the final model needs a supporting line of its own (start phases never
+    # took the add test; later additions can cover a line).
     started = {e["entry_id"] for e in S.resolve(start, alts)} - keep
     while True:
         removal = removal_test(S, model, res)
@@ -578,11 +585,10 @@ def cmd_accept(S: Session, start, alts, keep, eliminate):
         why = {e["entry_id"]: "start phase fails the add-a-phase test" for e in weak}
         for e in model:
             rm = removal.get(e["entry_id"])
-            poly = polymorphs_in(S, e, model)
-            if (e["entry_id"] not in keep and e not in weak and poly and isinstance(rm, dict)
-                    and not rm["lines"].get("own")):
+            if (e["entry_id"] not in keep and e not in weak and isinstance(rm, dict)
+                    and no_own_line(rm["lines"])):
                 weak.append(e)
-                why[e["entry_id"]] = f"second polymorph (of {', '.join(poly)}) with no supporting line of its own"
+                why[e["entry_id"]] = own_line_reason(polymorphs_in(S, e, model))
         if not weak:
             break
         drop = min(weak, key=lambda e: removal[e["entry_id"]]["z"])
@@ -616,8 +622,8 @@ def test_candidates(S, model, cands, base_text, base_res, label, prefilter=True)
     the rank run's refined values when it was in that run. With prefilter, only
     candidates whose matched-filter z on the current residual reaches Z_TRIAL are
     run; the rest are logged as skipped. A trial qualifies at z >= Z_ADD (corrected
-    significance against the model without it), WT_FLOOR wt% or more, at least one
-    supporting line and no contradicted line."""
+    significance against the model without it), WT_FLOOR wt% or more, line evidence
+    acceptable (significance.lines_ok) and a supporting line of its own (SM19a)."""
     if not cands:
         return []
     skipped, pz = [], {}
@@ -665,13 +671,11 @@ def test_candidates(S, model, cands, base_text, base_res, label, prefilter=True)
               else dict(z=0.0, lines=dict(n_expected=0, supported=[], contradicted=[]), lod3=None, single_line=False))
         lines = ev["lines"]
         poly = polymorphs_in(S, c, model)
-        own_ok = not poly or bool(lines.get("own"))       # SM19a: a second polymorph needs a line of its own
-        q = ev["z"] >= Z_ADD and wt >= WT_FLOOR and lines_ok(lines) and own_ok
+        q = ev["z"] >= Z_ADD and wt >= WT_FLOOR and lines_ok(lines) and not no_own_line(lines)   # SM19a
         row = dict(entry_id=c["entry_id"], drwp=round(drwp, 4), wt=round(wt, 3), z=ev["z"], lines=lines,
                    single_line=ev["single_line"], lod3=ev["lod3"], line=vis, qualifies=q)
         if poly:
             row["polymorph_of"] = poly
-            row["own_lines"] = lines.get("own", [])
         if prefilter and c["entry_id"] in pz:
             row["prefilter_z"] = pz[c["entry_id"]]
         if c.get("sweep_z") is not None:
@@ -680,7 +684,8 @@ def test_candidates(S, model, cands, base_text, base_res, label, prefilter=True)
         print(f"  {label} {c['entry_id']:<22} z {ev['z']:6.1f}  dRwp {drwp:+8.3f}  {wt:6.2f} wt%  "
               f"LOD3 {ev['lod3'] if ev['lod3'] is not None else '-'} wt%  lines {len(lines['supported'])} supported"
               + (f", {len(lines['contradicted'])} contradicted" if lines["contradicted"] else "")
-              + (f"; polymorph of {', '.join(poly)}: {len(lines.get('own', []))} line(s) of its own" if poly else "")
+              + f", {len(lines.get('own', []))} its own"
+              + (f"; polymorph of {', '.join(poly)}" if poly else "")
               + f"  {'QUALIFIES' if q else ''}")
     return out + skipped
 
@@ -765,8 +770,8 @@ def weak_phase_lines(S: Session, acc):
                 why.append("no supporting line")
             if con and 4 * len(con) > len(sup) - 1:
                 why.append("contradicted at " + ", ".join(f"{x:.2f}" for x in con) + "°")
-            if l.get("polymorph_of") and not l.get("own_lines"):
-                why.append(f"a second polymorph (of {', '.join(l['polymorph_of'])}) with no supporting line of its own")
+            if sup and no_own_line(l["lines"]):
+                why.append(own_line_reason(l.get("polymorph_of")))
             out.append(f"- {name}: **possible**, z {l['z']:.1f}, {l['wt']} wt%, not added: {'; '.join(why)}")
         else:
             out.append(f"- {name}: not detected, z {l['z']:.1f} ({l['wt']} wt% refined)"
@@ -826,6 +831,7 @@ def write_report(S: Session):
             ev = f"z {rm['z']:.1f} (dRwp {rm['drwp']:+.2f})"
             sup = rm["lines"]["supported"]
             lines_txt = (f"{len(sup)}" + (f" ({', '.join(f'{x:.2f}' for x in sup[:4])}°)" if sup else "")
+                         + ("; none its own" if sup and no_own_line(rm["lines"]) else "")
                          + (f"; {len(rm['lines']['contradicted'])} contradicted" if rm["lines"]["contradicted"] else ""))
         else:
             ev, lines_txt = ("-" if rm is None else f"dRwp {rm:+.2f}"), "-"
@@ -867,7 +873,7 @@ def write_report(S: Session):
               "| entry | phase | wt% (indicative) | confidence | significance if removed | supporting lines | cell change % | size nm | alternatives |",
               "|---|---|---|---|---|---|---|---|---|"] + md + [
              "", f"Significance: z in σ against the model without the phase, corrected for serially correlated "
-                 f"residuals. A phase needs z ≥ {Z_ADD:g} and a supporting line; High confidence needs z ≥ {HIGH_Z:g} "
+                 f"residuals. A phase needs z ≥ {Z_ADD:g} and a supporting line of its own; High confidence needs z ≥ {HIGH_Z:g} "
                  "and two supporting lines. A phase with one supporting line is *possible* (at most Medium).",
              "", f"Final .inp: {final_inp}",
              f"Final fit (opens in topasaid_plotter.py without the .inp): {final_riet}",
@@ -903,8 +909,8 @@ def write_report(S: Session):
     if S.screen.get("wide_pass"):
         lines.append(f"- Screen: {S.screen['wide_pass']}")
     if S.screen.get("quick"):                       # SM12a
-        lines.append("- Screen: quick screen (--quick): only the entries an approximate score ranked "
-                     "highest were scored; the wide-cell pass may have missed a better match")
+        lines.append("- Screen: quick screen: only the entries an approximate score ranked "
+                     "highest were scored (the same picks as the full screen in tests)")
     ci = S.screen.get("cubic_index")
     if ci:
         lines.append(f"- The unexplained peaks index as cubic {ci['lattice']}, a = {ci['a']:.4f} Å "

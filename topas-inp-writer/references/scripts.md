@@ -119,7 +119,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   pattern shown with its Python screen (no TOPAS; about 5-30 s per 1000 entries); Score+add
   finds peaks, then scores every match of the library search and adds the best look-alike groups
   (both in the background, with progress, Stop and Stop after this round in the status area);
-  More rounds goes on from a scoring run. Run Rietveld writes a `/topasaid-build` job for the
+  More rounds goes on from a scoring run. Rietveld set up writes a `/topasaid-build` job for the
   ticked entries. Save session… writes everything loaded to one `<stem>_topasaid.zip`, which
   the plotter opens again as it was (`python scripts/topasaid_plotter.py x_topasaid.zip`, or
   Open session…); section 4f of file 34.
@@ -128,16 +128,20 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   `topasaid_plotter_ui.py` (panel widgets, the panel list, file dialogs, the manual), and the
   app's mixins `topasaid_plotter_page.py` (the layout: top bar, icon rail, panels, status area;
   the Open / import, Display, Rietveld phases and Style panels), `topasaid_plotter_multi.py`
-  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Peak search, Run
-  Rietveld), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
+  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Peak search, Rietveld
+  set up), `topasaid_plotter_manipulate.py` (Manipulate pattern: shifts, scale, Align), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
   (session zips). `scripts/topasaid_plotter_assets/` holds the page's JavaScript and CSS,
   Bootstrap and Bootstrap Icons, which Dash serves (the page needs no internet): copy it with
   the scripts. Needs `dash-bootstrap-components` 2.x besides plotly and dash.
 - `scripts/topasaid_plotter_figure.py`: the plotter's figures, without the app: every setting
-  (`DEFAULTS`, `PRESETS`), the background of plain data (AsLS, rolling), Write patterns as shown,
-  and the Plotly figures (`FigureBuilder` one pattern, `MultiFigureBuilder` overlay / waterfall /
+  (`DEFAULTS`, `PRESETS`) and the Plotly figures (`FigureBuilder` one pattern, `MultiFigureBuilder` overlay / waterfall /
   surface). Import it, not `topasaid_plotter.py`, to draw a `.riet` from another script without
   starting Dash.
+- `scripts/pattern_ops.py`: what the plotter does to a pattern's numbers: the shift (`shift_of`,
+  `apply_shift`, `align_shift`), the background of plain data (`asls_background`,
+  `set_bkg_estimate`), subtract and scale (`scaled`), Write patterns as shown (`write_shown`).
+  Needs numpy, and scipy for AsLS; no Plotly or Dash. Used by the plotter and
+  `plot_library.py`; not run on its own.
 - `scripts/topasaid_plotter_trends.py`: the plotter's trends view (the Trends panel,
   its callbacks, the grid figure and the results-file reader). Imported by `topasaid_plotter.py`;
   not run on its own.
@@ -149,12 +153,28 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
 - `scripts/plot_search_match.py`: the plotter's links to topas-search-match (Score entries, Score+add;
   `ScoreJob` runs the screen in a thread with progress and Stop) and to topasaid (the Run
   Rietveld job). Imported by `topasaid_plotter.py`; not run on its own.
+- `scripts/get_database.py`, `scripts/topasaid_plotter_database.py`: the plotter's Settings → Download
+  database: the list of databases, the checked download (no Dash), and the panel and pop-up. Not run on their own.
+- `scripts/entries_to_powder.py`: PXRD library entries as calculated `.xy` patterns (the plotter's
+  Entry to powder), from the stored d and I with a TCHZ + simple axial shape, `CS_L` size and
+  `Strain_G` strain; no TOPAS run. Needs numpy, scipy and topas-search-match (its peak shape). Not run on its own.
 - `scripts/read_riet.py`: reads a `.riet` (`Pattern.from_riet`: x, Yobs, Ycalc, weights, R values,
   per-phase curve, reflections, wt%, cell) and finds the `.riet` files an `.inp` writes
   (`find_outputs`). Needs numpy only; `topasaid_plotter.py` imports it, and scripts that need the
   numbers of a fit without the plotter use it directly. Its docstring gives the file format.
+- `scripts/read_pattern.py`: reads powder pattern files in Python for looking at data
+  (`read_pattern(path)`: one `PatternRange` per range; Bruker RAW v2–v4 with any number of
+  ranges, and text columns). Used by the plotter, `peak_search.py` and the search-match screen;
+  a format it cannot read raises `UnsupportedFormat` and callers convert the file through TOPAS.
+  Refinements never use it: an `.inp` keeps `xdd "file.raw"` and TOPAS reads the file.
+  `python scripts/read_pattern.py FILE [-o OUT_DIR]` lists the ranges (and writes each as `.xy`).
+- `scripts/pxrd_compressed.py`: reads a compressed PXRD library
+  (`pxrd_library_compressed.sqlite`, made from the full library by topas-search-match's
+  `compress_library.py`) into numpy (`CompressedLib.load`); `resolve(lib)` says whether a file or
+  folder is a full or a compressed library. Used by `plot_library.py` and the search-match
+  screen; not run on its own.
 
-- `scripts/build_report_docx.py` — **use if the user wants the final report as `.docx`.** Fills `templates/refinement_report_template.docx` (named styles) via `build_report(title, date, sections, out_path, images=..., plots=..., files=...)`; argument shapes, conventions ("Å" not "A") and an example are in its docstring. Don't hand-format a `.docx` or use `pandoc`. Restyle by editing the template's styles in Word; keep its body empty (it leaks into every report; `scripts/_build_template.py` rebuilds it). For an embedded fit image, render with `scripts/plot_xy_matplotlib.py` (same flags as `plot_xy.py`, PNG/JPG) and pass `images=[("caption", "fit.png")]`.
+- `scripts/build_report_docx.py` — **use if the user wants the final report as `.docx`.** Fills `templates/refinement_report_template.docx` (named styles) via `build_report(title, date, sections, out_path, images=..., plots=..., files=...)`; argument shapes, conventions ("Å" not "A") and an example are in its docstring. Don't hand-format a `.docx` or use `pandoc`. Restyle by editing the template's styles in Word; keep its body empty (it leaks into every report). For an embedded fit image, render with `scripts/plot_xy_matplotlib.py` (same flags as `plot_xy.py`, PNG/JPG) and pass `images=[("caption", "fit.png")]`.
 
 - `scripts/cif_to_str.py` — CIF → `str { }` with Wyckoff constraints; preferred over `cif1.exe` (see "Converting a CIF file to `str` format").
   ```
@@ -200,7 +220,7 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   ```
   Needs `results.txt` in the **cwd** with exact, case-sensitive headers `filename_reel`, `filename`, `r_wp`, `lam`, `Temperature`; a `.xyd` stem must equal its row's `filename_reel` exactly (unmatched → `WARNING`, `.xyy` written without metadata). Constants in the copied script: `delete_xyd` (default `True`, deletes even when metadata failed) and `write_background_subtracted` (default off; writes `data_background_subtracted/` in cwd). Multiprocessed — a whole batch at once is fine.
 
-- `scripts/peak_search.py` — numerical peak search (a scriptable substitute for TOPAS-GUI's Search Peaks). Optional Rachinger Ka2 strip (`--rachinger`) for the search pass only; prominence against local Poisson noise (`--sig-mult`, default 5); output columns `pos2th height localbkg area flank` — use AREA, not height, as `I` in `load xo I { }`. Reads text, or a Bruker `.raw` converted once through `tc.exe` (needs `TOPAS_DIR`; `load_pattern(path, timeout=)` bounds that run). Pass an absolute path: with a relative one the converted `_yobs.xy` is written next to the temporary .inp and the conversion reports failure. Method and thresholds: `references/29-indexing-workflow-conventions.md` and the script's docstring. Prints the peaks and writes them to `<pattern stem>_peaks.txt` next to the pattern (overwritten if it exists; `-o` names another file); the header gives the source pattern and, with `--wavelength`, the wavelength. `topasaid_plotter.py` overlays that file (Read or find peaks, `--peaks`), and its Find peaks button runs the same search on the pattern shown.
+- `scripts/peak_search.py` — numerical peak search (a scriptable substitute for TOPAS-GUI's Search Peaks). Optional Rachinger Ka2 strip (`--rachinger`) for the search pass only; prominence against local Poisson noise (`--sig-mult`, default 5); output columns `pos2th height localbkg area flank` — use AREA, not height, as `I` in `load xo I { }`. Reads text, or a Bruker `.raw` in Python (`read_pattern.py`); only a `.raw` that module cannot read is converted through `tc.exe` (needs `TOPAS_DIR`; `load_pattern(path, timeout=)` bounds that run; pass an absolute path, since with a relative one the converted `_yobs.xy` is written next to the temporary .inp and the conversion reports failure). Method and thresholds: `references/29-indexing-workflow-conventions.md` and the script's docstring. Prints the peaks and writes them to `<pattern stem>_peaks.txt` next to the pattern (overwritten if it exists; `-o` names another file); the header gives the source pattern and, with `--wavelength`, the wavelength. `topasaid_plotter.py` overlays that file (Read or find peaks, `--peaks`), and its Find peaks button runs the same search on the pattern shown.
   ```
   python scripts/peak_search.py yobs.xy [--rachinger] [--wavelength 1.5406] [-o other.txt]
   ```

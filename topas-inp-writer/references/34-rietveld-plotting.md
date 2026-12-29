@@ -16,9 +16,11 @@ plotter. When a control changes, update both.
   list files, settings files), `topasaid_plotter_ui.py` (panel widgets, dialogs, the panel
   list `PANELS`), the `RietApp` mixins `topasaid_plotter_page.py` (the layout: top bar, rail,
   panels, status area; the Open / import, Display, Rietveld phases and Style panels),
-  `topasaid_plotter_multi.py`, `topasaid_plotter_searchmatch.py`, `topasaid_plotter_save.py`
-  and `topasaid_plotter_session.py` (session zips), `topasaid_plotter_trends.py`,
-  `topasaid_plotter_figure.py` (everything drawn; no Dash), `topasaid_plotter_export.py`, and
+  `topasaid_plotter_multi.py`, `topasaid_plotter_searchmatch.py`, `topasaid_plotter_manipulate.py`,
+  `topasaid_plotter_save.py` and `topasaid_plotter_session.py` (session zips),
+  `topasaid_plotter_trends.py`, `topasaid_plotter_figure.py` (everything drawn; no Dash),
+  `pattern_ops.py` (shift, background, scale; no Dash, no Plotly), `entries_to_powder.py` (Search
+  match's Entry to powder: ticked entries as calculated `.xy` patterns), `topasaid_plotter_export.py`, and
   `topasaid_plotter_assets/` (the page's JavaScript and CSS, Bootstrap 5.3 and Bootstrap
   Icons, all served by Dash so the page works offline; the clientside callbacks are
   `dash_clientside.tplot.*` in `callbacks.js`). The widgets are dash-bootstrap-components
@@ -128,7 +130,7 @@ being edited, in a terminal.
   Open… with several: the Model list in the order given, the first shown, ◀ ▶ through the rest.
   Put the best fit first. `--list` describes only the first.
 - Other options: `--port`, `--no-browser`, `--settings FILE|none`, `--engine browser|matplotlib|kaleido`,
-  `--lib-dir DIR` (default `$TOPAS_SEARCH_LIB`, else `~/topasaid/pxrd_library`), `--wavelength Å` (plain data or sticks only),
+  `--lib-dir LIB` (the library file, full or compressed, or its folder; default: the one saved by Set as default, else `$TOPAS_SEARCH_LIB`, else `~/topasaid/pxrd_library`), `--wavelength Å` (plain data or sticks only),
   `--idle-exit MIN` (the server stops MIN minutes after its last browser tab closes; default 3,
   0 = never: use 0 when starting it for a user who may close and reopen the tab later).
 - Give all `--set` pairs after a single `--set`. If the flag is repeated, only the last one counts.
@@ -193,7 +195,10 @@ scales and colours, and "add to the Model list".
 
 The page: a top bar; an icon rail down the left; one side panel at a time beside it (a click
 on the active icon hides it), with the status area under it; the plot filling the rest; the
-manual beside the plot when the rail's Help icon is on.
+manual beside the plot when the rail's Help icon is on. The manual is in the page, split at its
+`<!-- panel: KEY -->` markers (`manual_sections()`: general sections 1–4, then one part per rail
+panel, ids `man_top` / `man_KEY`); opening Help scrolls to the open panel's part (`tplot.help`),
+or to the top from Open / import or with no panel open.
 
 - **Top bar:** the name (left out when narrow), "Models:" (or "File:" with one file) with
   |◀ ◀ Model ▶ ▶| (|◀ ▶|: first / last pattern of the pattern list, `show_first` /
@@ -201,14 +206,14 @@ manual beside the plot when the rail's Help icon is on.
   file), ✕ "Delete this" (`model_clear_one`: the pattern shown leaves the Model and pattern
   lists; the next is shown; the last one: as New), New (`model_clear`, the page icon: empties
   the Model list and the plot, the entries list, peak lists and search box, and opens Open /
-  import), and on the right "Views:" Single | Overlay | Waterfall | Surface | Trends (`view`;
+  import), and on the right the view tabs Single | Overlay | Waterfall | Surface | Trends (`view`;
   Overlay, Waterfall and Surface disabled with one pattern). New and any open that replaces the
   list also forget the pattern list's ticks, scales, colours and deletions (kept by file path,
   they would come back on files of the same name); New also resets the zoom, the X/Y range
   boxes and `mp_offset` / `mp_xoffset` to the defaults.
 - **Rail and panels** (`PANELS` in `topasaid_plotter_ui.py`): Open / import, Display,
   Multiple patterns (4e), Peak search (4b), Search match (4a), Rietveld phases, Trends (4d),
-  Save / Export; lower down Run Rietveld (4c) and Style settings; then the light / dark switch
+  Save / Export; lower down Rietveld set up (4c) and Style settings; then the light / dark switch
   and Help. The active icon has a bar on its left and a faint line above and below it
   (`.rp-rail-btn.active`). Start: Display, or Open / import with no file, or the panel saved
   in a session.
@@ -234,7 +239,7 @@ axis tick marks.
 | X axis | native (2θ/TOF), d, Q (λ or TOF constants fitted from the reflection lists) |
 | Y scale | linear, sqrt (signed), log |
 | Observed | points, crosses, line, off |
-| Background | include, or subtract from obs/calc/contributions. A plain pattern's background is estimated (`bkg_est`): `asls` (default; asymmetric least squares, `bkg_width` 4° = the shortest wiggle it follows, `bkg_p` 0.01 = how far under the data) or `rolling` (10th percentile in 2°, as the peak search). Tick bkg to see it. The library scoring uses its own |
+| Background (in Manipulate pattern) | include, or subtract from obs/calc/contributions. A plain pattern's background is estimated (`bkg_est`): `asls` (default; asymmetric least squares, `bkg_width` 4° = the shortest wiggle it follows, `bkg_p` 0.01 = how far under the data) or `rolling` (10th percentile in 2°, as the peak search). Tick bkg to see it. The library scoring uses its own |
 | Plot options | calc, diff, bkg, legend, ob/ca/di in legend (listed above the phases), pie, Rwp/GoF, formula subscripts, cumulative χ² |
 | hkl ticks (Style) | lane per phase or one lane, for refined phases and PXRD library entries alike (the two never share a lane); hkl tick height, diff height (multipliers); hkl tick and stick widths (pt) |
 | Stick height (Rietveld phases, under Show; `stick_mode`; greyed unless sticks are shown) | `peak top` (default): top of the phase's calculated profile within ±3 points of Xo, so overlapping reflections share one height. `I_after_scale_pks`: proportional to each reflection's integrated intensity, scaled per phase so its strongest stick equals its strongest calculated peak (scale fixed over the whole pattern, not the view). Integrated intensity favours broad high-angle peaks relative to peak top |
@@ -271,14 +276,15 @@ It is a viewer for checking entries by eye, not a search-match program.
   below).
 - Sticks rise from the refinement background, from `peak_search`'s rolling background on plain
   data, or from zero.
-- The Search match panel, in four numbered steps: 1 Library (the folder box, Select database,
+- The Search Match and Entries panel has three pull-down groups, closed when the page opens: Search match, Entry
+  display options, Entry to powder. Search match, in four numbered steps: 1 Library (the library-file box, Select database,
   Set as default; below; the panel's first showing starts `plot_library.warm_library` in a
   thread, once per folder, `lib_warm`: catalogue, compositions and organic ids cached so the
   first search is quick, ~15 s cold otherwise; nothing is loaded at start-up), 2 Set search chemistry (the search box, whose hover lists the forms
   below; exclude organics; the matches list), 3 Add or score the chemistry matches (Add selected, Add all,
-  Score+add, More rounds; List best, Rounds; quick search), 4 View/select entries (◀ position ▶, Tick all,
+  Score+add, More rounds; List best, Rounds), 4 View/select entries (◀ position ▶, Tick all,
   Untick all, Delete unticked, Clear entries, Invert selection, Auto colours, Score entries, Clear scores, Delete
-  look-alikes, the rows), then Draw entries (show the entries, Highlighted, Min rel. I, Draw
+  look-alikes, the rows), then Entry display options (show the entries, Highlighted, Min rel. I, Draw
   entries as, Stick lines).
 - Step 2 searches the library (`pxrd_library.sqlite`) by id, formula
   (`Al2O3`: same composition), name or space group, by element symbols (`Ca F`: entries
@@ -287,7 +293,17 @@ It is a viewer for checking entries by eye, not a search-match program.
   made of exactly these elements, all of them: CaF2, not Ca, F or Ca5(PO4)3F) or by wildcards
   `*` and `?` (any characters, one character; case ignored) against the whole id, formula,
   space group, name or label: `icsd_1*`, `*fluorite*`, `La?O3` (La2O3, LaVO3); `*` alone lists
-  every entry. Several searches separated by `;`
+  every entry. Chemistry parts separated by spaces must all hold (`plot_library.parse_chemistry`,
+  one home for the plotter and topas-search-match's `scoring.py --chemistry`): also `!Pb` /
+  `not Pb` (no Pb), `n<=3` / `nelements<=3` (`<`, `=`, `>=`, `>`: number of elements), element
+  groups `[TM]` `[Ln]` `[RE]` `[An]` `[AM]` `[AE]` `[Hal]` `[Ch]` `[PGM]` (`ELEMENT_GROUPS`, any
+  case) wherever an element may stand, and `*` in a system or exact set (`Ba-Ti-*`: one other
+  element each). Evaluated on element bit masks (`chemistry_mask`; the full library's from its
+  formulas, `_element_masks`, cached and filled by `warm_library`). A query that does not parse
+  as chemistry is a text or wildcard search, as before. The hover is `CHEMISTRY_HELP`. The
+  **n ≤** box (`lib_nmax`, a number box beside the search box, blank at the start, cleared by
+  New with the search, clientside `tplot.clear_value`) passes `max_elements` to
+  `search_library` for the search and Score+add, every `;` part. Several searches separated by `;`
   (`Al-O; Zn-O; CaF2`) give all their matches together. The search runs half a second after
   typing stops; the line above the matches says "looking for chemistry matches (n s)…" at once
   (clientside `tplot.searching`, a 1 s timer on its `.rp-secs`), then "N found: tick the ones to
@@ -295,9 +311,9 @@ It is a viewer for checking entries by eye, not a search-match program.
   list (`lib_match_rows`, rows `{type: lib_hit}`, the first `LIB_MAX_ROWS` = 200, about 6 rows
   high); those already in the entries list are greyed "listed" (redrawn when `lib_ids` changes,
   without searching again). Step 3: "Add selected" adds the ticked matches, "Add all" every
-  match listed; the four buttons sit in two equal columns.
+  match listed (more than 200 found: it asks first, `lib_add_ask`, then adds the first 200); the four buttons sit in two equal columns.
 - Show and clear: a row is drawn while ticked or highlighted; "show the entries" (`lib_show`,
-  under Draw entries) draws or hides every row (library entries, stick files, peak lists).
+  under Entry display options) draws or hides every row (library entries, stick files, peak lists).
   "Clear entries" (step 4: removes the library entries and stick files, keeping the peak lists;
   the library itself is not changed) and "Clear peaks" (Peak search: removes the peak lists
   from the list; their files are kept). The peak lists are rows of the same entries list; there
@@ -345,7 +361,11 @@ It is a viewer for checking entries by eye, not a search-match program.
   removes the scores (the order and ticks stay) and **Delete look-alikes** keeps the best entry
   of each group the screen found (same structure and lines, "alternative" in the hover) and
   removes the rest, except ticked ones. Stick and peak files are not
-  scored; a pattern at another wavelength than the library's is refused.
+  scored; a pattern at another wavelength than the library's is refused. The status line ends
+  with the screen's first warning (`plot_search_match`: `rep["warnings"][0]`), e.g. more than
+  `MAIN_MISSING_FRACTION` (40%) of the peak area unexplained: "a main phase is probably not
+  among the entries scored" (SM14; a screen of given entries gets no analogue search or cubic
+  index; not after Stop after this round).
 - **Score+add** (step 3, under "Add selected" / "Add all", same condition; all greyed out until
   there is a search): Find peaks with the threshold under "Peak search", then score the ticked
   matches (none ticked: every match of the search, also past the list's 200; "exclude organics"
@@ -371,13 +391,14 @@ It is a viewer for checking entries by eye, not a search-match program.
   D, in the formula: the library's `organic` column where it has one, else the formula;
   `plot_library.organic_ids`, cached), so Add all and Score+add do too; changing the tick
   redraws the list without searching again. Score+add says how many in the status area. Score entries scores the list as it is.
-- **quick search** (`lib_quick`, a tick box under List best and Rounds, off by default; not a saved
-  setting; hidden without topas-search-match): Score+add and Score entries run the screen's
-  quick mode (`scoring.screen(quick=True)`, passed by `ScoreJob(quick=)` → `score_entries`;
-  More rounds reuses the last run's setting, kept in `last_run`). For whole-database searches:
-  4–12× faster on 70,000 entries, the same round 1–3 picks on the 5 patterns tested, the
-  wide-cell pass sometimes weaker; no difference below ~1000 entries. The status line ends
-  "(quick search)". Hover: "less accurate but much faster if searching the whole database".
+- **Quick search, chosen by size** (`QUICK_MIN` = 5,000 in `topasaid_plotter_searchmatch.py`;
+  no control): Score+add and Score entries run the screen's quick mode
+  (`scoring.screen(quick=True)`, passed by `ScoreJob(quick=)` → `score_entries`) when they score
+  more than `QUICK_MIN` library entries (peak lists and tick files not counted); More rounds
+  reuses the last run's choice (`last_run`). Why the size: quick and exact give the same picks
+  at 2,000–80,000 entries; exact is as fast below about 5,000, and quick is 1.3–1.9× faster at
+  20,000 and 2.5–4× at 80,000 (26 Dec 2026; the same as `QUICK_AUTO` on the command line, SM12a).
+  The status line ends "(quick search)".
 - The list shows at most 200 rows (a note gives the number not shown); ◀ ▶ still step through
   every entry, and Delete unticked works on all of them.
 - Own scale: an entry whose id is in a refined phase's `phase_name` is scaled to that phase's
@@ -388,8 +409,9 @@ It is a viewer for checking entries by eye, not a search-match program.
   (anomalous dispersion makes the intensities approximate).
 - Settings `lib_ids`, `lib_min_rel`, `lib_dir`, `lib_show`, `lib_mode`, `lib_dash`,
   `lib_on`, `lib_scale`, `lib_color`, `lib_pos` are saved per file, never in the user
-  defaults. **Select database** (step 1, under the library folder box) picks `pxrd_library.sqlite` and
-  puts its folder in the box; **Set as default** stores that folder as `lib_dir_default` in
+  defaults. **Select database** (step 1, under the library box) picks the library file, full
+  (`pxrd_library.sqlite`) or compressed, and puts its path in the box (a folder also works);
+  **Set as default** stores it as `lib_dir_default` in
   `~/.topas_rplot_defaults.json` (kept by Save as my defaults). A blank box means: that default,
   else `$TOPAS_SEARCH_LIB`, else `~/topasaid/pxrd_library` (`plot_library.lib_dir_of`). With no .inp, settings go next to the data file, or to `library_sticks_rplot.json` in
   the current folder for sticks only.
@@ -411,6 +433,8 @@ Find peaks add them ticked (`lib_add` with `tick`); Score+add adds its list unti
 - "Find peaks" runs `peak_search.py` (its defaults; threshold σ in the box beside it, default 5)
   on the Yobs of the pattern shown, writes `<stem>_peaks.txt` next to the pattern's file
   (`.riet`, `.xy` …; an older one is overwritten) and adds it ticked, as the highlighted entry.
+  Found on a shifted pattern (Manipulate), the file's positions are the shifted ones and a
+  `# shift` header line says so; the sticks follow later changes of that shift.
 - "label peak positions" (`pk_labels`, default on; a saved setting): each peak list's positions,
   in the x axis's units, written vertically at the top of its sticks (above the highest of the
   stick, Yobs and Ycalc near it) in the list's colour, single view only. Strongest first, a label
@@ -424,13 +448,28 @@ Find peaks add them ticked (`lib_add` with `tick`); Score+add adds its list unti
   scale × the box).
 - Hover: position, d (when known) and height or I.
 
-## 4c. Run Rietveld
+**Manipulate pattern** (`scripts/topasaid_plotter_manipulate.py`, its maths in `pattern_ops.py`; server state `manip`, not settings,
+except `mn_geom` bb | cap and `mn_radius`): per pattern, a shift by `zero` (constant) or sample `height`
+(bb 2h·cosθ/R, cap h·cos2θ/R; positive moves peaks right), subtract and scale; Align ticked to the
+one shown (whole-pattern match); the move button beside the ruler drags the same values. The panel also
+holds, under All patterns, `mp_norm`, `bkg_mode` and `bkg_est`: settings for every pattern, which Apply
+to and Reset do not change. The shifted data feed the plot, peak search, scoring and Write
+patterns as shown; Rietveld set up uses the original file. Sessions keep it.
+
+## 4c. Rietveld set up
 
 "Write Rietveld job" writes `<data stem>_rietveld_job.json` next to the opened file: a job for
 `/topasaid-build` (Rietveld, quantitative rules, `create_and_run`) of the pattern shown with the
 ticked library entries' CIFs (stick and peak files cannot be refined). The panel shows the
 command to paste into Claude, `/topasaid-build "<job>"`, with a copy button: the plotter
-writes the job, Claude builds and runs the refinement.
+writes the job, Claude builds and runs the refinement. **Run in Claude** (`rr_run`, beside the
+command) starts that command in a new Claude Code session in its own console, as the wizard
+does (`topasaid_wizard.launch_claude`, imported when pressed: it loads tkinter; Windows only;
+the job last written, `self.rr_job`; refused when its file is gone). The session has no
+context from any other and asks its own permissions; tc.exe is single-instance, so the hover
+says to let one job finish first. The plotter then looks for the job's fit (`<base>.riet` of the job's `out`,
+beside it or in `plot\`, written since) and opens it when TOPAS first writes it; auto-reload follows the later
+runs. With another file shown meanwhile it only joins the Model list.
 
 - Instrument: from `scripts/instrument_descriptions.toml`; the default is the one
   topas-search-match is set up for (`$TOPAS_SEARCH_INSTRUMENT`, else its `instrument.toml`).
@@ -455,8 +494,10 @@ position, a heading with no data dropped). Per plot: X (`tr_x_i`; shared from pl
 ## 4e. Several patterns
 
 With two or more patterns (several files opened, a folder, several `xdd`, a multi-range `.raw`)
-Views: offers `view` = single | overlay | waterfall | surface (2D map, one row per ticked
-pattern, colour = intensity) | trends (4d). The Multiple patterns panel: one row per pattern (tick,
+the view tabs offer `view` = single | overlay | waterfall | surface (2D map, one row per ticked
+pattern, colour = intensity) | trends (4d). Right-click a tab, Open link in new tab: that view as a page of its own (`_tplot/view/<view>`;
+zoom and hover, no panels; drawn again with the current settings when gone back to, or by F5). The Multiple patterns panel, in three
+pull-down groups closed when the page opens (Select patterns, Display choices, Series order) (**Tick names** ticks by name, `*` and `?` as wildcards): one row per pattern (tick,
 colour box, name, scale factor, ✕ = remove it, or every selected row, from this list and the
 Model list), Tick all / "Tick 1 in" n (`mp_nth`, default 2: the first row and every nth after
 it ticked and those between unticked, over the whole list, or only within the selection when

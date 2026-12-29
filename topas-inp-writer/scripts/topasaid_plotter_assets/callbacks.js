@@ -4,6 +4,21 @@
 // Registered as ClientsideFunction('tplot', <name>) in topasaid_plotter.py.
 window.dash_clientside = Object.assign({}, window.dash_clientside);
 window.dash_clientside.tplot = {
+  // The colours of the lists' rows, one value for all of them: rows.js paints the colour boxes.
+  row_colours: function (c) {
+    window._rpColours = c || {};
+    if (window._rpPaint) { window._rpPaint(); }
+    return window.dash_clientside.no_update;
+  },
+  // Grey out the controls that do nothing in the view drawn (their wrappers: ui.py's _dim).
+  dim: function (state) {
+    var on = (state && state.on) || {};
+    document.querySelectorAll('[id*=\'"type":"dim"\']').forEach(function (el) {
+      var o = on[JSON.parse(el.id).key.split(':')[0]] === false ? '0.45' : '';
+      if (el.style.opacity !== o) { el.style.opacity = o; }
+    });
+    return window.dash_clientside.no_update;
+  },
   // The cursor readout above the plot, all in the browser (no server call per mouse move): the
   // x under the mouse in 2θ, d and Q (from the axis shown and the wavelength); two clicks measure
   // the difference (single view: plain clicks; every view: clicks with the ruler on, or Alt-clicks),
@@ -229,6 +244,9 @@ window.dash_clientside.tplot = {
     var view = args[args.length - 3], to = {overlay: 'multi', waterfall: 'multi', surface: 'multi', trends: 'trends'};
     if (trig === 'model_clear') { active = 'files'; open = true; }      // New: start again from Open / import
     else if (trig === 'view') {                                // the user picked a view: its panel, if one is shown
+      // the clusters' tree (Trends) and the overlays it leads to are worked from their own panel
+      var tree = document.querySelector('#nmf_trends input:checked');
+      if (active === 'nmf' && tree && tree.value === 'tree') { return window.dash_clientside.no_update; }
       if (!open || !to[view] || keys.indexOf(to[view]) < 0) { return window.dash_clientside.no_update; }
       active = to[view];
     } else if (k === 'status') { open = true; }           // the status icon: the last panel again
@@ -242,9 +260,22 @@ window.dash_clientside.tplot = {
   },
 
   // The manual beside the plot: the rail's Help icon shows or hides it, its Close button hides it.
-  help: function(_n, _c, style) {
+  // Shown, it opens at the section of the panel showing (its part, id man_<key>: the manual's
+  // '<!-- panel: key -->' marks); at the top for Open / import, with no panel showing, or for a
+  // panel the manual has no part for. Only when opened: switching panels later leaves it be.
+  help: function(_n, _c, style, ps) {
     var show = window.dash_clientside.callback_context.triggered_id === 'rail_help'
                && (style || {}).display === 'none';
+    if (show) {
+      var key = ps && ps.open && ps.active !== 'files' ? ps.active : null;
+      setTimeout(function() {            // after Dash has shown the pane
+        var pane = document.getElementById('help_panel');
+        var part = key && document.getElementById('man_' + key);
+        if (!pane) return;
+        if (part) part.scrollIntoView({block: 'start'});
+        else pane.scrollTop = 0;
+      }, 60);
+    }
     return [show ? {} : {display: 'none'}, 'rp-rail-btn' + (show ? ' active' : '')];
   },
 
@@ -270,6 +301,23 @@ window.dash_clientside.tplot = {
   // Display: the AsLS boxes grey out when the background model is rolling (they do nothing then).
   asls_dim: function(est) { return est === 'rolling' ? 'rp-off' : ''; },
 
+  // Style settings' pull-down headings: a dot on each group with a setting that is not the preset's
+  // (or, for those no preset has, the default).
+  fold_dots: function() {
+    var a = Array.prototype.slice.call(arguments), base = a.pop(), ps = base.presets[a.pop()] || {}, i = 0;
+    var same = function (v, w) {
+      if (v === null || v === undefined || (Array.isArray(v) && !v.length)) { v = ''; }
+      if (typeof w === 'boolean') { return !!v === w; }
+      if (typeof w === 'number') { return v !== '' && Math.abs(v - w) < 1e-9; }
+      return String(v).toLowerCase() === String(w === null ? '' : w).toLowerCase();
+    };
+    return base.groups.map(function (g) {
+      var all = true;
+      g.forEach(function (k) { if (!same(a[i++], k in ps ? ps[k] : base.defaults[k])) { all = false; } });
+      return all ? {display: 'none'} : {};
+    });
+  },
+
   // Search match step 2: what the matches line says the moment the chemistry changes, with the
   // seconds counting up (a timer here, no server call; it stops when the server's answer, the
   // number found, replaces the line and its .rp-secs).
@@ -287,8 +335,18 @@ window.dash_clientside.tplot = {
             ')…'];
   },
 
+  // Score+add, Score entries, More rounds: the job box at once. The server's start callback waits
+  // for a library search that is still going on (it reads the search's rows), which took 4-6 s.
+  // lib_job_tick then takes the box over (or hides it, when the server refuses the run).
+  score_box: function(a, b, c) {
+    return (a || b || c) ? [{}, 'Scoring: starting…', 0] : [window.dash_clientside.no_update,
+      window.dash_clientside.no_update, window.dash_clientside.no_update];
+  },
+
   // New (model_clear) empties the Search match chemistry box too.
   clear_text: function() { return ''; },
+  // ... and blanks its n ≤ box (a number box: null, not '').
+  clear_value: function() { return null; },
 
   // A session opened (session_reload set): the page reloads, so its layout shows the session.
   reload_page: function(t) {

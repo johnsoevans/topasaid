@@ -15,6 +15,7 @@ MIT licence ([LICENSE](LICENSE)); third-party copyright in [NOTICE](NOTICE).
   ([SKILL.md](topas-search-match/SKILL.md)). It imports topas-inp-writer's scripts from the
   folder next to it, so the two skills must be installed side by side.
 - `commands/`: the `/topasaid-wizard` and `/topasaid-build` slash commands.
+- `database/`: the list of PXRD databases the plotter can download; not in the zip.
 - `VERSION`: the bundle's version (one version for everything). Changing it releases.
 - `CHANGELOG.md`: one entry per version; the top entry becomes the release notes.
 - `.github/workflows/release.yml` and `.github/release-exclude.txt`: the release build.

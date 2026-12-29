@@ -153,11 +153,12 @@ CELL_LINE = re.compile(r"^(\s*)(a|b|c)(\s+@?\s*)([-\d.eE+]+)(.*)$")
 
 
 def seed_cell(line, seed):
-    """Scale a refined a / b / c line by the seed (fractions: a and b by seed['a'], c by seed['c'])."""
+    """Scale a refined a / b / c line by the seed (fractions: a by seed['a'], b by seed['b'] when
+    given, else seed['a'], c by seed['c'])."""
     m = CELL_LINE.match(line)
     if not m:
         return line
-    f = seed["c"] if m.group(2) == "c" else seed["a"]
+    f = seed["c"] if m.group(2) == "c" else seed.get("b", seed["a"]) if m.group(2) == "b" else seed["a"]
     return f"{m.group(1)}{m.group(2)}{m.group(3)}{float(m.group(4)) * (1 + f):.5f}{m.group(5)}"
 
 

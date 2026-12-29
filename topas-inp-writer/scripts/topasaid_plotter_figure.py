@@ -4,23 +4,23 @@
 - The settings every plot reads: DEFAULTS (one entry per panel control, with its meaning) and
   the style PRESETS; setting() and is_on() read them.
 - The colours, and text helpers (chemical formula subscripts, value(esd)).
-- The background of plain data files (AsLS or rolling) and Write patterns as shown (write_shown).
 - FigureBuilder: one pattern with its fit, difference, phases, hkl ticks, PXRD library entries,
   peak lists and wt% pie (build_figure).
 - MultiFigureBuilder: several patterns as an overlay, a waterfall or a surface (2D map)
   (build_multi_figure); screen_points thins each curve to what the screen can show. The Trends
   grid (topasaid_plotter_trends.TrendsFigure) builds on it.
 
+The maths on a pattern (background, shift, scale) is in pattern_ops.py.
 Import from here, not from topasaid_plotter.py, to avoid loading Dash."""
 import math
 import os
 import re
-import time
 
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from pattern_ops import BKG_P, BKG_WIDTH, conv_x, scaled, set_bkg_estimate
 from read_riet import fnum
 from plot_library import ELEMENTS, LIB_MIN_FRAC, lib_shown, lib_specs
 
@@ -93,8 +93,10 @@ DEFAULTS = dict(
     bkg_est="asls",          # background of a plain pattern (a fit has TOPAS's refined one): asls
                              # (asymmetric least squares, stays under the peaks) | rolling (10th
                              # percentile in a 2° window, as the peak search uses)
-    bkg_width=4.0,           # AsLS smoothness: the shortest wiggle (degrees of x) it can follow
-    bkg_p=0.01,              # AsLS asymmetry: weight of points above the curve (smaller = lower)
+    bkg_width=BKG_WIDTH,     # AsLS smoothness: the shortest wiggle (degrees of x) it can follow
+    bkg_p=BKG_P,             # AsLS asymmetry: weight of points above the curve (smaller = lower)
+    mn_geom="bb",            # Manipulate's sample height: bb (Bragg-Brentano) | cap (capillary)
+    mn_radius=217.5,         # ... and the goniometer radius in mm (Bruker D8: 217.5, some 280)
     tick_h=1.0,              # reflection-tick lane height (multiplier)
     diff_h=1.0,              # difference panel height (multiplier)
     tick_layout="lanes",     # hkl ticks: lanes (one per phase or library entry) | single (one lane for
@@ -129,7 +131,7 @@ DEFAULTS = dict(
     title_file=True,         # a blank Title shows the name of the file plotted (no extension)
     lib_ids="",              # library entry ids or stick-file paths, one per line
     lib_min_rel=1.0,         # library sticks below this % of the strongest are not drawn/exported
-    lib_dir="",              # library folder (blank = $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)
+    lib_dir="",              # the library: its file, full or compressed, or folder (blank = the default, else $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)
     lib_show=True,           # draw the library entries and stick files (Search match)
     pk_labels=True,          # write each peak list's positions at the top of its sticks
     lib_mode="sticks",       # sticks (main panel) | lanes (hkl tick lanes) | both
@@ -427,103 +429,8 @@ def segments(x, y0, y1):
 
 
 # --------------------------------------------------------------------------
-# Background of plain patterns, and writing data as shown
-# --------------------------------------------------------------------------
-def asls_background(x, y, width_deg, p=0.01, niter=10):
-    """Asymmetric least squares background (Eilers & Boelens 2005; as in nmf_powder.py): a smooth
-    curve z minimising sum w (y - z)^2 + lam sum (second difference of z)^2, re-weighted niter times
-    with w = p above the curve and 1 - p below, so it settles under the peaks. lam comes from
-    width_deg, the shortest period the curve can follow (half-power of the smoother):
-    lam = (width / step / 2pi)^4, so one setting behaves the same at any step size
-    (nmf_powder's lam = 1e6 is a period of ~200 points)."""
-    from scipy import sparse
-    from scipy.sparse.linalg import spsolve
-    y = np.asarray(y, dtype=float)
-    n = len(y)
-    if n < 5:
-        return y.copy()
-    step = float(np.median(np.abs(np.diff(x)))) or 1.0
-    lam = (max(width_deg / step, 3.0) / (2 * np.pi)) ** 4
-    D = sparse.diags([1.0, -2.0, 1.0], [0, -1, -2], shape=(n, n - 2), format="csc")
-    P = (lam * (D @ D.T)).tocsc()
-    yy = np.nan_to_num(y)
-    w = np.ones(n)
-    z = yy
-    for _ in range(niter):
-        z = spsolve((sparse.diags(w, 0, format="csc") + P).tocsc(), w * yy)
-        w = np.where(yy > z, p, 1.0 - p)
-    return z
-
-
-def set_bkg_estimate(pat, st):
-    """A plain pattern's background (pat.bkg) as bkg_est asks: AsLS (cached per smoothness and p)
-    or the rolling percentile it was read with. A fit keeps TOPAS's refined background."""
-    if not getattr(pat, "has_obs", False) or getattr(pat, "has_calc", False) or pat.yobs is None:
-        return
-    if not hasattr(pat, "_bkg_roll"):
-        pat._bkg_roll = pat.bkg
-    if st.get("bkg_est", "asls") != "asls":
-        pat.bkg = pat._bkg_roll
-        return
-    width, p = setting(st, "bkg_width"), setting(st, "bkg_p")
-    p = min(max(p, 1e-4), 0.5)
-    cache = pat.__dict__.setdefault("_bkg_asls", {})
-    key = (round(width, 4), round(p, 5))
-    if key not in cache:
-        cache[key] = asls_background(pat.x, pat.yobs, width, p)
-    pat.bkg = cache[key]
-
-
-def bkg_text(pat, st):
-    """How pat's background was made, for file headers."""
-    if getattr(pat, "has_calc", False):
-        return "TOPAS refined background (Ycalc - phases)"
-    if st.get("bkg_est", "asls") == "asls":
-        return f"AsLS, smoothness {setting(st, 'bkg_width'):g} deg, p {setting(st, 'bkg_p'):g}"
-    return "rolling 10th percentile, 2 deg window"
-
-
-def write_shown(path, pat, st, factor=1.0, unit="native", note=""):
-    """Write pat as shown to path (.xye: x y esd; header lines start with ', a TOPAS comment):
-    Yobs minus the background when bkg_mode is subtract, times factor (normalisation x row scale);
-    esd from the weighting (1/sqrt(w)) times the same factor. x native, or d / Q (unit)."""
-    set_bkg_estimate(pat, st)
-    y = np.asarray(pat.yobs, dtype=float)
-    w = np.asarray(pat.w, dtype=float)
-    esd = np.where(w > 0, 1.0 / np.sqrt(np.where(w > 0, w, 1.0)), np.sqrt(np.maximum(y, 1.0)))
-    lines = [f"' Written by topasaid_plotter.py, Write patterns as shown, {time.strftime('%Y-%m-%d %H:%M')}",
-             f"' source: {pat.file or ''}" + (f" ({pat.name})" if pat.name and pat.file and pat.name not in str(pat.file) else "")]
-    if st.get("bkg_mode") == "subtract":
-        y = y - pat.bkg
-        lines.append(f"' background subtracted: {bkg_text(pat, st)}")
-    else:
-        lines.append("' background not subtracted")
-    if factor != 1.0:
-        lines.append(f"' intensities and esds multiplied by {factor:.6g}" + (f" ({note})" if note else ""))
-    x = conv_x(pat, pat.x, unit) if unit != "native" else np.asarray(pat.x, dtype=float)
-    o = np.argsort(x)
-    xname = {"d": "d (A)", "Q": "Q (1/A)"}.get(unit) or {"2theta": "2theta (deg)", "tof": "TOF (us)"}.get(pat.axis, "x")
-    lines.append(f"' columns: {xname}  intensity  esd")
-    data = np.column_stack([x[o], (y * factor)[o], (esd * factor)[o]])
-    data = data[np.isfinite(data).all(axis=1)]
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
-        np.savetxt(fh, data, fmt="%.6f %.6g %.6g")
-    return len(data)
-
-
-# --------------------------------------------------------------------------
 # What both figures share
 # --------------------------------------------------------------------------
-def conv_x(pat, x, unit):
-    """Native x of pat -> the x units shown (native, d or Q)."""
-    if unit == "d":
-        return pat.x_to_d(x)
-    if unit == "Q":
-        return 2 * np.pi / pat.x_to_d(x)
-    return np.asarray(x, dtype=float)
-
-
 def screen_points(X, y, xr, bins):
     """Indices of the points to draw: those in the x range xr (and one beyond each end, so the line
     reaches the frame), reduced to the lowest and highest point of each of `bins` equal x columns
@@ -544,6 +451,10 @@ def screen_points(X, y, xr, bins):
     edge = bs[1:] != bs[:-1]
     keep = np.concatenate([order[np.r_[True, edge]], order[np.r_[edge, True]], [0, idx.size - 1]])
     return idx[np.unique(keep)]
+
+
+STICK_NEAR = 0.08        # deg 2θ: a library stick's peak is looked for this near its matched place ...
+STICK_REACH = 0.2        # ... or this near the stick, for an entry that was not scored
 
 
 class PlotBase:
@@ -670,8 +581,12 @@ class FigureBuilder(PlotBase):
 
     def __init__(self, ds, st, thin=True):
         self.pat = pat = ds.pattern(st)
+        # Manipulate's subtract and scale (Manipulate.mn_view); the shift is in the pattern already
+        self.y_sub, self.y_fac = st.get("_sub", 0.0), st.get("_fac", 1.0)
         super().__init__(st, "native" if pat.axis == "other" else st.get("xunit", "native"), thin)
         set_bkg_estimate(pat, st)
+        self.raw, self.pat = pat, scaled(pat, self.y_sub, self.y_fac)
+        pat = self.pat
         self.show = set(st.get("show") or [])
         # the entries list's ticked rows and its highlighted one (peak lists too); 'show the entries'
         # hides them all
@@ -728,6 +643,26 @@ class FigureBuilder(PlotBase):
         j = np.searchsorted(self.pat.x, xo)
         return np.array([y[max(k - 3, 0):k + 4].max() for k in j]) if len(j) else np.zeros(0)
 
+    def _matched_top(self, lp, j):
+        """Observed height (above background) of the peak that stick j of library entry lp matches.
+        The stick stands at the library's position, but the sample's peak can be off it (another
+        cell, sample height): with Score's cell scale and displacement for the entry, the highest
+        point within STICK_NEAR of where Score matched it, else within STICK_REACH of the stick."""
+        pat = self.pat
+        x0, reach = float(lp.xo[j]), None
+        if pat.axis == "2theta" and pat.lam:
+            reach, fit = STICK_REACH, (self.st.get("lib_fit") or {}).get(lp.spec)
+            s = pat.lam / (2 * lp.d[j] * (1 + fit[0])) if fit else 2.0
+            if s < 1:
+                t = np.degrees(np.arcsin(s))
+                x0, reach = 2 * t + fit[1] * math.cos(math.radians(t)), STICK_NEAR
+        net = pat.yobs - pat.bkg
+        if reach is None:                           # not 2θ: the points at the stick
+            top = self._peak_top(net, np.array([x0]))
+            return float(top[0]) if top.size else 0.0
+        a, b = np.searchsorted(pat.x, [x0 - reach, x0 + reach])
+        return float(net[a:b].max()) if b > a else 0.0
+
     def _peak_max(self, ph):
         """Strongest calculated peak of refined phase ph (peak tops at its reflections inside
         the pattern), or None. Used by stick_mode "intensity" and by linked library phases."""
@@ -738,7 +673,7 @@ class FigureBuilder(PlotBase):
     def _lib_scales(self):
         """One scale per library phase over the whole pattern (zooming does not rescale):
         linked refined phase -> its strongest calculated peak; observed data -> observed height
-        above background at the phase's own strongest stick, but at least LIB_MIN_FRAC of the
+        above background of the peak its strongest stick matches (_matched_top), but at least LIB_MIN_FRAC of the
         strongest observed peak (an entry that does not match still shows); no data ->
         strongest = 100. A ticked entry's scale is then multiplied by its lib_scale factor.
         (The unticked current entry is drawn by _browse_sticks, scaled to the view.)"""
@@ -747,12 +682,13 @@ class FigureBuilder(PlotBase):
         for lp in self.lib:
             lp.linked = link_phase(lp, pat.phases) if pat.has_calc else None
             lp.scale = None
-            own = getattr(lp, "peaks", False) and lp.match_own(pat)
+            own = getattr(lp, "peaks", False) and lp.match_own(self.raw)
             pm = self._peak_max(lp.linked) if lp.linked is not None and not own else None
             if own:
                 # peaks found in this pattern: each stick reaches its observed height
                 lp.own, lp.browse, lp.linked = True, False, None
-                lp.I = np.where(lp.I > 0, np.clip(lp.height - np.interp(lp.xo, pat.x, pat.bkg), 0.0, None), 0.0)
+                height = (lp.height - self.y_sub) * self.y_fac
+                lp.I = np.where(lp.I > 0, np.clip(height - np.interp(lp.xo, pat.x, pat.bkg), 0.0, None), 0.0)
                 mx = lp.I.max() if lp.I.size else 0.0
                 lp.rel = 100 * lp.I / mx if mx > 0 else np.zeros_like(lp.I)
                 lp.scale = 1.0 if mx > 0 else None
@@ -760,8 +696,7 @@ class FigureBuilder(PlotBase):
                 lp.scale = pm / lp.I.max()
             elif pat.has_obs and lp.I.max() > 0:
                 j = int(np.argmax(lp.I))
-                net = self._peak_top(pat.yobs - pat.bkg, lp.xo[j:j + 1])
-                h = float(net[0]) if net.size else 0.0
+                h = self._matched_top(lp, j)
                 lp.scale = max(h, LIB_MIN_FRAC * max(float(np.max(pat.yobs - pat.bkg)), 1.0)) / lp.I[j]
             elif lp.I.max() > 0:
                 lp.scale = 100.0 / lp.I.max()
@@ -812,13 +747,16 @@ class FigureBuilder(PlotBase):
         dline = f"<br>d %{{{d}:.5f}} Å" if d else ""
         return f"{label}<br>{self.hov_x} %{{x:.4f}}{dline}<br>{value}<extra></extra>"
 
-    def add(self, row=1, **kw):
+    def add(self, row=1, fit=False, **kw):
         """Add a plotted (non-legend) scatter trace. A line over the whole pattern (x is self.X) is
         cut to the points the screen can show (screen_points; its customdata too) unless thin is
-        off; markers (Observed points / crosses) and sticks keep every point."""
-        if self.bins and kw.get("x") is self.X and kw.get("mode") == "lines":
+        off; markers (Observed points / crosses) and sticks keep every point. fit: a calculated
+        curve, drawn only over the points fitted (pat.fit_span, if the pattern has one)."""
+        span = getattr(self.pat, "fit_span", None) if fit else None
+        if kw.get("x") is self.X and kw.get("mode") == "lines" and (self.bins or span):
             y = np.asarray(kw["y"], dtype=float)
-            k = screen_points(self.X, y, self.xr, self.bins)
+            a, b = span or (0, len(y))
+            k = a + (screen_points(self.X[a:b], y[a:b], self.xr, self.bins) if self.bins else np.arange(b - a))
             kw["x"], kw["y"] = self.X[k], y[k]
             if kw.get("customdata") is not None:
                 kw["customdata"] = np.asarray(kw["customdata"])[k]
@@ -881,11 +819,11 @@ class FigureBuilder(PlotBase):
         X, alpha = self.X, setting(self.st, "fill_alpha")
         if mode in ("stacked", "stacked_fill"):
             cum = self.base.copy()
-            self.add(x=X, y=self.T(cum), mode="lines", line=dict(width=0), hoverinfo="skip")
+            self.add(fit=True, x=X, y=self.T(cum), mode="lines", line=dict(width=0), hoverinfo="skip")
             for ph in stack_order(self.phases):
                 col = self.cmap[ph.name]
                 cum = cum + ph.y * self.mf
-                self.add(x=X, y=self.T(cum), mode="lines", legendgroup=ph.name,
+                self.add(fit=True, x=X, y=self.T(cum), mode="lines", legendgroup=ph.name,
                          line=dict(color=col, width=0 if mode == "stacked_fill" else self.lw * 0.7),
                          fill="tonexty", fillcolor=rgba(col, max(alpha, 0.55)), customdata=ph.y,
                          hovertemplate=self.hover(ph.name, "I %{customdata:.4g}"))
@@ -897,9 +835,9 @@ class FigureBuilder(PlotBase):
             col = self.cmap[ph.name]
             top = self.base + ph.y * self.mf
             if shade:                       # fill from the baseline, not from the previous trace
-                self.add(x=X, y=self.T(self.base), mode="lines", line=dict(width=0),
+                self.add(fit=True, x=X, y=self.T(self.base), mode="lines", line=dict(width=0),
                          hoverinfo="skip", legendgroup=ph.name)
-            self.add(x=X, y=self.T(top), mode="lines", legendgroup=ph.name,
+            self.add(fit=True, x=X, y=self.T(top), mode="lines", legendgroup=ph.name,
                      line=dict(color=col, width=0 if mode == "fill" else self.lw),
                      fill="tonexty" if shade else None, fillcolor=rgba(col, alpha) if shade else None,
                      customdata=ph.y, hovertemplate=self.hover(ph.name, "I %{customdata:.4g}"))
@@ -1106,7 +1044,7 @@ class FigureBuilder(PlotBase):
         if "calc" in self.show and pat.has_calc:
             c = self.tc(to_hex(st.get("calc_color"), CALC_COLOR))
             cd, ht = self.counts_hover("Ycalc", pat.ycalc)
-            self.add(x=X, y=self.T(self.ycalc), mode="lines", legendgroup="Calculated",
+            self.add(fit=True, x=X, y=self.T(self.ycalc), mode="lines", legendgroup="Calculated",
                      line=dict(color=c, width=self.lw), customdata=cd, hovertemplate=ht)
             self.main_y.append(self.T(self.ycalc)[self.vis])
             if listed:
@@ -1134,13 +1072,15 @@ class FigureBuilder(PlotBase):
         listed = "legend_ocd" in self.show
         rd = self.R["diff"]
         raw = pat.yobs - pat.ycalc
+        if getattr(pat, "fit_span", None):          # outside it there is no Ycalc to compare with
+            raw[:pat.fit_span[0]] = raw[pat.fit_span[1]:] = 0.0
         sigma = st.get("diff_mode") == "sigma"
         if sigma:                                   # weighting = 1/sigma^2
             dy, name, hov = raw * np.sqrt(np.maximum(pat.w, 0.0)), "Δ/σ", "(Yobs−Ycalc)/σ"
         else:
             dy, name, hov = raw * self.mf, "Difference", "Yobs−Ycalc"
         c = self.tc(to_hex(st.get("diff_color"), DIFF_COLOR))
-        self.add(row=rd, x=X, y=dy, mode="lines", legendgroup=name, line=dict(color=c, width=self.lw),
+        self.add(row=rd, fit=True, x=X, y=dy, mode="lines", legendgroup=name, line=dict(color=c, width=self.lw),
                  hovertemplate=self.hover(hov, "%{y:.4g}"))
         if listed:
             self.add_legend(name, RANK[name], color=c)
@@ -1162,7 +1102,7 @@ class FigureBuilder(PlotBase):
         if "cumchi2" in self.show:                  # running sum of w*(Yobs-Ycalc)^2, scaled to the panel
             cum = np.cumsum(np.maximum(pat.w, 0.0) * raw ** 2)
             tot = cum[-1] if cum.size and cum[-1] > 0 else 1.0
-            self.add(row=rd, x=X, y=drange[0] + (drange[1] - drange[0]) * 0.96 * cum / tot, mode="lines",
+            self.add(row=rd, fit=True, x=X, y=drange[0] + (drange[1] - drange[0]) * 0.96 * cum / tot, mode="lines",
                      legendgroup="Cumulative χ²", line=dict(color=self.ink, width=max(self.lw * 0.9, 0.6)),
                      customdata=100 * cum / tot,
                      hovertemplate=self.hover("cumulative χ²", "%{customdata:.1f}% of total"))
@@ -1178,7 +1118,11 @@ class FigureBuilder(PlotBase):
             self.add_legend(self.plabel(ph), PHASE_RANK0 + i, group=ph.name, color=self.drawn.get(ph.name))
         for i, lp in enumerate(self.lib):           # library entries after the refined phases
             lab = self.pname(lp) + (" (not in range)" if lp.scale is None else "")
-            self.add_legend(lab, PHASE_RANK0 + 500 + i, group=lp.name, color=self.drawn.get(lp.name),
+            # the highlighted, unticked entry is drawn after the legend (_browse_sticks): coloured too
+            later = (lp.browse and lp.scale is not None and self.lib_mode in ("sticks", "both")
+                     and len(self.lib_idx(lp, self.conv_refl(lp))))
+            self.add_legend(lab, PHASE_RANK0 + 500 + i, group=lp.name,
+                            color=self.drawn.get(lp.name) or (self.cmap[lp.name] if later else None),
                             dash=self.lib_dash)
         w = max(setting(self.st, "legend_line_pt") * PT2PX, 0.5)
         for e in self.legend:
@@ -1405,6 +1349,9 @@ def name_number(name, which):
     return float(nums[0] if which == "first" else nums[-1])
 
 
+TINT = 0.45                 # surface: opacity of the rows' colours from NMF
+
+
 class MultiFigureBuilder(PlotBase):
     """One plot of several patterns (items: [{'pat', 'label', 'scale', 'current'}], in list order):
     overlay, waterfall or surface (first item at the bottom), one colour each, the current item
@@ -1455,8 +1402,9 @@ class MultiFigureBuilder(PlotBase):
         show_calc = st.get("mp_show") == "calc"
         for it in self.items:
             p = it["pat"]
-            set_bkg_estimate(p, st)
-            off = p.bkg if self.sub else 0.0
+            if self.sub:                            # not needed otherwise (slow for many patterns)
+                set_bkg_estimate(p, st)
+            off = p.bkg if self.sub else fnum(it.get("sub")) or 0.0
             mf = self.mag_at(p.x) if self.mag_on else 1.0
             obs = np.asarray(p.yobs - off, dtype=float)
             calc = np.asarray(p.ycalc - off, dtype=float) if show_calc and p.has_calc else None
@@ -1622,7 +1570,8 @@ class MultiFigureBuilder(PlotBase):
             sh = self.pos[i] * xstep
             X = c["X"] + sh if sh else c["X"]
             for y, kw in parts:
-                keep = screen_points(X, y, xr, bins) if bins else np.arange(len(y))
+                a, b = (getattr(c["pat"], "fit_span", None) if y is c["calc"] else None) or (0, len(y))
+                keep = a + (screen_points(X[a:b], y[a:b], xr, bins) if bins else np.arange(b - a))
                 if self.ysc == "log":
                     yp = self.T(y[keep]) * (10 ** (self.pos[i] * step))
                 else:
@@ -1632,7 +1581,8 @@ class MultiFigureBuilder(PlotBase):
                               hovertemplate=hov.replace("%{x:.4f}", "%{customdata:.4f}"))
                 else:
                     kw = dict(kw, hovertemplate=hov)
-                fig.add_trace(go.Scatter(x=X[keep], y=yp, showlegend=False, **kw), row=1, col=1)
+                px, py = (X[keep].astype(np.float32), yp.astype(np.float32)) if bins else (X[keep], yp)
+                fig.add_trace(go.Scatter(x=px, y=py, showlegend=False, **kw), row=1, col=1)
                 if c.get("key") is not None:
                     self.trace_keys[len(fig.data) - 1] = c["key"]
                 vis = (X[keep] >= xr[0]) & (X[keep] <= xr[1])
@@ -1863,6 +1813,7 @@ class MultiFigureBuilder(PlotBase):
         # The second map holds only those rows (bounds given as edges, one blank row per gap), so it
         # costs their size, not the map's
         hi = []
+        tints = any(c.get("tint") for c in curves)
         if is_on(st.get("mp_focus")) and n > 1:
             picked = [i for i, c in enumerate(curves) if c.get("picked")]
             hi = sorted(set((picked if len(picked) > 1 else []) + ([cur_i] if cur_i is not None else [])))
@@ -1884,14 +1835,24 @@ class MultiFigureBuilder(PlotBase):
                           row=mrow, col=1)
             self.map_n = 2
         else:
+            if tints:
+                scale = [[0, "#1c1e22"], [1, "#ffffff"]] if self.dark else [[0, "#ffffff"], [1, "#202020"]]
             fig.add_trace(go.Heatmap(x=grid, y=ys, z=z, colorscale=scale, colorbar=cb,
                                      zsmooth=False, hoverongaps=False, customdata=None, hovertemplate=hov),
                           row=mrow, col=1)
+        if tints and not hi:
+            # NMF's colours: one see-through map of a flat colour per row (cheaper than a shape a row)
+            cs = [[(i + e) / n, to_hex(c["color"], "#888888") if c.get("tint") and c.get("color") else "rgba(0,0,0,0)"]
+                  for i, c in enumerate(curves) for e in (0, 1)]
+            fig.add_trace(go.Heatmap(x=[float(grid[0]), float(grid[-1])], y=np.r_[lo_e, hi_e[-1]],
+                                     z=[[i + 0.5] * 2 for i in range(n)], zmin=0, zmax=n, colorscale=cs,
+                                     showscale=False, opacity=TINT, zsmooth=False, hoverinfo="skip"), row=mrow, col=1)
+            self.map_n += 1
         yref = "y2" if n_lanes else "y"
         if st.get("mp_shade", "off") == "on":       # rows with a picked colour: a see-through band
             alpha = min(max(fnum(st.get("mp_shade_alpha")) or 0.0, 0.0), 1.0)
             for i, c in enumerate(curves):
-                if c.get("color"):
+                if c.get("color") and not c.get("tint"):
                     h = to_hex(c["color"], "#888888").lstrip("#")
                     r, g, b = (int(h[k:k + 2], 16) for k in (0, 2, 4))
                     self.shapes.append(dict(type="rect", xref="paper", yref=yref, x0=0, x1=1, y0=lo_e[i],

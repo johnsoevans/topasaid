@@ -1,6 +1,9 @@
 """PXRD library entries and peak lists for topasaid_plotter.py.
 
-The library is topas-search-match's pxrd_library.sqlite (read-only here): its usable entries
+The library is topas-search-match's pxrd_library.sqlite (read-only here), or a compressed
+library made from it (pxrd_library_compressed.sqlite, read by pxrd_compressed.py): a library
+"folder" may also be the path of either .sqlite file; a folder holding both means the master
+(pxrd_compressed.resolve). Its usable entries
 are searched (search_library) and loaded as LibPhase (a reflection list placed on a pattern's
 x axis with LP at its wavelength). Stick files (Create_hklm_d_Th2_Ip_file layout) load as
 LibPhase too, and peak lists (peak_search.py's <stem>_peaks.txt, or 2θ / 2θ I / d I columns)
@@ -12,10 +15,12 @@ import functools
 import math
 import os
 import re
+import threading
 
 import numpy as np
 
 from read_riet import fnum
+import pxrd_compressed as PC
 
 STICK_EXTS = (".txt", ".dat", ".hkl", ".tic")
 ELEMENTS = set("""H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn
@@ -60,7 +65,7 @@ LIB_DEFAULT_KEY = "lib_dir_default"     # in USER_DEFAULTS; not a DEFAULTS key, 
 
 
 def default_lib_dir():
-    """The library folder saved by Set as default (USER_DEFAULTS), or ''."""
+    """The library saved by Set as default (USER_DEFAULTS): its file (full or compressed) or folder, or ''."""
     import json
     try:
         with open(USER_DEFAULTS, encoding="utf-8") as fh:
@@ -70,7 +75,8 @@ def default_lib_dir():
 
 
 def set_default_lib_dir(folder):
-    """Save folder as the default library folder in USER_DEFAULTS, keeping its other keys."""
+    """Save folder (a library file, full or compressed, or its folder) as the default library in
+    USER_DEFAULTS, keeping its other keys."""
     import json
     try:
         with open(USER_DEFAULTS, encoding="utf-8") as fh:
@@ -83,8 +89,8 @@ def set_default_lib_dir(folder):
 
 
 def lib_dir_of(st):
-    """The library folder: the setting, else the saved default (Set as default), else
-    $TOPAS_SEARCH_LIB, else DEFAULT_LIB_DIR."""
+    """The library (a file, full or compressed, or a folder; resolve reads it): the setting, else
+    the saved default (Set as default), else $TOPAS_SEARCH_LIB, else DEFAULT_LIB_DIR."""
     return ((st.get("lib_dir") or "").strip() or default_lib_dir() or os.environ.get(LIB_ENV, "").strip()
             or DEFAULT_LIB_DIR)
 
@@ -134,19 +140,69 @@ def _blob_rows(con, eid):
             for x in r]
 
 
+def _one_at_a_time(f):
+    """The library caches are filled by the warm-up's thread and by a search: the second waits."""
+    @functools.wraps(f)
+    def run(*a):
+        with _LIB_LOCK:
+            return f(*a)
+    return run
+
+
+_LIB_LOCK = threading.RLock()
+
+
+def lib_file(lib_dir):
+    """(database file, 'master' or 'compressed') of a library folder or file, or (None, None)."""
+    try:
+        return PC.resolve(lib_dir)
+    except ValueError:
+        return None, None
+
+
+@_one_at_a_time
+def compressed(lib_dir):
+    """The loaded CompressedLib when lib_dir is a compressed library, else None."""
+    db, kind = lib_file(lib_dir)
+    return PC.CompressedLib.load(db) if kind == "compressed" else None
+
+
+def _db_key(lib_dir):
+    """Cache key of a library: its database file and modification time."""
+    db = lib_file(lib_dir)[0] or os.path.join(lib_dir or "", LIB_DB)
+    return db, (os.path.getmtime(db) if os.path.exists(db) else None)
+
+
 def _open_db(lib_dir):
     import pathlib
     import sqlite3
-    db = os.path.join(lib_dir, LIB_DB)
-    if not lib_dir or not os.path.exists(db):
+    db, kind = lib_file(lib_dir)
+    if not lib_dir or db is None:
         raise ValueError(f"no {LIB_DB} in {lib_dir or '(no library folder: --lib-dir or $' + LIB_ENV + ')'}")
+    if kind != "master":
+        raise ValueError(f"{db} is a compressed library (no SQL tables of entries)")
     con = sqlite3.connect(pathlib.Path(db).resolve().as_uri() + "?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     return con
 
 
 def lib_wavelength(lib_dir):
-    """The library's simulation wavelength, or None."""
+    """The library's simulation wavelength, or None. A compressed library: its meta row only (a
+    pattern opened at start must not wait 1-2 s for the whole library to load)."""
+    db, kind = lib_file(lib_dir)
+    if kind == "compressed":
+        import json
+        import pathlib
+        import sqlite3
+        try:
+            con = sqlite3.connect(pathlib.Path(db).resolve().as_uri() + "?mode=ro", uri=True)
+            try:
+                r = con.execute("SELECT value FROM meta WHERE key = 'wavelength'").fetchone()
+            finally:
+                con.close()
+            return float(json.loads(r[0]) or 0) or None if r else None
+        except Exception:                   # noqa: BLE001 - as the full load would: no wavelength
+            return None
     try:
         con = _open_db(lib_dir)
     except Exception:                       # noqa: BLE001 - no library is fine here
@@ -182,14 +238,21 @@ def _label_col(con):
     return "label" if "label" in cols else "NULL"
 
 
+@_one_at_a_time
 def lib_catalog(lib_dir):
     """[(entry_id, formula, sg, name, temperature, pressure, label, stem)] of the usable library
     entries, cached per database version. label is None in a library without labels."""
-    db = os.path.join(lib_dir or "", LIB_DB)
-    key = (db, os.path.getmtime(db) if os.path.exists(db) else None)
+    key = _db_key(lib_dir)
+    db = key[0]
     if key not in _CATALOG:
         for k in [k for k in _CATALOG if k[0] == db]:     # older versions of this database
             del _CATALOG[k]
+        c = compressed(lib_dir)
+        if c is not None:
+            T, P, sg = c.T.tolist(), c.P.tolist(), c.sg_list
+            _CATALOG[key] = [(c.ids[i], c.formula[i], sg[c.sg_idx[i]], None, None if T[i] != T[i] else T[i],
+                              None if P[i] != P[i] else P[i], c.label(i), c.stem(i)) for i in range(c.n)]
+            return _CATALOG[key]
         con = _open_db(lib_dir)
         try:
             _CATALOG[key] = [tuple(r) for r in con.execute(
@@ -203,15 +266,21 @@ def lib_catalog(lib_dir):
 _ORGANIC = {}
 
 
+@_one_at_a_time
 def organic_ids(lib_dir):
     """Entry ids of the library's organic entries (C and H, or D, in the formula), cached per
     database version: topas-search-match's 'organic' column where the library has it, else from
     the formulas (the same test, has_c_and_h in its library.py)."""
-    db = os.path.join(lib_dir or "", LIB_DB)
-    key = (db, os.path.getmtime(db) if os.path.exists(db) else None)
+    key = _db_key(lib_dir)
+    db = key[0]
     if key not in _ORGANIC:
         for k in [k for k in _ORGANIC if k[0] == db]:
             del _ORGANIC[k]
+        c = compressed(lib_dir)
+        if c is not None:
+            org = c.organic()
+            _ORGANIC[key] = {e for e, o in zip(c.ids, org) if o}
+            return _ORGANIC[key]
         con = _open_db(lib_dir)
         try:
             cols = {r[1] for r in con.execute("PRAGMA table_info(entries)")}
@@ -244,6 +313,194 @@ def _composition(f):
     return {e: v / tot for e, v in c.items()}
 
 
+# --------------------------------------------------------------------------
+# Chemistry queries (the search box; topas-search-match's scoring.py --chemistry)
+# --------------------------------------------------------------------------
+_LN = "La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu"
+ELEMENT_GROUPS = {          # [name] in a query, any case
+    "TM": "Sc Ti V Cr Mn Fe Co Ni Cu Zn Y Zr Nb Mo Tc Ru Rh Pd Ag Cd Hf Ta W Re Os Ir Pt Au Hg",
+    "LN": _LN,
+    "RE": "Sc Y " + _LN,
+    "AN": "Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr",
+    "AM": "Li Na K Rb Cs Fr",
+    "AE": "Be Mg Ca Sr Ba Ra",
+    "HAL": "F Cl Br I At",
+    "CH": "O S Se Te Po",
+    "PGM": "Ru Rh Pd Os Ir Pt",
+}
+GROUP_NAMES = {"TM": "transition metals", "LN": "lanthanides", "RE": "rare earths (Sc, Y, lanthanides)",
+               "AN": "actinides", "AM": "alkali metals", "AE": "alkaline earths", "HAL": "halogens",
+               "CH": "chalcogens", "PGM": "platinum-group metals"}
+CHEMISTRY_HELP = (
+    "Search by id, formula, name or chemistry.\n"
+    "The top 200 are listed but more are stored in memory for the search.\n"
+    "Ca F: contains Ca and F, others allowed (CaF2, Ca5(PO4)3F)\n"
+    "Ca-F: made only of Ca and F (Ca, CaF2)\n"
+    "Ca+F: exactly Ca and F (CaF2 or CaF)\n"
+    "CaF2: that specific composition\n"
+    "Parts separated by spaces must all hold:\n"
+    "!Pb or not Pb: no Pb\n"
+    "n<=3 (or nelements<=3; also <, =, >=, >): number of elements\n"
+    "[TM] [Ln] [RE] [An] [AM] [AE] [Hal] [Ch] [PGM]: an element group (transition metals, lanthanides, rare earths,"
+    " actinides, alkali, alkaline earth, halogens, chalcogens, platinum group)\n"
+    "Ba-Ti-*: Ba, Ti and at most one other element (each * one more)\n"
+    "Examples: Ba-[TM]-O n<=3 !Co    [Ln] O !C    Zn O n<=2\n"
+    "Wildcards * and ? in text: icsd_1*, *fluorite*, La?O3; * alone lists everything.\n"
+    "Several searches: separate them with ; e.g. Al-O; Zn+O; CaF2")
+_COUNT_RE = re.compile(r"^(?:n|nelements)(<=|>=|=|<|>)(\d+)$", re.I)
+_COUNT_OPS = {"<=": np.less_equal, ">=": np.greater_equal, "=": np.equal, "<": np.less, ">": np.greater}
+
+
+def _chem_unit(tok):
+    """An element symbol or [group] as a frozenset of symbols, else None."""
+    if tok in ELEMENTS or tok in PC.EL_INDEX:
+        return frozenset([tok])
+    m = re.fullmatch(r"\[(\w+)\]", tok)
+    if m and m.group(1).upper() in ELEMENT_GROUPS:
+        return frozenset(ELEMENT_GROUPS[m.group(1).upper()].split())
+    return None
+
+
+def parse_chemistry(q):
+    """One search (no ';') as a list of clauses that must all hold, or None when q is not a
+    chemistry query (then it is a text or wildcard search). Clauses:
+      ('has', S)              contains an element of S (S one element, or a group)
+      ('not', S)              contains none of S
+      ('count', op, k)        number of distinct elements op k
+      ('system', [S..], n)    every element in the union of the S, but at most n (the number
+                              of '*') others
+      ('exact', [S..], n)     as system, exactly n others, and an element of every S present
+      ('formula', comp)       the same composition (fractions within 0.01)"""
+    s = (q or "").strip()
+    s = re.sub(r"(?i)\b(n|nelements)\s*(<=|>=|=|<|>)\s*(\d+)", r"\1\2\3", s)
+    s = re.sub(r"(?i)(^|\s)not\s+", r"\1!", s)
+    s = re.sub(r"\s*([-+])\s*", r"\1", s)
+    toks = s.split()
+    if not toks:
+        return None
+    out = []
+    for t in toks:
+        m = _COUNT_RE.match(t)
+        if m:
+            out.append(("count", m.group(1), int(m.group(2))))
+            continue
+        if t.startswith("!"):
+            u = _chem_unit(t[1:])
+            if u is None:
+                return None
+            out.append(("not", u))
+            continue
+        kind = "system" if "-" in t else "exact" if "+" in t else None
+        if kind:
+            parts = t.split("-" if kind == "system" else "+")
+            units = [_chem_unit(p) for p in parts if p != "*"]
+            if len(parts) < 2 or not units or any(u is None for u in units):
+                return None
+            out.append((kind, units, sum(p == "*" for p in parts)))
+            continue
+        u = _chem_unit(t)
+        if u is not None:
+            out.append(("has", u))
+            continue
+        comp = _composition(t)
+        if comp is None:
+            return None
+        out.append(("formula", comp))
+    return out
+
+
+def _popcount(v):
+    if hasattr(np, "bitwise_count"):
+        return np.bitwise_count(v).astype(np.int64)
+    v, out = v.copy(), np.zeros(len(v), np.int64)
+    while v.any():
+        out += (v & np.uint64(1)).astype(np.int64)
+        v >>= np.uint64(1)
+    return out
+
+
+def chemistry_mask(clauses, emask, max_elements=None):
+    """Boolean array: the entries (rows of emask, (N, 2) uint64 element bit masks) that every
+    clause holds for (and with at most max_elements elements, when given). Entries with no
+    elements (no formula) never match. 'formula' checks the elements only: the caller compares
+    the fractions."""
+    e0, e1 = emask[:, 0], emask[:, 1]
+    ok = (e0 | e1) != 0
+    nel = None
+
+    def count():
+        nonlocal nel
+        if nel is None:
+            nel = _popcount(e0) + _popcount(e1)
+        return nel
+    if max_elements is not None:
+        ok &= count() <= int(max_elements)
+    for c in clauses:
+        kind = c[0]
+        if kind in ("has", "not"):
+            m = PC.element_mask(c[1])
+            hit = ((e0 & m[0]) | (e1 & m[1])) != 0
+            ok &= hit if kind == "has" else ~hit
+        elif kind == "count":
+            ok &= _COUNT_OPS[c[1]](count(), c[2])
+        elif kind in ("system", "exact"):
+            units, stars = c[1], c[2]
+            a = PC.element_mask(frozenset().union(*units))
+            others = _popcount(e0 & ~a[0]) + _popcount(e1 & ~a[1])
+            if kind == "system":
+                ok &= others <= stars
+            else:
+                ok &= others == stars
+                for u in units:
+                    m = PC.element_mask(u)
+                    ok &= ((e0 & m[0]) | (e1 & m[1])) != 0
+        elif kind == "formula":
+            m = PC.element_mask(c[1])
+            ok &= (e0 == m[0]) & (e1 == m[1])
+    return ok
+
+
+def chemistry_matches(clauses, elements, max_elements=None, comp=None):
+    """chemistry_mask for one entry given as its set of element symbols (and its composition,
+    for 'formula' clauses: {element: fraction}, as _composition)."""
+    em = PC.element_mask(elements)[None, :]
+    if not chemistry_mask(clauses, em, max_elements)[0]:
+        return False
+    return all(_same_composition(c[1], comp or {}) for c in clauses if c[0] == "formula")
+
+
+def _same_composition(a, b):
+    return set(a) == set(b) and all(abs(a[e] - b[e]) < 0.01 for e in a)
+
+
+_MASKS = {}
+
+
+@_one_at_a_time
+def _element_masks(lib_dir):
+    """(N, 2) uint64 element masks of lib_catalog's rows, cached per database version: the
+    compressed library's own, else from each formula (_composition; none when it is not one)."""
+    key = _db_key(lib_dir)
+    if key not in _MASKS:
+        for k in [k for k in _MASKS if k[0] == key[0]]:
+            del _MASKS[k]
+        c = compressed(lib_dir)
+        if c is not None:
+            _MASKS[key] = c.emask
+        else:
+            cache, cat = {}, lib_catalog(lib_dir)
+            em = np.zeros((len(cat), 2), np.uint64)
+            for i, row in enumerate(cat):
+                comp = _composition(row[1] or "")
+                if comp:
+                    ks = frozenset(comp)
+                    if ks not in cache:
+                        cache[ks] = PC.element_mask(ks)
+                    em[i] = cache[ks]
+            _MASKS[key] = em
+    return _MASKS[key]
+
+
 def _wild_fields(eid, formula, sg, name, label, stem):
     """The texts a wildcard pattern is matched against, lower case: id, formula (compacted), the
     stem's formula ('BaTiO3'; '0p5' read as '0.5'), space group, name, label, and all of them
@@ -254,22 +511,30 @@ def _wild_fields(eid, formula, sg, name, label, stem):
     return [f.lower() for f in fields + [" ".join(fields)] if f]
 
 
-def search_library(lib_dir, query, limit=50):
-    """[(entry id, label)] of the library entries matching query, at most limit (None: all):
-      'Ca F'   element symbols: contains all of them, other elements allowed (CaF2, Ca5(PO4)3F);
+def search_library(lib_dir, query, limit=50, max_elements=None):
+    """[(entry id, label)] of the library entries matching query, at most limit (None: all).
+    A chemistry query (parse_chemistry; CHEMISTRY_HELP) is parts separated by spaces that must
+    all hold:
+      'Ca'     contains Ca ('Ca F': Ca and F, others allowed: CaF2, Ca5(PO4)3F);
       'Ca-F'   a chemical system: made only of these elements, any of them (Ca, F, CaF2, CaF3);
       'Ca+F'   exactly these elements, all of them (CaF2, CaF3; not Ca or F alone, nor Ca5(PO4)3F);
       'CaF2'   a formula: the same composition;
+      '!Pb', 'not Pb'   no Pb;   'n<=3', 'nelements<=3' (<, =, >=, >)   number of elements;
+      '[TM]' etc. (ELEMENT_GROUPS) wherever an element may stand: any element of the group;
+      '*' in a system or exact set ('Ba-Ti-*'): one other element each.
+    Otherwise:
       '*', '?' a wildcard pattern (any characters, one character), ignoring case, matched against
                the whole id, formula, space group, name or label: 'icsd_1*', '*fluorite*',
                'La?O3' (La2O3, LaVO3); '*' alone lists every entry;
       else     text in the id, formula, space group, name or label.
-    Several searches separated by ';' ('Al-O; Zn-O; CaF2'): their matches in turn, each once."""
+    max_elements (the plotter's n box): only entries with at most that many elements, for every
+    kind of search. Several searches separated by ';' ('Al-O; Zn-O; CaF2'): their matches in
+    turn, each once."""
     parts = [s for s in (query or "").split(";") if s.strip()]
     if len(parts) > 1:
         out, seen = [], set()
         for part in parts:
-            for eid, lab in search_library(lib_dir, part, limit):
+            for eid, lab in search_library(lib_dir, part, limit, max_elements):
                 if eid not in seen and (limit is None or len(out) < limit):
                     seen.add(eid)
                     out.append((eid, lab))
@@ -277,6 +542,27 @@ def search_library(lib_dir, query, limit=50):
     q = (query or "").strip()
     if not q:
         return []
+    nmax = None if max_elements in (None, "") else int(max_elements)
+    clauses = parse_chemistry(q)
+    if clauses is not None or (nmax is not None and q == "*"):
+        cat = lib_catalog(lib_dir)
+        ok = chemistry_mask(clauses or [], _element_masks(lib_dir), nmax)
+        forms = [c[1] for c in clauses or [] if c[0] == "formula"]
+        out = []
+        for i in np.flatnonzero(ok):
+            eid, formula, sg, name, temp, press, label, _stem = cat[i]
+            if forms:
+                ec = _composition(formula or "") or {}
+                if not all(_same_composition(f, ec) for f in forms):
+                    continue
+            out.append((eid, _hit_label(eid, formula, sg, name, label, temp, press)))
+            if limit is not None and len(out) >= limit:
+                break
+        return out
+    if nmax is not None:                # a text or wildcard search, limited by the n box
+        em = _element_masks(lib_dir)
+        allowed = {r[0] for r, k in zip(lib_catalog(lib_dir), chemistry_mask([], em, nmax)) if k}
+        return [h for h in search_library(lib_dir, q, None) if h[0] in allowed][:limit]
     if q == "*":                     # every entry matches (its id does): no need to test each one
         cat = lib_catalog(lib_dir)
         return [(eid, _hit_label(eid, formula, sg, name, label, temp, press))
@@ -291,26 +577,9 @@ def search_library(lib_dir, query, limit=50):
                 if limit is not None and len(out) >= limit:
                     break
         return out
-    toks, parts = q.split(), [t.strip() for t in q.split("-")]
-    plus = [t.strip() for t in q.split("+")]
-    exact = set(plus) if len(plus) > 1 and all(t in ELEMENTS for t in plus) else None
-    system = set(parts) if exact is None and len(parts) > 1 and all(t in ELEMENTS for t in parts) else None
-    els = set(toks) if exact is None and system is None and all(t in ELEMENTS for t in toks) else None
-    comp = _composition(q) if els is None and system is None and exact is None else None
     out = []
     for eid, formula, sg, name, temp, press, label, _stem in lib_catalog(lib_dir):
-        ec = _composition(formula or "") or {}
-        if exact is not None:
-            hit = set(ec) == exact
-        elif system is not None:
-            hit = bool(ec) and set(ec) <= system
-        elif els is not None:
-            hit = els <= set(ec)
-        elif comp is not None:
-            hit = set(comp) == set(ec) and all(abs(comp[e] - ec[e]) < 0.01 for e in comp)
-        else:
-            hit = q.lower() in f"{eid} {compact_formula(formula)} {sg or ''} {name or ''} {label or ''}".lower()
-        if hit:
+        if q.lower() in f"{eid} {compact_formula(formula)} {sg or ''} {name or ''} {label or ''}".lower():
             out.append((eid, _hit_label(eid, formula, sg, name, label, temp, press)))
             if limit is not None and len(out) >= limit:
                 break
@@ -322,8 +591,13 @@ def warm_library(lib_dir):
     organic ids), so that search is quick; the plotter runs it in a thread when the Search match
     panel opens. Quietly does nothing without a library."""
     try:
+        if compressed(lib_dir) is not None:     # element masks: no formulas to parse
+            lib_catalog(lib_dir)
+            organic_ids(lib_dir)
+            return
         for row in lib_catalog(lib_dir):
             _composition(row[1] or "")
+        _element_masks(lib_dir)
         organic_ids(lib_dir)
     except Exception:                       # noqa: BLE001 - no library: the search says so
         pass
@@ -374,7 +648,23 @@ class LibPhase:
 
     @classmethod
     def from_db(cls, lib_dir, eid):
-        """Entry, its peaks rows and the instrument row, from library.sqlite (read-only)."""
+        """Entry, its peaks rows and the instrument row, from library.sqlite (read-only); for a
+        compressed library its lines (each a merged peak; hkl when the library keeps it)."""
+        c = compressed(lib_dir)
+        if c is not None:
+            i = c.index.get(eid)
+            if i is None:
+                raise ValueError(f"{eid}: not in the library {lib_dir}")
+            d, i0, hkl = c.entry_lines(i)
+            if not len(d):
+                raise ValueError(f"{eid}: no peaks in the library")
+            m = c.meta
+            return cls(c.ids[i], c.formula[i], d, hkl or [""] * len(d), np.ones(len(d), int), i0,
+                       lam=float(m.get("wavelength") or 0) or None,
+                       lp=dict(form=m.get("lp_form", "LP_Factor"), mono_deg=m.get("mono_deg", 0.0),
+                               slits=m.get("slits", "fixed")),
+                       stem=c.stem(i), source=c.ids[i].split("_")[0], temperature=c.value("temperature", i),
+                       pressure=c.value("pressure", i), display=c.label(i))
         con = _open_db(lib_dir)
         try:
             cols = (f"SELECT entry_id, formula, stem, source, status, temperature, pressure, "
@@ -485,7 +775,7 @@ def read_peak_file(path):
                 if re.fullmatch(r"d(\s+i)?", low):
                     is_d = True
                 parts = body.split(None, 1)
-                if len(parts) == 2 and parts[0].lower() in ("wavelength", "source"):
+                if len(parts) == 2 and parts[0].lower() in ("wavelength", "source", "shift"):
                     meta[parts[0].lower()] = parts[1].strip()
                 continue
             try:
@@ -504,7 +794,7 @@ def read_peak_file(path):
     else:
         inten = np.array([r[1] if len(r) >= 2 else 1.0 for r in rows])
     return dict(x=x, I=np.clip(inten, 0.0, None), height=height, bkg=bkg, is_d=is_d,
-                lam=fnum(meta.get("wavelength")), source=meta.get("source", ""))
+                lam=fnum(meta.get("wavelength")), source=meta.get("source", ""), shift=meta.get("shift", ""))
 
 
 def is_peak_file(path):
@@ -540,6 +830,7 @@ class PeakPhase(LibPhase):
         self.conditions, self.formula, self.stem = "", "", stem
         self.id = self.name = self.spec = stem
         self.source = os.path.abspath(path)
+        self.found_in, self.found_shift = p["source"], p["shift"]
         self.x_in, self.i0, self.is_d = p["x"][o], p["I"][o], p["is_d"]
         self.height = p["height"][o] if p["height"] is not None else None
         self.lam, self.lp = p["lam"], dict(NO_LP)
@@ -558,6 +849,8 @@ class PeakPhase(LibPhase):
         """A copy on pat's x axis: 2θ as given (converted through d when the file's wavelength
         differs from the pattern's), d through the pattern's wavelength (or TOF calibration)."""
         q = copy.copy(self)
+        self = q                                        # (x_in below: moved with the data)
+        q.x_in = self.follow(pat)
         n = len(self.x_in)
         d = self.x_in if self.is_d else (
             self.lam / (2 * np.sin(np.radians(self.x_in) / 2)) if self.lam else None)
@@ -581,6 +874,21 @@ class PeakPhase(LibPhase):
         q.y = np.zeros_like(pat.x)
         q.own = False
         return q
+
+    def follow(self, pat):
+        """The peak positions, moved with the pattern they were found in when Manipulate has shifted
+        it since (or put it back): a peak stays on the data point it was found at."""
+        now = getattr(pat, "_shift", None)
+        was = self.found_shift.split()
+        if self.is_d or not (now or was) or [str(v) for v in now or ()] == was \
+                or os.path.normcase(self.found_in) != os.path.normcase(os.path.abspath(pat.file or "")):
+            return self.x_in
+        from pattern_ops import shift_of
+        raw = pat._raw["x"] if hasattr(pat, "_raw") else pat.x
+        then = raw + shift_of(raw, was[0], float(was[1]), *([was[2], float(was[3])] if len(was) == 4 else [])) \
+            if was else raw
+        o = np.argsort(then)
+        return np.interp(self.x_in, then[o], pat.x[o], left=np.nan, right=np.nan)
 
     def match_own(self, pat):
         """Placed copy: True if its heights are this pattern's Yobs (a peak search of it)."""
@@ -606,6 +914,10 @@ def find_peaks_file(pat, sig_mult=5.0):
     step = float(np.median(np.diff(pat.x)))
     text = ps.peaks_text(cands, source=pat.file, step=step, smooth_used=smooth, sig_mult=sig_mult,
                          strip_from=strip_from, wavelength=pat.lam if pat.axis == "2theta" else None)
+    move = getattr(pat, "_shift", None)               # Manipulate's: the positions are the shifted ones
+    if move:
+        line = "# shift " + " ".join(str(v) for v in move)
+        text = text.replace("\n# source", "\n" + line + "\n# source", 1)
     path = ps.peaks_path(pat.file)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)

@@ -114,11 +114,11 @@ class Session:
             _bar(_btn("Save session…", "session_save"),
                  html.Div(_check("session_sticks", "include the library entries as sticks", True),
                           id="session_sticks_box")),
-            _tip("session_save", "everything loaded in one zip (<name>" + SESSION_SUFFIX + "): the Model list's "
-                 "files, the settings, the ticks, colours and scales, the entries list with its stick files, "
-                 "peak lists and scores. Open session… (or Open…) opens it again as it is now"),
-            _tip("session_sticks_box", "also store each library entry's sticks, so the entries are drawn on a "
-                 "machine without this library (the library is still used where it has them)"),
+            _tip("session_save", "Save everything loaded in one zip (<name>" + SESSION_SUFFIX + "): the Model "
+                 "list's files, the settings, ticks, colours and scales, and the entries list with its stick "
+                 "files, peak lists and scores.\nOpen session… (or Open…) brings it all back as it is now."),
+            _tip("session_sticks_box", "Also store each library entry's sticks, so the entries can be drawn on a "
+                 "computer without this library. Where the library is there, it is still used."),
         ])
 
     def session_open_section(self):
@@ -126,8 +126,8 @@ class Session:
         return html.Div([
             _sub("Session"),
             _bar(_btn("Open session…", "session_open")),
-            _tip("session_open", "open a session zip saved with Save session… (Save / Export): it is unpacked "
-                 "into a folder beside it and everything comes back as it was saved"),
+            _tip("session_open", "Open a session zip made with Save session… (Save / Export). It is unpacked "
+                 "into a folder beside the zip, and everything comes back as it was saved."),
         ])
 
     # ---- writing --------------------------------------------------------------------------------
@@ -183,6 +183,7 @@ class Session:
             except Exception:                                    # noqa: BLE001 - not in this library
                 stick_files.pop(spec)
         tr = pk.add(s.get("tr_file"), "trends") if s.get("tr_file") else None
+        nmf = self.nmf.session_out(pk, key_rel, tmp) if getattr(self, "nmf", None) else None
 
         out = {k: s.get(k) for k in DEFAULTS}
         out["zoom"] = s.get("zoom")
@@ -200,11 +201,14 @@ class Session:
             "models": [pk.rel(p) for p in mpaths if pk.rel(p)], "shown": shown, "inp": inp,
             "multi": {"off": keys_rel(m["off"]), "hidden": keys_rel(m["hidden"]), "seen": keys_rel(m["seen"]),
                       "scale": {key_rel(k): v for k, v in m["scale"].items() if key_rel(k)},
-                      "color": {key_rel(k): v for k, v in m["color"].items() if key_rel(k)}},
+                      "color": {key_rel(k): v for k, v in m["color"].items() if key_rel(k)},
+                      "manip": {key_rel(k): v for k, v in self.manip.items() if key_rel(k)}},
             "scores": {sp(k): v for k, v in self.lib_scores.items()},
             "alts": [sp(k) for k in self.lib_alts],
             "lib_sticks": stick_files, "panel": panel,
         }
+        if nmf:                                                 # the NMF run (in development)
+            session["nmf"] = nmf
         try:
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
                 z.writestr(SESSION_JSON, json.dumps(session, indent=1))
@@ -312,7 +316,13 @@ class Session:
             m[k].update(key_ab(x) for x in mm.get(k) or [])
         m["scale"].update({key_ab(x): v for x, v in (mm.get("scale") or {}).items()})
         m["color"].update({key_ab(x): v for x, v in (mm.get("color") or {}).items()})
-        self.lib_mem = {"on": set(s["lib_on"]), "scale": dict(s["lib_scale"]), "color": dict(s["lib_color"])}
+        self.manip.update({key_ab(x): v for x, v in (mm.get("manip") or {}).items()})
+        self.mn_geo = (s.get("mn_geom") or "bb", float(s.get("mn_radius") or 217.5))
+        if getattr(self, "nmf", None):                          # the NMF run (in development)
+            self.nmf.session_in(session.get("nmf"), ab, key_ab)
+        self.lib_mem.update(on=set(s["lib_on"]), scale=dict(s["lib_scale"]),      # in place: the callbacks
+                            color=dict(s["lib_color"]))                           # hold this dict
+        self.lib_fits = {}
         self.lib_scores = {mp(k): tuple(v) if isinstance(v, list) else v
                            for k, v in (session.get("scores") or {}).items()}
         self.lib_alts = {mp(k) for k in session.get("alts") or []}

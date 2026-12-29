@@ -258,7 +258,7 @@ To debug, compare `iters 0` Rwp of an explicit all-atom `P1` version against the
 
 Writing independent `x @ / y @ / z @` for a special-position site is silently wrong — refinement breaks the symmetry.
 
-No `@` by default: refinements free the cell, then coordinates, then ADPs, in stages (R15, R18–R28). `--refine` flags the free lattice parameters, `--refine-atoms` the free coordinates and ADPs.
+No `@` by default: refinements free the cell, then coordinates, then ADPs, in stages (the staged-refinement rules in `27`). `--refine` flags the free lattice parameters, `--refine-atoms` the free coordinates and ADPs.
 
 **Lattice:** angles forced to 90° are omitted; trigonal/hexagonal fixes `al`/`be` but writes `ga`; forced-equal lengths are tied (`b = Get(a); c = Get(a);` cubic; `b` only for tetragonal/hexagonal). Applied only if the CIF's values already agree. Rhombohedral-axes settings (`:R`) get `b`, `c` tied to `a` and `be`, `ga` tied to `al`.
 

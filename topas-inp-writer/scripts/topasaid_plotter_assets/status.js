@@ -2,7 +2,7 @@
    (assets_folder) and loads every .css and .js file in it, in name order. */
 
 // Each message source keeps its own (hidden) element in .rp-status-src (STATUS_SOURCES: the load
-// status, the library's, Peak search's and scoring's, Export's, Write's, Run Rietveld's,
+// status, the library's, Peak search's and scoring's, Export's, Write's, Rietveld set up's,
 // Trends'), so one job's message never wipes out another's. This script shows the newest one on
 // the status line and keeps the messages so far: a click on the line lists them (newest first).
 // The rail's status icon (shown while the panel is hidden) turns busy while a job runs. All in
@@ -18,7 +18,7 @@
     if (!line) { return; }
     var top = hist[0];
     line.textContent = top ? top.text : '';
-    line.title = top ? (top.full || top.text) + '\n\n(click: the messages so far)' : '';
+    line.title = top ? (top.full || top.text) + '\n\n(Click to see all the messages so far.)' : '';
     if (list) {
       list.innerHTML = '';
       hist.forEach(function (h) {

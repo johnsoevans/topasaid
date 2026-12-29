@@ -1,8 +1,11 @@
 #!/usr/bin/env python
 """
-import_cifs.py -- import folders of your own CIFs into the topas-search-match library.
+import_cifs.py -- import folders of your own CIFs into a full or compressed library.
 
-    import_cifs.py FOLDER [FOLDER ...] [--source usr] [--update] [--lib DIR]
+    import_cifs.py FOLDER [FOLDER ...] [--source usr] [--update] [--lib LIB]
+
+LIB is a full library (its folder or pxrd_library.sqlite) or a compressed one (its file); which it
+is, is read from the file. For a compressed one see smcommon.write_target.
 
 Each structure is processed once. Checks run cheapest first:
   1. the original file's SHA-256 is already in the library: skip;
@@ -34,7 +37,8 @@ def main(argv=None):
     ap.add_argument("--source", default="usr",
                     help="source label, and id prefix for CIFs with no database code (default usr)")
     ap.add_argument("--update", action="store_true", help="reprocess entries with a newer COD revision")
-    ap.add_argument("--lib")
+    ap.add_argument("--lib", help="the library to add to: a full one (folder or pxrd_library.sqlite) or a "
+                                  "compressed one's file")
     ap.add_argument("--batch", type=int, default=100)
     ap.add_argument("--allow-same-structure", action="store_true",
                     help="import a CIF even if the same structure is already in the library")
@@ -42,9 +46,8 @@ def main(argv=None):
     if not re.fullmatch(r"[a-z][a-z0-9]*", args.source):
         raise SystemExit("--source must be lower-case letters and digits (it becomes an id prefix)")
 
-    lib = sm.lib_dir(args.lib)
     inst = sm.load_instrument()
-    conn = L.open_db(lib, inst)
+    conn, lib, base = L.open_target(args.lib, inst)
     files = []
     for f in args.folders:
         p = Path(f)
@@ -53,13 +56,15 @@ def main(argv=None):
     for path in files:
         for outcome, _ in L.ingest(conn, lib, path.read_bytes(), str(path.resolve()), args.source,
                                    args.source, allow_update=args.update,
-                                   check_structure=not args.allow_same_structure):
+                                   check_structure=not args.allow_same_structure, base=base):
             counts[outcome] += 1
     print(f"{len(files)} files: {counts['skip']} already in library, "
           f"{counts['same']} same structure as an entry, "
           f"{counts['update']} COD updates flagged, {counts['updated']} updated, "
           f"{counts['new']} new" + (f", {counts['nosites']} with no atom sites" if counts["nosites"] else ""))
     L.process(conn, lib, inst, batch=args.batch)
+    L.finish_target(conn, lib, base, inst)
+    conn.close()
 
 
 if __name__ == "__main__":
