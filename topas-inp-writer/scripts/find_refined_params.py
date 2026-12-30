@@ -189,6 +189,7 @@ NAMED_VALUE_KEYWORDS = DIRECT_AT_KEYWORDS
 
 
 def line_of(text, pos):
+    """The 1-indexed line that offset pos of text is on."""
     return text.count("\n", 0, pos) + 1
 
 
@@ -224,6 +225,7 @@ def loop_multiplier(p, clean_text, for_loop_spans, named):
 
 
 def _in_any_span(pos, spans):
+    """Whether pos lies in any of the (start, end) spans; the end is outside."""
     return any(s <= pos < e for s, e in spans)
 
 
@@ -670,6 +672,7 @@ def parse_named_keyword_values(clean_text, exclude_spans):
 
 
 def main():
+    """The command line: list the refined parameters after macro expansion, and count them."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("-o", "--output", help="write the report to this file instead of stdout")

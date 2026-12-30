@@ -96,6 +96,7 @@ def metric(a, b, c, al, be, ga):
 
 
 def cell_params(G):
+    """(a, b, c, alpha, beta, gamma) in A and degrees from a metric tensor G."""
     a, b, c = np.sqrt(np.diag(G))
     al = np.degrees(np.arccos(G[1, 2] / (b * c)))
     be = np.degrees(np.arccos(G[0, 2] / (a * c)))
@@ -148,6 +149,7 @@ def niggli(G, rel_eps=1e-5):
 
 
 def _unimodular():
+    """Every 3x3 matrix of -1, 0 and 1 with determinant +1 or -1: the changes of basis tried."""
     m = np.array(list(itertools.product((-1, 0, 1), repeat=9))).reshape(-1, 3, 3)
     d = np.rint(np.linalg.det(m))
     return m[np.abs(d) == 1].astype(float)
@@ -186,6 +188,7 @@ CENTRING_TESTS = [("A", [0, .5, .5]), ("B", [.5, 0, .5]), ("C", [.5, .5, 0]),
 
 
 def _order(M):
+    """The order of a rotation matrix: the power (1 to 6) that gives the identity, or 0."""
     X = np.eye(3, dtype=int)
     for k in range(1, 7):
         X = X @ M
@@ -195,6 +198,7 @@ def _order(M):
 
 
 def _shortest(vs, G):
+    """The shortest of the lattice vectors vs (rows) under the metric G."""
     return vs[np.argmin(np.einsum("ni,ij,nj->n", vs, G, vs))]
 
 
@@ -293,6 +297,8 @@ def hnf(n):
 
 
 def parse_ndx(path):
+    """The solutions of a TOPAS .ndx file (TOPAS 7 or 9), in file order: dicts of rank, sg, uni (unindexed
+    lines), vol, gof, zero and cell."""
     rows = []
     with open(path, encoding="utf-8", errors="replace") as fh:
         for rank, line in enumerate(l for l in fh if ROW.match(l.split("'")[0])):
@@ -315,6 +321,7 @@ def parse_ndx(path):
 
 
 def main(argv=None):
+    """The command line: group the solutions into lattices and print the families and how they are related."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("ndx")
     ap.add_argument("--tol", type=float, default=0.005,

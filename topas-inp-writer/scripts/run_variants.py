@@ -149,6 +149,8 @@ def comment_out(text, pattern):
 # --------------------------------------------------------------------------
 
 class VariantRunner:
+    """Runs variants of one .inp, each a change to its text, one after another, and compares their fits with the
+    base file's."""
     def __init__(self, base_inp, workdir=None, tc_path=None, data_dir=None,
                  keep_outputs=False, timeout=None):
         """`data_dir` is where the base file's relative `xdd` path resolves
@@ -212,6 +214,8 @@ class VariantRunner:
         return RP_RE.sub(sub, text)
 
     def _prepare(self, name, transform):
+        """Write the variant's .inp to the work folder, with the data path made absolute and the output macros
+        removed or renamed; returns its path."""
         text = XDD_RE.sub(
             lambda m: m.group(1) + '"' + topas_install.topas_path(os.path.join(
                 self.data_dir, m.group(2).strip('"'))) + '"', self.base_text, count=1)
@@ -238,6 +242,7 @@ class VariantRunner:
         return path
 
     def _run_one(self, name, transform):
+        """Run one variant and return its results as a dict: rwp, gof, npar, limits, inp and out, or error."""
         path = self._prepare(name, transform)
         out_path = path[:-4] + ".out"
         if os.path.exists(out_path):
@@ -264,6 +269,7 @@ class VariantRunner:
                 "limits": limits}
 
     def run(self, echo=True):
+        """Run the base file, then every variant; prints the table if echo. Returns the list of results."""
         results = [self._run_one("base", lambda t: t)]
         for name, transform in self.variants:
             results.append(self._run_one(name, transform))
@@ -273,6 +279,7 @@ class VariantRunner:
 
     @staticmethod
     def format_table(results):
+        """The results as a text table, Rwp also as its difference from the base file's."""
         base = next((r for r in results if r["name"] == "base" and not r["error"]), None)
         w = max([len(r["name"]) for r in results] + [7])
         lines = ["%-*s %9s %8s %8s %6s  %s" % (w, "variant", "Rwp", "dRwp", "GoF", "Npar", "limits")]

@@ -35,6 +35,7 @@ HUMP_FRACTION = sm.threshold("HUMP_FRACTION")
 
 
 def _num(s):
+    """A TOPAS number without its error suffix, as a float, or None."""
     try:
         return float(s.split("`")[0])
     except (ValueError, AttributeError):

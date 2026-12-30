@@ -294,28 +294,35 @@ class ScoreJob:
         self.thread = threading.Thread(target=self._work, daemon=True)
 
     def start(self):
+        """Start the thread; returns the job."""
         self.thread.start()
         return self
 
     @property
     def alive(self):
+        """Whether the thread is still running."""
         return self.thread.is_alive()
 
     @property
     def elapsed(self):
+        """Seconds since the start, as text."""
         return f"{time.time() - self.t0:.0f} s"
 
     def stop(self):
+        """Ask the run to stop at its next progress call."""
         self._stop = True
 
     def stop_round(self):
+        """Ask the run to end after the round going on, keeping the picks so far."""
         self.stopping = True
 
     def _round_done(self, n):
+        """The screen's round_done: note the round; False ends the rounds."""
         self.rounds_done = n
         return not self.stopping
 
     def _progress(self, stage, done, total):
+        """The screen's progress: update label, frac and the timing log; False stops the screen."""
         if not self.marks or self.marks[-1][0] != stage:
             self.marks.append((stage, time.time() - self.t0))
         self.label = f"{stage}: {done}/{total}"
@@ -330,6 +337,7 @@ class ScoreJob:
             raise JobRefused("Scoring stopped: the list is unchanged.")
 
     def _work(self):
+        """The thread: prepare, then score_entries; sets result or error."""
         try:
             if self.prepare:
                 self.prepare(self)

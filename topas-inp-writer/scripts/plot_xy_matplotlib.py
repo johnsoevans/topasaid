@@ -52,6 +52,8 @@ TICK_ROW_FRACTION = 0.045  # height of each tick row, fraction of the main Y-ran
 
 
 def render(series, title, out_path, ticks=None, stats=None, dpi=150, xlabel="2θ (°)"):
+    """Draw the series to out_path: the curves, difference curves (kind 'diff') below them on a shared offset,
+    tick marks and the statistics in the title."""
     fig, ax = plt.subplots(figsize=(10, 5.6))
 
     main_series = [s for s in series if s.get("kind") != "diff"]
@@ -107,6 +109,7 @@ def render(series, title, out_path, ticks=None, stats=None, dpi=150, xlabel="2θ
 
 
 def main():
+    """The command line (plot_xy.py's options, for a static image)."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("xy_files", nargs="*",
                         help="one or more XY(E) data files to overlay (not used with --phases), or one or more "

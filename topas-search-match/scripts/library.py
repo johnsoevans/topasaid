@@ -325,6 +325,7 @@ KEEP_TAG = re.compile(
 
 
 def _text_field(lines, j):
+    """The ;-delimited text field that starts at line j: (its lines, the index after it)."""
     blk = [lines[j]]
     j += 1
     while j < len(lines) and not lines[j].startswith(";"):
@@ -417,12 +418,14 @@ def trim_cif(text: str) -> list[str]:
 
 
 def canonical(trimmed: str) -> str:
+    """A trimmed CIF reduced to compare: white space evened out, comments and the data_ line left out."""
     keep = [re.sub(r"\s+", " ", ln.strip()) for ln in trimmed.splitlines()]
     keep = [ln for ln in keep if ln and not ln.startswith("#") and not ln.lower().startswith("data_")]
     return "\n".join(keep)
 
 
 def _scalar(lines, *tags):
+    """The first of these tags with a value in the CIF, or None ('?' and '.' count as none)."""
     for t in tags:
         v = cif_to_str.find_scalar_tag(lines, t)
         if v not in (None, "?", "."):
@@ -431,6 +434,7 @@ def _scalar(lines, *tags):
 
 
 def _num(v):
+    """A CIF number as a float, or None."""
     if v is None:
         return None
     try:
@@ -452,6 +456,8 @@ def code_id(lines) -> str | None:
 
 
 def cif_metadata(trimmed: str) -> dict:
+    """What the entries table keeps of a CIF: formula, space group, cell, conditions, density, name, reference
+    and COD revision; None where it is not given."""
     lines = trimmed.splitlines()
     rev = re.search(r"#\$Revision:\s*(\d+)", trimmed)
     formula = _scalar(lines, "_chemical_formula_sum")
@@ -627,6 +633,7 @@ def derive_formula(lib: Path, trimmed: str) -> tuple[str, int] | None:
 # Ingest: one raw CIF file -> trimmed entries (status 'pending')
 # ==========================================================================
 def _sg_key(sg):
+    """A space group symbol as a key to compare: no spaces or underscores, lower case."""
     return re.sub(r"[\s_]", "", (sg or "")).lower()
 
 
@@ -740,6 +747,7 @@ def ingest(conn, lib: Path, raw: bytes, original: str, source: str, prefix: str,
 
 
 def delete_entry(conn, lib, eid):
+    """Delete an entry: its rows and its files. The caller commits."""
     row = conn.execute("SELECT cif_path, str_path, stick_path FROM entries WHERE entry_id = ?",
                        (eid,)).fetchone()
     if row:
@@ -754,6 +762,8 @@ def delete_entry(conn, lib, eid):
 # Convert (cif_to_str) and simulate (TOPAS, batched, bisected on failure)
 # ==========================================================================
 def convert_pending(conn, lib: Path) -> int:
+    """Convert each pending entry's CIF to a str block; one that cannot be is marked failed with the reason.
+    Returns how many were pending."""
     rows = conn.execute("SELECT entry_id, stem, cif_path FROM entries WHERE status = 'pending'").fetchall()
     for r in rows:
         try:
@@ -1369,6 +1379,7 @@ def stored_hash(conn):
 
 
 def _chunks(eids):
+    """The ids in lists of at most SQL_CHUNK, for one query each."""
     eids = list(eids)
     return [eids[i:i + SQL_CHUNK] for i in range(0, len(eids), SQL_CHUNK)]
 
@@ -1516,6 +1527,7 @@ def compact_library(conn, inst) -> int:
 
 
 def process(conn, lib, inst, batch=100, echo=True, check_syntax=False):
+    """Convert the pending CIFs and simulate what has not been simulated; returns simulate's counts."""
     n = convert_pending(conn, lib)
     if echo and n:
         print(f"Converted {n} pending CIF(s) with cif_to_str.py.")
@@ -1530,6 +1542,7 @@ def process(conn, lib, inst, batch=100, echo=True, check_syntax=False):
 # COD
 # ==========================================================================
 def _get(url: str, retries=4, timeout=60) -> bytes:
+    """Download a URL, trying again after a network error with a longer wait each time."""
     delay = 2.0
     for attempt in range(retries):
         try:
@@ -1585,6 +1598,7 @@ def stored_ids(text: str) -> tuple[list[str], list[str]]:
 
 
 def subsystems(allowed, require):
+    """Every combination of the allowed elements that has all of require, as sorted lists."""
     allowed = sorted(set(allowed))
     for k in range(1, len(allowed) + 1):
         for s in itertools.combinations(allowed, k):
@@ -1746,6 +1760,8 @@ def export_sticks(conn, eid, out_dir: Path, wavelength=None, min_rel=1.0, inst=N
 # Batch-size timing
 # ==========================================================================
 def timing(conn, lib, inst, n):
+    """Time the simulation of n entries in one, ten and n .inp files; returns {entries per file: seconds}. The
+    entries are stored again from the new results."""
     rows = conn.execute("SELECT * FROM entries WHERE status = 'ok' ORDER BY entry_id LIMIT ?", (n,)).fetchall()
     if len(rows) < n:
         raise SystemExit(f"Only {len(rows)} simulated entries; need {n} for the timing run.")
@@ -1771,6 +1787,7 @@ def timing(conn, lib, inst, n):
 # CLI
 # ==========================================================================
 def main(argv=None):
+    """The command line (the module's docstring lists the commands)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lib", help="the full library's folder, or its pxrd_library.sqlite; fetch and process "
                                   "also take a compressed library's file (default "

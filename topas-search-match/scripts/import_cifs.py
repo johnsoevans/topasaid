@@ -32,6 +32,7 @@ import library as L
 
 
 def main(argv=None):
+    """The command line: add the folders' CIFs to the library, then simulate the new entries."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+")
     ap.add_argument("--source", default="usr",

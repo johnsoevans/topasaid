@@ -261,6 +261,7 @@ def cell_matrix(a, b, c, al, be, ga):
 
 
 def frac_to_cart(m, p):
+    """Fractional coordinates p to Cartesian, m the cell's 3x3 matrix."""
     (m00, m01, m02), (m10, m11, m12), (m20, m21, m22) = m
     x, y, z = p
     return (
@@ -289,6 +290,7 @@ def frac_to_cart(m, p):
 # ---------------------------------------------------------------------------
 
 def mat3_mul(A, B):
+    """The product of two 3x3 matrices."""
     return tuple(
         tuple(sum(A[i][k] * B[k][j] for k in range(3)) for j in range(3))
         for i in range(3)
@@ -296,10 +298,12 @@ def mat3_mul(A, B):
 
 
 def mat3_transpose(A):
+    """The transpose of a 3x3 matrix."""
     return tuple(tuple(A[j][i] for j in range(3)) for i in range(3))
 
 
 def mat3_inverse(A):
+    """The inverse of a 3x3 matrix, or None if it is singular."""
     a, b, c = A[0]
     d, e, f = A[1]
     g, h, i = A[2]
@@ -315,6 +319,7 @@ def mat3_inverse(A):
 
 
 def reciprocal_lengths(a, b, c, al, be, ga):
+    """(a*, b*, c*) of a cell, angles in degrees, no 2 pi; None for a cell without volume."""
     al_r, be_r, ga_r = math.radians(al), math.radians(be), math.radians(ga)
     cos_al, cos_be, cos_ga = math.cos(al_r), math.cos(be_r), math.cos(ga_r)
     sin_al, sin_be, sin_ga = math.sin(al_r), math.sin(be_r), math.sin(ga_r)
@@ -352,6 +357,8 @@ def rotate_u_cart(u_cart, rows_frac, cell_m, cell_m_inv):
 
 
 def _resolve_adp_forms(forms, tag=""):
+    """The six u values of a site as numbers {name: value}, following plain equations and Get() ties; None
+    unless all six are known. tag: the site's suffix on the names."""
     known = {}
     for n, form in forms.items():
         if form[0] == "value":
@@ -416,6 +423,8 @@ def resolve_site_adps(site_slice, site_name=None):
 # ---------------------------------------------------------------------------
 
 def element_for_site(site_slice):
+    """The element of a site line, or None; a symbol not in ELEMENT_TABLE falls back to its first letter if that
+    is an element."""
     m = ELEMENT_SYMBOL_RE.search(site_slice)
     if not m:
         return None
@@ -473,6 +482,8 @@ def expand_site_orbit(point, symops, tol=1e-4):
 
 
 def gather_atoms(inp_path, phase_index, warnings):
+    """Read a str block and fill the cell by symmetry. Returns (atoms, the cell's corners, space group, cell,
+    phase_index, number of str blocks); problems are added to warnings."""
     with open(inp_path, encoding="utf-8") as f:
         raw = f.read()
     # Strip refined-value error suffixes (`48.06`_1.21` -> `48.06`) before
@@ -917,6 +928,7 @@ draw();
 
 
 def build_html(atoms, corners, bonds, symbol, cell, title, phase_index, phase_total):
+    """The self-contained page: atoms, ADP ellipsoids, bonds and the cell."""
     a, b, c, al, be, ga = cell
     elements_used = sorted(set(atom["element"] for atom in atoms))
     legend_html = "".join(
@@ -973,6 +985,7 @@ def compute_bonds(atoms, tolerance):
 
 
 def main():
+    """The command line: write the 3D page for one str block."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("-o", "--output", help="write HTML to this path instead of <input>_str3d.html")

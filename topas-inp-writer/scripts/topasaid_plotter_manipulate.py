@@ -26,7 +26,7 @@ from dash.exceptions import PreventUpdate
 
 from pattern_ops import align_shift, apply_shift, height_of_offset, set_bkg_estimate
 from read_riet import fnum
-from topasaid_plotter_ui import _bar, _btn, _dim, _num, _radio, _row, _section, _sub, _tip
+from topasaid_plotter_ui import _bar, _btn, _dim, _fold, _note, _num, _radio, _row, _section, _tip
 
 EMPTY = {"kind": "zero", "zero": 0.0, "height": 0.0, "sub": 0.0}
 KINDS = [("zero", "zero"), ("height", "displacement")]
@@ -34,11 +34,15 @@ MAX_SHIFT = {"zero": 0.3, "height": 0.5}         # Align's starting search range
 
 
 class Manipulate:
+    """The Manipulate pattern part of RietApp: each pattern's shift, subtraction and scale (self.manip,
+    self.multi['scale']), applied when it is drawn; the data files are not changed."""
     # ---- state ----------------------------------------------------------------------------------
     def mn_get(self, key):
+        """Pattern key's entry of self.manip, blanks filled from EMPTY (a copy)."""
         return dict(EMPTY, **self.manip.get(key, {}))
 
     def mn_set(self, key, **kw):
+        """Change values of pattern key's entry; one that does nothing any more is dropped."""
         m = dict(self.mn_get(key), **kw)
         if any(m[k] for k in ("zero", "height", "sub")) or m["kind"] != "zero":
             self.manip[key] = m
@@ -144,6 +148,8 @@ class Manipulate:
 
     # ---- the panel ------------------------------------------------------------------------------
     def manipulate_section(self):
+        """The Manipulate pattern panel: who it applies to, the resets and Write patterns as shown, then the
+        x-axis (shift, align), intensity and background changes."""
         st = self.st
         return _section([
             _row("Apply to", _radio("mn_who", [("shown", "shown"), ("selected", "selected"),
@@ -152,72 +158,75 @@ class Manipulate:
                  "or every ticked one.\n"
                  "The boxes show the values of the displayed pattern."),
             html.Div(id="mn_note", className="rp-note"),
-            _sub("Shift"),
-            _dim("mn", _row("Shift by", _radio("mn_kind", KINDS, "zero")),
-                 _row("Amount", _bar(_num("mn_shift", 0, 0.01, "92px"), html.Span("°", id="mn_unit"),
-                                     cls="rp-nowrap"))),
-            _tip("mn_kind", "zero: every point moves by the same shift.\n"
-                 "displacement: a sample too high or low, or a capillary off centre; the shift changes with angle. Needs a 2θ "
-                 "axis, and the geometry and radius below."),
-            _tip("mn_shift", "Positive moves the peaks to the right. The file is not changed.\n"
-                 "Or turn on the move button above the plot and drag the pattern.\n"
-                 "In TOPAS, a displacement has the same sign as Specimen_Displacement, a zero the opposite sign to Zero_Error."),
-            html.Div(id="mn_geo_box", children=[
-                _row("Geometry", _radio("mn_geom", [("bb", "Bragg-Brentano"), ("cap", "capillary")], st["mn_geom"])),
-                _row("Radius", _num("mn_radius", st["mn_radius"], 0.5, "104px", unit="mm", min=1))]),
-            _tip("mn_geom", "How a displacement h moves the peaks (R: goniometer radius).\n"
-                 "Bragg-Brentano: 2h·cosθ/R.\n"
-                 "Capillary, off centre across the beam: h·cos2θ/R."),
-            _tip("mn_radius", "217.5 mm is usual for a Bruker D8 Advance; some have 280 mm. A wrong radius only scales the displacement in "
-                 "mm."),
-            _sub("Intensity"),
-            _dim("mn:2", _bar(_num("mn_sub", 0, 10, "128px", before="subtract"),
-                              _num("mn_scale", 1, 0.1, "104px", before="then ×", min=0), cls="rp-nowrap",
-                              id="mn_int_box")),
-            _tip("mn_int_box", "y shown = scale × (y − subtract), for Yobs and Ycalc. The scale is also the scale box of the pattern's row in "
-                 "Multiple patterns.\n"
-                 "The subtract box does nothing when the background is subtracted."),
-            _sub("Align"),
-            _bar(_btn("Align ticked to the one shown", "mn_align"), html.Div(_num("mn_max", MAX_SHIFT["zero"], 0.1, "96px", before="±", min=0), id="mn_max_box")),
-            _tip("mn_max_box", "The largest shift Align tries, either way (° or mm). A pattern whose best shift is at this limit is left as "
-                 "it was: try a larger number. Too large a number can match the wrong peaks."),
-            _tip("mn_align", "Shift every ticked pattern to match the pattern shown, comparing whole patterns.\n"
-                 "Warning: this also hides real peak shifts (thermal expansion, composition)."),
-            _sub("All patterns"),
-            html.Div("Normalise and Background always act on every pattern: Apply to and Reset do not change "
-                     "them.", className="rp-note"),
-            _dim("m_norm", html.Div(id="mp_norm_box", children=[
-                _row("Normalise", _radio("mp_norm", [("none", "none"), ("max", "max"), ("area", "mean")],
-                                         st["mp_norm"]))])),
-            _tip("mp_norm_box", "Overlay, waterfall and surface: scale the patterns. "
-                 "max: all have the same highest point. mean: all have the same mean intensity.\n"
-                 "Only changes the plot and Write patterns as shown."),
-            _dim("bkg", _row("Background", _radio("bkg_mode", [("include", "include"), ("subtract", "subtract")],
-                                                  st["bkg_mode"]))),
-            _dim("bkg:2", html.Div(id="bkg_est_box", children=[
-                _row("Bkg model", _radio("bkg_est", [("asls", "AsLS"), ("rolling", "rolling")], st["bkg_est"])),
-                html.Div(id="asls_row", children=_row("AsLS", _bar(
-                    _num("bkg_width", st["bkg_width"], 0.5, "96px", before="smooth"),
-                    _num("bkg_p", st["bkg_p"], 0.005, "84px", before="p"), cls="rp-nowrap")))])),
-            _tip("bkg_est_box", "How the background of plain data files (.xy, .xye, .raw) is estimated; a Rietveld "
-                 "fit uses TOPAS's refined background. Tick bkg under Plot options in Display to see it.\n"
-                 "AsLS: a smooth curve kept under the peaks. smooth: the shortest wiggle it can follow, in degrees "
-                 "(larger = stiffer). p: how far under the data it is kept (0.001 = lower, 0.1 = follows the "
-                 "peaks).\nRolling: the 10th percentile in a 2° window."),
-            _sub("Finish"),
-            html.Div(className="rp-grid2", children=[_btn("Reset", "mn_reset"), _btn("Reset all", "mn_reset_all"),
-                                                     _btn("Write patterns as shown", "mn_write", className="rp-tight")]),
+            _bar(_btn("Reset", "mn_reset"), _btn("Reset all", "mn_reset_all"),
+                 _btn("Write patterns as shown", "mn_write"), cls="rp-fill"),
             _tip("mn_reset", "Remove the shift, subtract and scale of the patterns chosen under Apply to. Normalise "
                  "and Background stay as they are."),
             _tip("mn_reset_all", "Remove the shift, subtract and scale of every pattern in the list. Normalise and "
                  "Background stay as they are."),
             _tip("mn_write", "Save the pattern shown (or every ticked one in overlay, waterfall and surface) as "
                  "<file>_manipulated.xye next to its data file, with the shift, background, normalisation and "
-                 "scale on screen. The same button as in Save / Export."),
+                 "scale on screen. The same button as in Save / Export, Patterns."),
+            _fold("mn_x", "x-axis changes", [
+                _dim("mn", _row("Shift by", _radio("mn_kind", KINDS, "zero")),
+                     _row("Amount", _bar(_num("mn_shift", 0, 0.01, "92px"), html.Span("°", id="mn_unit"),
+                                         cls="rp-nowrap"))),
+                _tip("mn_kind", "zero: every point moves by the same shift.\n"
+                     "displacement: a sample too high or low, or a capillary off centre; the shift changes with angle. Needs a 2θ "
+                     "axis, and the geometry and radius below."),
+                _tip("mn_shift", "Positive moves the peaks to the right. The file is not changed.\n"
+                     "Or turn on the move button above the plot and drag the pattern.\n"
+                     "In TOPAS, a displacement has the same sign as Specimen_Displacement, a zero the opposite sign to Zero_Error."),
+                html.Div(id="mn_geo_box", children=[
+                    _row("Geometry", _radio("mn_geom", [("bb", "Bragg-Brentano"), ("cap", "capillary")], st["mn_geom"])),
+                    _row("Radius", _num("mn_radius", st["mn_radius"], 0.5, "104px", unit="mm", min=1))]),
+                _tip("mn_geom", "How a displacement h moves the peaks (R: goniometer radius).\n"
+                     "Bragg-Brentano: 2h·cosθ/R.\n"
+                     "Capillary, off centre across the beam: h·cos2θ/R."),
+                _tip("mn_radius", "217.5 mm is usual for a Bruker D8 Advance; some have 280 mm. A wrong radius only scales the displacement in "
+                     "mm."),
+                _bar(_btn("Align ticked to the one shown", "mn_align"), html.Div(_num("mn_max", MAX_SHIFT["zero"], 0.1, "96px", before="±", min=0), id="mn_max_box")),
+                _tip("mn_max_box", "The largest shift Align tries, either way (° or mm). A pattern whose best shift is at this limit is left as "
+                     "it was: try a larger number. Too large a number can match the wrong peaks."),
+                _tip("mn_align", "Shift every ticked pattern to match the pattern shown, comparing whole patterns.\n"
+                     "Warning: this also hides real peak shifts (thermal expansion, composition)."),
+            ]),
+            _fold("mn_int", "Intensity changes", [
+                _dim("mn:2", _bar(_num("mn_sub", 0, 10, "128px", before="subtract"),
+                                  _num("mn_scale", 1, 0.1, "104px", before="then ×", min=0), cls="rp-nowrap",
+                                  id="mn_int_box")),
+                _tip("mn_int_box", "y shown = scale × (y − subtract), for Yobs and Ycalc. The scale is also the scale box of the pattern's row in "
+                     "Multiple patterns.\n"
+                     "The subtract box does nothing when the background is subtracted."),
+                _dim("m_norm", html.Div(id="mp_norm_box", children=[
+                    _row("Normalise", _radio("mp_norm", [("none", "none"), ("max", "max"), ("area", "mean")],
+                                             st["mp_norm"]))])),
+                _tip("mp_norm_box", "Overlay, waterfall and surface: scale the patterns. "
+                     "max: all have the same highest point. mean: all have the same mean intensity.\n"
+                     "Acts on every pattern: Apply to and Reset do not change it. Only changes the plot and Write "
+                     "patterns as shown."),
+            ]),
+            _fold("mn_bkg", "Background", [
+                _note("Normalise and Background act on every pattern, whatever Apply to says; Reset leaves them."),
+                _dim("bkg", _row("Background", _radio("bkg_mode", [("include", "include"), ("subtract", "subtract")],
+                                                      st["bkg_mode"]))),
+                _dim("bkg:2", html.Div(id="bkg_est_box", children=[
+                    _row("Bkg model", _radio("bkg_est", [("asls", "AsLS"), ("rolling", "rolling")], st["bkg_est"])),
+                    html.Div(id="asls_row", children=_row("AsLS", _bar(
+                        _num("bkg_width", st["bkg_width"], 0.5, "96px", before="smooth"),
+                        _num("bkg_p", st["bkg_p"], 0.005, "84px", before="p"), cls="rp-nowrap")))])),
+                _tip("bkg_est_box", "How the background of plain data files (.xy, .xye, .raw) is estimated; a Rietveld "
+                     "fit uses TOPAS's refined background. Tick bkg under Plot options in Display and style (or the "
+                     "icon above the plot) to see it.\n"
+                     "AsLS: a smooth curve kept under the peaks. smooth: the shortest wiggle it can follow, in degrees "
+                     "(larger = stiffer). p: how far under the data it is kept (0.001 = lower, 0.1 = follows the "
+                     "peaks).\nRolling: the 10th percentile in a 2° window."),
+            ]),
         ])
 
     # ---- callbacks ------------------------------------------------------------------------------
     def manipulate_callbacks(self):
+        """The panel's boxes: filled for the pattern shown, their edits applied, the resets, and Align."""
         app = self.app
 
         @app.callback(Output("mn_kind", "value"), Output("mn_kind", "options"), Output("mn_shift", "value"),

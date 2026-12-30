@@ -203,6 +203,7 @@ def _read_blocks(path):
 
 
 def _block_rows(block, key, ncol):
+    """The block's rows under key as an array; an empty one with ncol columns if there are none."""
     v = block.get(key)
     if isinstance(v, np.ndarray):
         return v
@@ -306,6 +307,7 @@ class Pattern:
 
     @classmethod
     def _bare(cls, name, path, x, lam):
+        """A pattern with x and an axis but no curves yet; lam None: the axis is not 2theta."""
         p = cls.__new__(cls)
         p.name, p.file, p.warnings, p.phases, p.info = name, path, [], [], {}
         p.x = np.asarray(x, dtype=float)
@@ -392,6 +394,7 @@ class Pattern:
             self.axis, self.tof = "tof", coef
 
     def x_to_d(self, x):
+        """x on the pattern's own axis (2theta or time of flight) as d; unchanged on any other axis."""
         x = np.asarray(x, dtype=float)
         if self.axis == "2theta":
             with np.errstate(divide="ignore", invalid="ignore"):

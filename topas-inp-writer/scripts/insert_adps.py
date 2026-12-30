@@ -64,6 +64,7 @@ BEQ_TO_U_FACTOR = 8 * math.pi ** 2  # Beq = 8 pi^2 Uiso
 
 
 def parse_line_range(s):
+    """argparse type for --lines: 'START-END' as (start, end), 1-indexed and inclusive."""
     m = re.match(r"^(\d+)-(\d+)$", s.strip())
     if not m:
         raise argparse.ArgumentTypeError("expected START-END, e.g. 26-28")
@@ -261,6 +262,7 @@ def insert_adps(raw, line_range=None):
 
 
 def main():
+    """The command line: replace beq by ADPs on the chosen sites, then write or print the file."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("--lines", type=parse_line_range,

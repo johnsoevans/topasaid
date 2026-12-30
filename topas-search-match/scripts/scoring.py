@@ -169,6 +169,7 @@ def ka2_doublet(lines):
 # Observed pattern
 # --------------------------------------------------------------------------
 def read_pattern(path: Path, work: Path, timeout=120):
+    """(x, y) of a pattern file. A .raw is copied to work first, as TOPAS may be needed to read it."""
     path = Path(path).resolve()
     if path.suffix.lower() == ".raw":
         work.mkdir(parents=True, exist_ok=True)
@@ -184,6 +185,8 @@ def read_pattern(path: Path, work: Path, timeout=120):
 
 
 class Observed:
+    """The pattern as the screen sees it: its peaks (pos, net height, area), background and satellite lines.
+    sig_mult: the peak search's threshold."""
     def __init__(self, x, y, lam, mono_deg, lines=None, sig_mult=None):
         self.sig = sig_mult or SIG_MULT
         self.full_lines = FULL_LINES     # the screen raises it for a wide search with no chemistry
@@ -211,6 +214,7 @@ class Observed:
         return {k: v for k, v in self.__dict__.items() if k not in ("_near", "_tables", "_btab")}
 
     def detect_limit(self, tth):
+        """The lowest peak height that would be found at tth, from the background there."""
         return self.sig * np.sqrt(np.maximum(np.interp(tth, self.x, self.bkg), 1.0))
 
     TABLE_STEP = 0.005      # deg
@@ -481,6 +485,7 @@ REFIT_EXTRA = 3      # lines matched beyond the number of fitted parameters
 
 
 def _recip(cell):
+    """The reciprocal metric tensor of a cell (a, b, c, alpha, beta, gamma)."""
     a, b, c, al, be, ga = cell
     al, be, ga = np.radians([al, be, ga])
     G = np.array([[a * a, a * b * np.cos(ga), a * c * np.cos(be)],
@@ -1152,6 +1157,7 @@ def uniaxial_forms(conn, cands, inst):
 
 
 def wide_grid(uniaxial: bool):
+    """The cell changes tried over WIDE_CELL_RANGE, (along a, along c): independent if uniaxial, else equal."""
     fs = np.linspace(-WIDE_CELL_RANGE, WIDE_CELL_RANGE, 21)
     return [(fa, fc) for fa in fs for fc in fs] if uniaxial else [(f, f) for f in fs]
 
@@ -1427,6 +1433,7 @@ def _smear_entry(cand, d_range, k, u, step=0.0005, sigma=0.002):
 
 
 def _lags(step=0.0005):
+    """GROUP_SHIFT as a number of grid steps."""
     return int(round(GROUP_SHIFT / step))
 
 
@@ -1441,6 +1448,7 @@ def similarity(a, b, step=0.0005):
 
 
 def is_preferred(m):
+    """Whether the library marks a scored entry as preferred."""
     r = m["cand"]["row"]
     return "preferred" in r.keys() and bool(r["preferred"])
 
@@ -1554,10 +1562,12 @@ def _choose_reps(groups, sample_t):
 # Screen
 # --------------------------------------------------------------------------
 def high_pressure(r):
+    """Whether an entry was measured above HIGH_PRESSURE_KPA."""
     return r["pressure"] is not None and r["pressure"] > HIGH_PRESSURE_KPA
 
 
 def _connect_ro(lib):
+    """Open the full library read-only, rows by name."""
     import sqlite3
     db = Path(lib) if Path(lib).is_file() else Path(lib) / sm.DB_NAME    # the master's file or its folder
     conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
@@ -1592,7 +1602,18 @@ _worker_conns = {}
 
 
 def _worker_init():
-    """Workers run below normal priority, so the machine (and the plotter) stays responsive."""
+    """Workers run below normal priority, so the machine (and the plotter) stays responsive, and end
+    when the program that started them does, however it ends (the plotter's idle exit, a kill)."""
+    import multiprocessing as mp
+    import threading
+    parent = mp.parent_process()
+
+    def end_with_parent():
+        """Wait for the parent process to go, then end this one."""
+        parent.join()
+        os._exit(0)
+    if parent is not None:
+        threading.Thread(target=end_with_parent, daemon=True, name="end-with-parent").start()
     try:
         if os.name == "nt":
             import ctypes
@@ -1821,6 +1842,8 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
 def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
             include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst,
             fixed=None, round_done=None, quick=False, chemistry=None):
+    """The work of screen(), which documents the arguments; inst: the instrument, loaded; workers: the worker
+    processes, or None. Returns the report."""
     lib = Path(lib)
     parse_chemistry(chemistry)          # a bad query stops here, before anything is loaded
     clib = compressed_lib(lib)           # a compressed library (pxrd_compressed), or None: the master
@@ -2439,6 +2462,7 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
 
 
 def print_report(rep):
+    """Print a screen's report: the shortlist, satellite lines, exclusions and what is unexplained."""
     print(f"{Path(rep['pattern']).name}: {rep['n_observed']} observed peaks, "
           f"{rep['n_candidates']} library candidates, {len(rep['satellites'])} satellite lines")
     if rep.get("quick"):
@@ -2480,6 +2504,7 @@ def print_report(rep):
 
 
 def main(argv=None):
+    """The command line: screen the pattern and write <stem>_screen.json."""
     for stream in (sys.stdout, sys.stderr):      # a console that cannot show λ must not stop --help or the table
         try:
             stream.reconfigure(errors="replace")

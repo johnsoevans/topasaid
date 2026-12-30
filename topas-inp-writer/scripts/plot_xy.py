@@ -161,6 +161,7 @@ YOBS_PALETTE = [
 
 
 def rgb_to_hex(rgb):
+    """(r, g, b), 0-255, as '#rrggbb'; values outside are clipped."""
     return "#{:02x}{:02x}{:02x}".format(*(max(0, min(255, c)) for c in rgb))
 
 
@@ -170,6 +171,7 @@ def yobs_phase_color(i):
 
 
 def parse_xy_file(path):
+    """The first two numbers of each line as (xs, ys); comments and lines with fewer are skipped."""
     xs = []
     ys = []
     with open(path, encoding="utf-8", errors="ignore") as f:
@@ -816,6 +818,7 @@ def build_stats_html(stats):
 
 
 def build_html(series, title, ticks=None, stats=None, xlabel="2θ (°)"):
+    """The self-contained page for the series, with tick marks and statistics if given."""
     ticks = ticks or []
     all_x = [x for s in series for x in s["x"]]
     xmin_disp = f"{min(all_x):.4g}" if all_x else "n/a"
@@ -951,10 +954,12 @@ def build_tick_groups(ticks_spec):
 
 
 def is_riet(path):
+    """Whether the name ends in .riet."""
     return path.lower().endswith(".riet")
 
 
 def _fmt_stat(v, pct=False):
+    """A statistic as text, with two decimals and % if pct, else three; None if it is not a number."""
     try:
         f = float(v)
     except (TypeError, ValueError):
@@ -1057,6 +1062,7 @@ def build_riet_plot(riet_paths):
 
 
 def main():
+    """The command line: plot XY files or .riet files to one page."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("xy_files", nargs="*",
                         help="one or more XY(E) data files to overlay (not used with --phases), or one or more "

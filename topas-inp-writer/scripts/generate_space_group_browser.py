@@ -105,6 +105,7 @@ def parse_sgcom5(text: str) -> list[dict]:
 
 
 def find_sgcom5(explicit: str | None) -> Path:
+    """The path of sgcom5.txt: the one given, else the TOPAS install's."""
     if explicit:
         return Path(explicit)
     topas_dir = os.environ.get("TOPAS_DIR")
@@ -114,6 +115,7 @@ def find_sgcom5(explicit: str | None) -> Path:
 
 
 def main():
+    """The command line: read sgcom5.txt and replace the DATA line of the browser page with its space groups."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sgcom5", help="Path to sgcom5.txt (default: $TOPAS_DIR/sgcom5.txt)")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="Output HTML path")

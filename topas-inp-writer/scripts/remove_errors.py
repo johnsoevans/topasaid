@@ -29,10 +29,12 @@ ERROR_SUFFIX_RE = re.compile(r"`_-?\d+\.?\d*(?:[eE][-+]?\d+)?")
 
 
 def remove_errors(text):
+    """(text without the error suffixes TOPAS adds to refined values, how many were removed)."""
     return ERROR_SUFFIX_RE.subn("", text)
 
 
 def main():
+    """The command line: rewrite the .inp, or write to -o, or print with --check."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("-o", "--output", help="write to this file instead of overwriting the input")

@@ -8,6 +8,7 @@ TOPAS finishes a run, and saves figures for papers and talks. It can also:
 - compare several patterns in one plot: overlaid, as a waterfall or as a 2D surface map;
 - plot refined values through a series (trends);
 - subtract the background of plain data files and write the result;
+- label peaks by clicking them;
 - draw powder patterns from a structure library over your data and, with the
   topas-search-match skill installed, rank them against it.
 
@@ -15,14 +16,14 @@ It is part of the topas-inp-writer skill for Claude. Claude can start it, set up
 for it and explain anything in this manual: ask it about "the TopasAId plotter".
 
 **How this manual is arranged.** Sections 1–4 cover getting started, the screen and the mouse.
-Sections 5–16 describe the panels, one section each, in the order of the icons down the left
+Sections 5–14 describe the panels, one section each, in the order of the icons down the left
 edge of the screen. **Help** opens the manual at the section for the panel that is open. A
 number in brackets, such as (8), points to a section.
 
 **Contents:** 1 Getting your refinement ready · 2 Starting the plotter · 3 The screen ·
-4 Mouse and keyboard · 5 Open / import · 6 Display · 7 Manipulate pattern · 8 Multiple patterns: overlay, waterfall
-and surface · 9 Peak search · 10 Search Match and Entries · 11 Rietveld phases · 12 Trends ·
-13 Save / Export · 14 Rietveld set up · 15 Style settings · 16 Settings · 17 Problems
+4 Mouse and keyboard · 5 Open / import · 6 Display and style · 7 Manipulate pattern · 8 Multiple patterns: overlay, waterfall
+and surface · 9 Peak search and labels · 10 Search Match and Entries · 11 Trends ·
+12 Save / Export · 13 Rietveld set up · 14 Settings · 15 Problems
 
 ## 1. Getting your refinement ready
 
@@ -80,7 +81,7 @@ Instead of the `.riet` you can give:
 - several `.riet` or pattern files: they make up the Model list in the order given, as with
   **Open…**, and the first is shown, so put the one to see first at the front
   (`python <skill>/scripts/topasaid_plotter.py best.riet other.riet`);
-- a session saved with Save session… (`sample_topasaid.zip`, 13);
+- a session saved with Save session… (`sample_topasaid.zip`, 12);
 - a folder (below);
 - nothing: then use **Open…** (5).
 
@@ -117,9 +118,9 @@ python <skill>/scripts/topasaid_plotter.py --trends results.txt --set tr_n=10
 | `--idle-exit N` | stops N minutes after the last tab is closed (default 3); `0` keeps it running until Ctrl+C |
 | `--rescan` | with a folder: ticks **auto-rescan on change** (above) |
 | `--subfolders` | with a folder: ticks **include subfolders** |
-| `--trends` | starts in the trends view (12); `--trends results.txt` plots that results file, which may not exist yet, and redraws as the run adds rows to it |
+| `--trends` | starts in the trends view (11); `--trends results.txt` plots that results file, which may not exist yet, and redraws as the run adds rows to it |
 | `--set NAME=VALUE` | starts with a setting changed, e.g. `view=waterfall` |
-| `--export fig.pdf` (or `.png`, `.svg`), `--html fig.html` | writes the figure without the app, using the settings saved for that file (13) |
+| `--export fig.pdf` (or `.png`, `.svg`), `--html fig.html` | writes the figure without the app, using the settings saved for that file (12) |
 
 ## 3. The screen
 
@@ -143,31 +144,37 @@ From the left:
 - **✕ Delete this:** takes the pattern shown off the Model and pattern lists and shows the
   next one; with only one left it clears everything.
 - **New** (the page icon): starts again. It empties the Model list and the plot, the library
-  entries, peak lists and search; forgets the old list's ticks, scales and colours; resets the
+  entries, peak lists, labels and search; forgets the old list's ticks, scales and colours; resets the
   zoom, the X and Y range boxes and the waterfall step; and opens the Open / import panel. The
   files are never changed; the next Open fills the lists again.
 - **The view tabs**, on the right, pick what the plot shows:
   - **Single:** the pattern chosen by Model and Pattern, with its fit;
   - **Overlay**, **Waterfall** and **Surface:** the patterns ticked under Multiple patterns,
     on one set of axes, stepped up one above the other, or as a 2D map (8);
-  - **Trends:** plots of refined values through a series (12).
+  - **Trends:** plots of refined values through a series (11).
 
   With one pattern open, Overlay, Waterfall and Surface are greyed out (there is nothing to
   compare). If a panel is open, changing the view opens the panel that sets it up (Multiple
   patterns, or Trends).
 
-  **Right-click a tab** and choose the browser's "Open link in new tab" (or Ctrl-click it) for a copy of
-  that view in a tab of its own, e.g. to have Single and Waterfall side by side. You can zoom and hover
-  there, but it has no panels. When you go back to that tab (or press F5 in it) it is drawn again with the
-  plotter's current files and settings.
+  **Right-click a tab** and choose the browser's "Open link in new tab" or "Open link in new window" for a
+  copy of that view on its own, e.g. to have Waterfall here and Single on a second monitor. You can zoom
+  and hover there, but it has no panels, and a click on it does not change the pattern shown here.
+
+  While the copy is on screen it follows the plotter: a moment after you stop stepping or changing
+  settings, it is drawn again. A zoom made in the copy stays until you double-click it, or change the
+  X axis or Y scale here. Behind another
+  tab or window it does nothing, and catches up when you go back to it. Click **live** in its corner to
+  freeze it as it is, and again to let it follow. Each copy on screen slows stepping a little, Waterfall
+  most: freeze it if the plotter feels slow.
 
 When the window is narrow, the name "TopasAId Plotter" is left out to make room.
 
 ### The rail
 
-One icon per panel: **Open / import**, **Display**, **Manipulate pattern**, **Multiple patterns**, **Peak search**,
-**Search Match and Entries**, **Rietveld phases**, **Trends** and **Save / Export** at the top; **Rietveld
-set up**, **Style settings** and **Settings** lower down; then the light / dark switch (◐) and **Help**.
+One icon per panel: **Open / import**, **Display and style**, **Manipulate pattern**, **Multiple patterns**,
+**Peak search and labels**, **Search Match and Entries**, **Trends** and **Save / Export** at the top; **Rietveld
+set up** and **Settings** lower down; then **Help**.
 
 - Click an icon to show its panel. The open panel's icon is marked on its left, with a faint
   line above and below it.
@@ -180,10 +187,24 @@ was given (click an icon to show its panel), with Open / import when none was, a
 panel for a session. Rest the mouse on any icon, button or box for a second for a short
 explanation.
 
+### The line above the plot
+
+On the left are the ruler (4), the move button (7) and the label button (9), then the position of the
+mouse. One of the three can be on at a time. On the right, five
+icons for the settings used most. Each does the same as its control in a panel, and is blue while on:
+
+- **Y max:** y follows the highest observed point in view each time you zoom (6);
+- **show background:** draws the background, in the single view (6);
+- **subtract background:** takes it off every pattern (7);
+- **Rietveld phases** (the crystal): each click steps to the next way of drawing the phases: none,
+  lines, lines + shading, shading only, stacked, or stacked with shading only (6). It works in the
+  single view of a fit; the name of each choice shows in the line above the plot;
+- **light / dark** (◐): the theme of the plot and the page (6).
+
 ### The status area
 
 Under the panel, it shows the newest message (a load, a search, an export). Hover over it to
-read a long one; click it to list the messages so far with their times (Esc closes the list).
+read a long one; click it to list the messages so far with their times, in a box outlined in blue (click the message again, or press Esc, to close it).
 While scoring runs (10), its progress bar and the **Stop** and **Stop after this round** buttons
 are here too, in a box outlined in blue. With the panel hidden, a speech-bubble icon on the
 rail stands for the status area: it is marked while a job runs, and a click opens the panel
@@ -197,7 +218,9 @@ A control that does nothing in the view shown is greyed out, for example:
   Show (hkl ticks there are set under Multiple patterns instead) and the drawing of library
   entries;
 - in the single view: the Multiple patterns settings that only the other views use;
-- the AsLS boxes when the background model is rolling.
+- the AsLS boxes when the background model is rolling;
+- in Rietveld set up: Instrument and Slits until a pattern is open; Data file and Write Rietveld
+  job until a library entry is ticked too.
 
 A greyed control still works and keeps its value: set it now (show the entries ticked, say)
 and it takes effect when you go back to a view that uses it.
@@ -207,14 +230,14 @@ and it takes effect when you go back to a view that uses it.
 Long patterns (synchrotron data with tens of thousands of points, for example) are sent to the
 browser as the highest and lowest point of each pixel column of the plot, so they redraw
 quickly and look the same. Zooming in redraws the zoomed range in full detail. In the single
-view, points and crosses (Display → Observed) are always drawn in full, and PDF and HTML
-exports keep every point (13).
+view, points and crosses (Display and style → Observed) are always drawn in full, and PDF and HTML
+exports keep every point (12).
 
 ## 4. Mouse and keyboard
 
 | Action | Does |
 |---|---|
-| Drag a box on the plot | zoom in |
+| Drag a box on the plot | zoom in to the box (with Y max on, x only: y is rescaled to fit) |
 | Double-click the plot | zoom back out to the whole pattern |
 | Mouse wheel over the plot | pan x by a tenth of the range per notch (a trackpad scrolls smoothly): away from you moves left (smaller x), towards you right. The axis moves at once; Y max and the range boxes catch up when the wheel has been still for 0.3 s |
 | Shift + mouse wheel | zoom x about the mouse: away from you narrower, towards you broader (the X boxes follow) |
@@ -223,6 +246,7 @@ exports keep every point (13).
 | Hover over a curve, tick or stick | its values: x and y; for an hkl tick or a stick (anywhere along it, not only its top), hkl, multiplicity, d, position and intensity; in overlay and waterfall, the pattern's name. The mouse must be within a few pixels of a curve |
 | Click two points (single view) | the line above the plot gives the difference between them in 2θ, d and Q (a third click starts again) |
 | Click the ruler (the icon at the left of the line above the plot), then two points | measure in any view, surface too. While the ruler is on, clicks measure instead of selecting patterns, and the two points can be on different patterns (a peak's shift between them, say). Click the ruler again, or press Esc, to stop (Esc keeps the selection) |
+| Turn on the label button (the tag, beside the move button), then click a peak | label it (single, overlay, waterfall); Alt-click: exactly where you click. While it is on, clicks neither measure nor select. Click it again, or press Esc, to stop (9) |
 | Alt-click two points (Option-click on a Mac) | measure without the ruler, in any view |
 | Click a pattern (overlay, waterfall) or a row of the surface map | show it (Model and Pattern switch to it; it is drawn highlighted) and select it alone in Multiple patterns, as a click on its row there does |
 | Shift-click a pattern or a surface row | select the block from the last one clicked to this one, in the order drawn |
@@ -254,8 +278,10 @@ there and unticks.
   (`*_manipulated.xye`) are left out unless there is nothing else. Files are sorted naturally
   (`run2` before `run10`); at most 300 are listed.
 
-Both dialogs, and the Trends panel's Browse… when no results file is set, start in the folder
-you last opened from, also after New.
+These dialogs, **Open session…**, and the Trends panel's Browse… when no results file is set, start in
+the folder you last opened from, also after New. The folder last picked in a dialog is remembered for the next
+time you start the plotter (a pasted path is not). A plotter started with a file or folder
+starts in that one instead.
 
 Each open replaces the Model list, unless **add to the Model list** is ticked (off by
 default). Then Open, Open folder and a pasted path add their files to the list already there,
@@ -290,14 +316,20 @@ Rescanning also:
 
 ### Session
 
-**Open session…**, at the bottom of the panel, opens a session saved with Save session… (13).
+**Open session…**, at the bottom of the panel, opens a session saved with Save session… (12).
 
 <!-- panel: display -->
-## 6. Display
+## 6. Display and style
+
+Everything here is in pull-down groups, closed when the page opens: click a heading to open or
+close it. Several can be open.
+
+### Display options
 
 - **X axis:** native (2θ or TOF), d, or Q.
-- **Y scale:** linear, square root or log. **Y max = Yobs max in view** (on by default)
-  rescales y each time you zoom.
+- **Y scale:** linear, square root or log. **Y max = Yobs max in view** (off by default)
+  rescales y each time you zoom, to the highest observed point in view. Off, a zoom keeps the y range
+  you drew.
 - **Observed:** points, crosses, line or off.
 - **Plot options:** calculated curve, difference, background, legend, obs/calc/diff in the
   legend, wt% pie, Rwp and GoF, formula subscripts (`Ca3(PO4)2` → Ca₃(PO₄)₂) and cumulative
@@ -306,7 +338,49 @@ Rescanning also:
 - **Magnify:** multiplies everything above a chosen x by a factor, to show weak high-angle
   peaks; leave x blank to turn it off.
 - **X range / Y range:** type limits, or leave them blank for automatic. A mouse zoom fills
-  the X boxes.
+  them (the Y boxes only with Y max off). A zoomed y range is dropped when you go to or from the
+  waterfall, whose y scale is its own, and when you turn Y max on.
+- **Title:** blank shows the file name, unless **file name as title when blank** is unticked.
+  **X label** and **Y label** replace the axes' own labels.
+
+### Rietveld phases
+
+- **Show:** hkl ticks (a lane of reflection marks per phase under the pattern) and sticks (a
+  line from the background to the phase's own calculated peak at each reflection).
+- **Stick height** (greyed out unless sticks are ticked under Show): sticks reach the top of
+  the phase's calculated peak (*peak top*), or are proportional to each reflection's intensity
+  (*I_after_scale_pks*).
+- **Phases as:** each phase's calculated curve as lines, lines with shading, shading only,
+  stacked (largest wt% at the bottom) with or without lines, or none. The crystal icon above the
+  plot steps through the same choices (3).
+- **Include and colour:** a list like the pattern list (8): one row per phase with a tick box,
+  a colour box and its wt% (no scale box or ✕). Untick a phase to leave it out of the plot (it
+  stays in the legend and the pie); click its colour box to pick a colour. Selecting rows
+  (Shift-click, Ctrl-click) and then ticking or colouring a selected row sets them all.
+
+### Preset themes
+
+- **Dark theme:** light (the default) or dark, for the plot and the whole page; the ◐ icon above
+  the plot switches it too. In dark, the built-in colours that would be too dark to see (the blue
+  Yobs, the black outline, some phase colours) are drawn lighter; a colour you typed yourself is
+  used as it is. Exports stay light unless **export dark** is ticked (12). Saved with **Save as
+  my defaults** (14).
+- **Preset:** screen, journal-single (85 mm), journal-double (175 mm) or presentation: the fonts,
+  line widths and export size (12) to suit.
+
+### Fonts, lines and colours
+
+A dot on one of these headings means that a setting inside differs from the preset or the default.
+
+- **Text:** font and sizes in points. **Label font** and **Label size** are for the labels you put
+  on the plot (9).
+- **Lines and markers:** widths in points, shading transparency, the outline box.
+- **Panels and hkl ticks:** one lane of ticks per phase or one shared lane; tick height and
+  width; height of the difference panel.
+- **Legend and pie:** positions and sizes.
+- **Rietveld plot colours:** observed, calculated, difference, background and outline. Phase colours
+  are in Rietveld phases, above; pattern colours in overlay and waterfall are in Multiple
+  patterns (8).
 
 <!-- panel: manip -->
 ## 7. Manipulate pattern
@@ -316,7 +390,15 @@ the plot says what is applied to the pattern shown.
 
 - **Apply to:** the pattern shown, the rows **selected** in Multiple patterns (8), or every
   **ticked** one. The boxes show the values of the pattern shown. With nothing selected (or
-  ticked), changes go to the pattern shown, and a note under the buttons says so.
+  ticked), changes go to the pattern shown, and a note under Apply to says so.
+- **Reset** (the patterns under Apply to), **Reset all**: the shift, subtract and scale only.
+- **Write patterns as shown:** the same button as in Save / Export (12).
+
+The rest is in three groups, closed when the page opens; click a heading to open it: **x-axis changes**,
+**Intensity changes** and **Background**.
+
+### x-axis changes
+
 - **Shift by**, one or the other:
   - **zero:** every point moves by the same amount;
   - **displacement** (mm): the shift of a sample that is off its proper position (a flat sample
@@ -326,8 +408,6 @@ the plot says what is applied to the pattern shown.
     Bruker D8 Advance; a wrong one only scales the displacement in mm.
 - **Amount:** positive moves the peaks to the right. In TOPAS, a displacement here has the same
   sign as a refined `Specimen_Displacement`, and a zero the opposite sign to `Zero_Error`.
-- **subtract** and **then ×:** y shown = scale × (y − subtract). The scale is the row's scale box
-  in Multiple patterns.
 - **Align ticked to the one shown:** shifts every ticked pattern, by zero or displacement as
   chosen, to match the pattern shown best. It compares the whole patterns, not one peak, and
   tries shifts up to the **±** box. Peaks also move for real reasons, such as thermal expansion
@@ -335,12 +415,18 @@ the plot says what is applied to the pattern shown.
   be in the same place, or with an internal standard. Patterns of another wavelength are left as
   they were.
 
-Under **All patterns**, two settings that always act on every pattern; Apply to and Reset do not
-change them:
+### Intensity changes
 
-- **Normalise** (overlay, waterfall and surface): none; **max** (every pattern given the same
+- **subtract** and **then ×:** y shown = scale × (y − subtract). The scale is the row's scale box
+  in Multiple patterns.
+- **Normalise** (every pattern, in overlay, waterfall and surface): none; **max** (every pattern given the same
   highest point); **mean** (the same mean intensity). It comes after the background is
-  subtracted and before the scale.
+  subtracted and before the scale. Apply to and Reset do not change it.
+
+### Background
+
+Acts on every pattern; Apply to and Reset do not change it.
+
 - **Background:** included in the curves, or subtracted from them. For a fit this is the
   background TOPAS refined (Ycalc minus the phases). A plain data file has none, so the plotter
   estimates one, as **Bkg model** says:
@@ -352,23 +438,20 @@ change them:
   - **rolling:** the 10th percentile of the data in a 2° window (what the peak search uses).
     The AsLS boxes are greyed out then.
 
-  To tune it, tick **bkg** under Display's Plot options to see the estimate, then choose
+  To tune it, show the background (the icon above the plot, or **bkg** in Plot options, 6), then choose
   **subtract**. One setting serves every pattern. The library scoring (10) uses its own
   background.
 
-Then, to finish:
+### Dragging, and what uses the shift
 
-- **Reset** (the patterns under Apply to), **Reset all**: the shift, subtract and scale only.
-- **Write patterns as shown:** the same button as in Save / Export (13).
-
-**Dragging.** Turn on the move button beside the ruler, then drag the pattern: sideways for the
+Turn on the move button beside the ruler, then drag the pattern: sideways for the
 shift, up or down for the scale, one at a time. The boxes follow. Click the button again or
 press Esc to stop.
 
-**What uses the shift:** the plot, the peak search, scoring, Align and Write patterns as shown.
-Peaks already found move with their pattern. Library scores stay in the list, but score again
+The shift is used by the plot, the peak search, scoring, Align and Write patterns as shown.
+Peaks already found, and labels, move with their pattern. Library scores stay in the list, but score again
 after a change of shift: the fitted curve is drawn only for the shift that was scored.
-**Rietveld set up (14) uses the original file**, so refine the zero or height there. A session
+**Rietveld set up (13) uses the original file**, so refine the zero or height there. A session
 keeps the changes; Save settings does not.
 
 <!-- panel: multi -->
@@ -402,13 +485,13 @@ The view tabs on the right of the top bar pick:
   and they show the same patterns at the same x zoom. Double-click the map to zoom out: the
   patterns the zoom unticked are ticked again. Tick all or Untick all makes the current ticks
   the new starting point.
-- **Trends:** plots of refined values through the series, set up in the Trends panel (12).
+- **Trends:** plots of refined values through the series, set up in the Trends panel (11).
 
 The pattern chosen by Model and Pattern is the current one: it is drawn thicker and on top (in
 surface, its row is outlined), and its row in the list is highlighted. ◀ ▶ (or ← / →) move it
 through the list.
 
-From Display, the X axis, Y scale, Observed, Magnify and the ranges apply here too, and so does
+From Display and style, the X axis, Y scale, Observed, Magnify and the ranges apply here too, and so does
 Manipulate pattern (7). Patterns measured at different wavelengths are drawn on 2θ with a note:
 choose X axis d or Q to compare peak positions. The difference curve, phase contributions,
 pie, Rwp, library entries and scoring belong to the single view.
@@ -459,15 +542,17 @@ row (4). In surface, the selected rows are outlined with dashed boxes.
 
 Overlay and waterfall draw the picked colours as lines; surface can shade them (Surface
 shading, below). The single view uses a pattern's picked colour for its observed data too
-(Ycalc, the difference and the background keep Style's colours); a pattern on auto colours
-uses Style's Observed colour there. Save all models as PNG does the same for each file. Picked
-colours are not kept by Save settings; Save session… keeps them (13).
+(Ycalc, the difference and the background keep their colours); a pattern on auto colours
+uses the Observed colour of Rietveld plot colours (6) there. Save all models as PNG does the same for each file. Picked
+colours are not kept by Save settings; Save session… keeps them (12).
 
-**grey all but shown and selected** (beside Auto colours) greys every pattern except the one
+### Display choices
+
+**grey all but shown and selected** greys every pattern except the one
 shown and the ones selected, so they stand out:
 
 - overlay and waterfall: the pattern shown and the selected patterns are drawn as in the
-  single view, Yobs in Style's Observed colour and Ycalc in its Calculated colour (blue and
+  single view, Yobs in the Observed and Ycalc in the Calculated colour of Rietveld plot colours (blue and
   red); none is drawn thicker, the colours mark them. Every other pattern is pale grey, its
   Ycalc too. Ycalc colour and Colour palette have no effect while it is on.
 - surface: the shown row and the selected rows in the Colour palette (viridis unless a series
@@ -476,11 +561,9 @@ shown and the ones selected, so they stand out:
 Click another pattern (or step with ◀ ▶ and the arrow keys) and the highlight follows; Esc
 clears the selection. Colours picked in the list still apply. Exports draw what the plot shows.
 
-### Display choices
-
 - **Show:** Yobs, or Yobs + Ycalc (a fit's calculated curve as a solid line; the default). A
   plain pattern has no Ycalc, so it shows Yobs either way.
-- **Ycalc colour:** red (Style's Calculated colour; red is then left out of the patterns'
+- **Ycalc colour:** red (the Calculated colour; red is then left out of the patterns'
   colours), or the pattern's own colour.
 - **Colour palette:** **auto** (distinct colours up to 9 patterns, 10 when Ycalc is not red,
   then a series), **distinct**, or a series that runs from one end of a scale to the other in
@@ -491,9 +574,9 @@ clears the selection. Colours picked in the list still apply. Exports draw what 
   - **off** (the default: quicker and tidier with many patterns);
   - **auto:** each pattern's ticks in waterfall, none in overlay and surface;
   - **shown pattern:** the current pattern's phases, in lanes under the plot (on top of the
-    map in surface), chosen in Rietveld phases;
+    map in surface), chosen in Rietveld phases (6);
   - **each** (waterfall only): every fit's ticks in a short lane just under its own pattern,
-    as TOPAS draws them; Style's hkl tick height sets the lane height.
+    as TOPAS draws them; hkl tick height (6) sets the lane height.
 
   Rietveld phases' **Include and colour** apply to these ticks in every pattern: a phase
   unticked there is left out (a phase the shown pattern does not have stays in), and its
@@ -526,11 +609,15 @@ For a temperature, time or composition run:
   X is the first or last number).
 
 <!-- panel: peaks -->
-## 9. Peak search
+## 9. Peak search and labels
+
+The panel has two groups, closed when the plotter opens: **Find Peaks** and **Labels**.
+
+### Find Peaks
 
 - **Find peaks** runs a peak search on the pattern shown, with the **threshold** in σ beside it
   (default 5), and writes `<name>_peaks.txt` next to the data file (replacing an older one).
-- **File…** reads peak lists you already have; **Folder…** reads every `*_peaks.txt` in a
+- **Read file…** reads peak lists you already have; **Read folder…** reads every `*_peaks.txt` in a
   folder (and its subfolders, with **include subfolders** ticked).
 - **Clear peaks** takes all the peak lists off the entries list (the files are kept).
 
@@ -541,7 +628,48 @@ at the top of its stick, in the list's colour; where labels would overlap, only 
 peak's is shown (zoom in for the others, or hover over a stick).
 
 Peak lists, like library entries, are drawn only: they are never part of the fit, the
-background or the wt%. The threshold here is also the one Score+add uses (10).
+background or the wt%. The threshold here is also the one Score+add uses (10). To turn ticked peak
+lists into powder patterns, use Entry to powder (10).
+
+### Labels
+
+Labels are text you put on the plot yourself, in the single, overlay and waterfall views.
+
+1. Click the label button (the tag above the plot, beside the ruler and the move button).
+2. Click a peak: the label goes to the nearest peak top, so you can click above it. With several patterns,
+   the one under the mouse is labelled, else the nearest. **Alt-click** puts it exactly where you click.
+   Dragging still zooms.
+3. Click the button again, or press Esc, to stop.
+
+A label shows its position, in the units of the X axis, until you type text of your own. Each has
+a row in the list under **Labels**, from left to right:
+
+- **⋮⋮**: click it to select the row;
+- a **tick box** (show the label or not) and its **colour**;
+- **x** (in the units shown) and **y** (in counts);
+- its **text**: blank for the position;
+- **justify**: left (the text starts at the point), centred on it, or right (it ends there); click for the
+  next;
+- **rotate**: the text runs up the page;
+- **✕** deletes it.
+
+**Several labels at once.** Shift-click (a block) or Ctrl-click (one more) anywhere on the rows to select
+them. A change to the tick, colour, text, justify or rotate of one of them, or its ✕, then applies to all
+the selected rows; x and y change only their own. A new label takes the colour, justify and rotation last set.
+
+**Under the list:**
+
+- **text is x, y (not just x):** adds the counts to labels with no text of their own.
+- **draw a circle at each point**, with **Circle size** and **Circle colour**.
+- **Convert to peaks entry** writes the ticked labels to `<name>_labels_peaks.txt` beside the data
+  file and adds it to the entries list of Search match (10), ticked. In overlay and waterfall each
+  pattern on the plot gets a file of its own. Text you typed is kept in the file as a remark.
+- **Clear labels** removes every label of every pattern.
+
+The font and size are in Display and style → Text (6). A label belongs to its pattern and moves
+with it when you shift or scale it (7). When its pattern is not on the plot, its row is faint; it stays
+in the list until you delete it or press **New**. Save / Export draws the labels (`--export` in a terminal
+does not). Save session… keeps them (12); Save settings does not.
 
 <!-- panel: search -->
 ## 10. Search Match and Entries
@@ -550,7 +678,7 @@ This panel draws entries of a structure library, and stick files, over your patt
 the topas-search-match skill installed it also scores them against your data. Entries are
 drawn only: they are never part of the fit, the background or the wt%.
 
-Library entries, stick files and the peak lists of Peak search (9) share one entries list
+Library entries, stick files and the peak lists of Find Peaks (9) share one entries list
 here. A row is drawn while it is ticked or highlighted. **show the entries** (under Entry
 display options) hides or draws them all without changing the list.
 
@@ -561,7 +689,7 @@ The panel has three groups, closed when the plotter opens; click a heading to op
 
 The library is a file, `pxrd_library.sqlite`, built by the topas-search-match skill from COD
 and your own CIF files; or its compressed version (`pxrd_library_compressed.sqlite`: smaller
-and faster, with fewer lines an entry and close duplicates folded together). Rietveld set up (14)
+and faster, with fewer lines an entry and close duplicates folded together). Rietveld set up (13)
 looks for the library's CIFs in `cif.zip` beside it.
 
 - Type the file's path in the box, or press **Select database** to pick it. A folder also
@@ -634,7 +762,7 @@ shown; ◀ ▶ still step through the rest.
   selected). Picked entry colours are saved with Save settings.
 - **Tick all**, **Untick all**, **Delete unticked** (removes rows; the library is not
   changed), **Clear entries** (removes the library entries and stick files; the peak lists
-  stay: Clear peaks under Peak search removes them), **Invert selection**.
+  stay: Clear peaks under Find Peaks (9) removes them), **Invert selection**.
 - **Auto colours** puts every entry back on the default sequence, which continues the refined
   phases' colours in list order, so an entry keeps its colour whichever others are ticked.
 
@@ -652,25 +780,42 @@ be opened like library entries.
 
 ### Entry to powder
 
-**Entries to pattern** calculates a powder pattern for each ticked entry and adds it to the
+**Entries to pattern** calculates a powder pattern for each ticked entry or peak list and adds it to the
 pattern list (8), where it is handled like any other pattern. The pattern shown stays on screen.
 It needs the topas-search-match skill, which holds the peak shape.
 
 - **size L:** Lorentzian size broadening in nm (`CS_L` in TOPAS). 9999 means none.
 - **strain G:** Gaussian strain broadening (`Strain_G` in TOPAS: a width of value × tanθ, in °2θ).
   0.0001 means none.
+- **x min** and **x max** (°2θ): where the pattern starts and ends. Left blank (*auto*), it covers the
+  range the entry's lines are known over. Set them wider when the peaks are broad, so that they come
+  down to the background at both ends. A value applies to every ticked entry.
 - The intensities and d-spacings are the library's. The radiation and slits are those of the
-  instrument chosen under Rietveld set up (14); the peak shape is search-match's general one, not
+  instrument chosen under Rietveld set up (13); the peak shape is search-match's general one, not
   one measured on your instrument.
-- The points are those of the pattern shown, cut to the range the entry's lines cover: up to
-  130° with Cu for a full library, about 70° for a compressed one, which also keeps only an
-  entry's strongest lines. With nothing open: 5–130° in 0.02° steps.
+- The points are those of the pattern shown, carried on at the same step if x min or x max goes past its
+  ends. With nothing open: 5–130° in 0.02° steps.
+- A library entry's lines are known up to 130° with Cu for a full library and about 70° for a compressed
+  one, which also keeps only an entry's strongest lines. An x max beyond that adds the tail of the last
+  peaks, not further lines. A stick file or peak list runs from 1° before its first peak to 1° after its
+  last.
 - The highest point is 10000. There is no background or noise, and the plotter does not estimate a
   background for these files (their first line says so).
 
-The files, `<formula>_<entry>_L<size>_G<strain>.xy` (p for the decimal point), go in a folder
+**Peak lists** (found, read, or made from labels, 9) give one peak at each listed position, with the listed
+relative height:
+
+- no Kα2 peaks are added and the intensities are not corrected, as a list from data already holds both;
+- a list of positions alone gives peaks of equal height;
+- where peaks overlap they add up, so the sum is higher than the list says;
+- the positions follow the shift set in Manipulate pattern (7), and a list in d, or measured at
+  another wavelength, is converted;
+- TOF patterns cannot be used.
+
+The files, `<formula>_<entry>_L<size>_G<strain>.xy` (p for the decimal point; a peak list's own name in
+place of the formula and entry), go in a folder
 `entries_to_powder` beside the open file. The same entry, size and strain overwrite the last one,
-also with another instrument.
+also with another instrument or x range.
 
 ### Scoring
 
@@ -678,7 +823,7 @@ With the **topas-search-match** skill installed beside topas-inp-writer, more bu
 Search match. They run that skill's screen: a fast Python comparison of library patterns with
 your peaks, with no TOPAS run.
 
-- **Score+add** (step 3) finds the peaks (with the threshold under Peak search) and scores the
+- **Score+add** (step 3) finds the peaks (with the threshold under Find Peaks, 9) and scores the
   ticked matches; with none ticked, every match of the search, also those past the list's 200.
   It adds the best groups to the entries list, as many as **List best** says (default 50). The
   peak list goes to the top, unticked, so the peaks are not drawn until you tick it, and the
@@ -725,7 +870,7 @@ are scored in full, which is as fast there. More rounds repeats a run as it was.
 
 **The score is a screen, not an identification.** A high score means the lines are in the
 right places, not that the phase is there; chance matches happen, especially in a search with
-no chemistry. TOPAS decides: tick the candidates and use Rietveld set up (14), or ask Claude to
+no chemistry. TOPAS decides: tick the candidates and use Rietveld set up (13), or ask Claude to
 run the whole search-match workflow.
 
 ### The topas-search-match skill
@@ -746,23 +891,8 @@ Ask Claude, for example, "identify the phases in sample.raw; it contains Zn, V a
 It asks you when a decision needs your judgement. It needs TOPAS, and works with lab X-ray data
 (any anode, with or without Kα2) and synchrotron data.
 
-<!-- panel: phases -->
-## 11. Rietveld phases
-
-- **Show:** hkl ticks (a lane of reflection marks per phase under the pattern) and sticks (a
-  line from the background to the phase's own calculated peak at each reflection).
-- **Stick height** (greyed out unless sticks are ticked under Show): sticks reach the top of
-  the phase's calculated peak (*peak top*), or are proportional to each reflection's intensity
-  (*I_after_scale_pks*).
-- **Phases as:** each phase's calculated curve as lines, lines with shading, shading only,
-  stacked (largest wt% at the bottom) with or without lines, or none.
-- **Include and colour:** a list like the pattern list (8): one row per phase with a tick box,
-  a colour box and its wt% (no scale box or ✕). Untick a phase to leave it out of the plot (it
-  stays in the legend and the pie); click its colour box to pick a colour. Selecting rows
-  (Shift-click, Ctrl-click) and then ticking or colouring a selected row sets them all.
-
 <!-- panel: trends -->
-## 12. Trends
+## 11. Trends
 
 Pick the **Trends** tab on the right of the top bar, then set it up in the **Trends** panel (it
 opens when you pick the view, if a panel is open). It shows a grid of small plots, 2 × 2 to
@@ -783,9 +913,10 @@ view can still be picked and reads a results file, whatever **plot from a file**
   how many rows it has. With **auto-reload on change** ticked (Open / import; on by default)
   the plots redraw when the file changes, so the rows a sequential run appends appear as it
   goes.
-- **Plots** (default 4, up to 24) and **per row** (default 2, 1 to 6). Each row of plots is
-  half the Style height, so more rows make a taller figure.
-- One row of settings per plot, numbered as the small number in each plot's corner:
+- **Plots**, a pull-down, closed when the page opens, holds the settings of the plots themselves:
+  **plots** (how many: default 4, up to 24) and **per row** (default 2, 1 to 6). Each row of plots is
+  half the Size's height (12), so more rows make a taller figure.
+- Below them, a block of settings per plot, numbered as the small number in each plot's corner:
   - **X:** data set order (row order for a file), the first or last number in the file name,
     Rwp or GoF; for a file, any of its numeric columns.
   - **y1** (left axis) and **y2** (right axis, dashed lines with open markers; empty at start):
@@ -795,10 +926,12 @@ view can still be picked and reads a results file, whatever **plot from a file**
     whose name does not contain "esd".
   - **÷ first:** divides each line by its first value along x (esds too), to compare relative
     changes; the axis title adds "÷ first".
-  - **show esds:** error bars. In a results file a value's esd is the column to its right when
+  - **esds:** error bars. In a results file a value's esd is the column to its right when
     that column's name contains "esd"; in `.riet` files wt%, cell and volume have esds. TOPAS
     writes esds only when the `.inp` has `do_errors`; without it they are all 0 and no bars
     show.
+- When none of the ticked files is a Rietveld fit there are no refined values to plot, and the status area
+  says so.
 - **Defaults:** from `.riet` files, Rwp, R_Bragg, volume and wt%; from a file, Temperature,
   r_wp, gof and every column starting `perc`, then columns not yet used. Switching between the
   two sources resets every plot to that source's defaults.
@@ -813,9 +946,10 @@ used in every `Rietveld_Plot_` call. Open that folder with **Open folder…** an
 **auto-rescan on change** (5), or start the plotter with `riet_files --rescan --trends` (2).
 
 <!-- panel: save -->
-## 13. Save / Export
+## 12. Save / Export
 
-The **Save / Export** panel has four groups: Plots, Patterns, Settings and Session.
+The **Save / Export** panel has three groups, closed when the page opens: Plots, Patterns and
+Session. Click a heading to open it. Saving the settings is in Settings (14).
 
 ### Plots
 
@@ -830,9 +964,10 @@ The **Save / Export** panel has four groups: Plots, Patterns, Settings and Sessi
   Save saves the view shown: single, overlay, waterfall or surface.
 - **Save all models as PNG** writes one PNG per file in the Model list (`.riet` or pattern), in
   the single view, next to each file.
+- **Size:** the width × height of the exported plot, in mm. Choosing a Preset (6) sets it too.
 - **Show at export size:** off (the default), the plot fills the space beside the panel and is
-  redrawn when the window changes; on, it is drawn at Style's Width × Height, as it will be
-  exported (scroll to see it all). Exports always use Width × Height.
+  redrawn when the window changes; on, it is drawn at the Size above, as it will be
+  exported (scroll to see it all). Exports always use that Size.
 - **export dark (dark theme only):** with Theme dark, exports are normally drawn light (white
   background, the usual colours), as journals and most slides need. Tick this to export them
   dark, as on screen. With Theme light it does nothing.
@@ -853,22 +988,12 @@ ticked pattern) as `<name>_manipulated.xye` next to its data file, one file per 
   from a `_manipulated.xye` is not written (it would overwrite its own source): rename that
   file first.
 
-### Settings
-
-- **Save settings** stores everything for this file (style, zoom, phases, colours, library
-  entries, background settings) in `<name>_rplot.json` beside it. It is loaded next time you
-  open the file, and used by `--export`. Keep the `.riet` and its `_rplot.json` to reproduce a
-  figure exactly. The pattern list of overlay and waterfall (which files, ticks, scales) is not
-  saved: Save session… keeps it.
-- **Save as my defaults** makes the current style and display choices the starting point for
-  every plot.
-
 ### Session
 
 - **Save session…** saves everything loaded in one zip, `<name>_topasaid.zip` by default: the
   Model list's files and the one shown, the settings, the Multiple patterns ticks, scales and
   colours, the entries list with its ticks, scales, colours and scores, its stick files and
-  peak lists, the Trends results file, the `.inp` shown (for reference), and the panel open.
+  peak lists, the labels, the Trends results file, the `.inp` shown (for reference), and the panel open.
   Send the zip to a colleague, or keep it with your notes, to come back to the plot as it was.
 - **include the library entries as sticks** (on by default) also stores each library entry's
   lines as a stick file, so the entries are drawn on a computer without your library (where
@@ -881,9 +1006,11 @@ ticked pattern) as `<name>_manipulated.xye` next to its data file, one file per 
   originals.
 
 <!-- panel: rietveld -->
-## 14. Rietveld set up
+## 13. Rietveld set up
 
-Turns the entries you picked into a TOPAS refinement, built and run by Claude.
+Turns the entries you picked into a TOPAS refinement, built and run by Claude. **Instrument** and **Slits**
+are greyed out until a pattern is open; scoring and Entry to powder (10) use them too. The rest is greyed
+out until a library entry is also ticked: stick files and peak lists cannot be refined.
 
 1. Tick the library entries to refine in Search match (10).
 2. Choose the **Instrument** and **Slits** that measured the pattern. **Data file** is the
@@ -903,32 +1030,20 @@ gone on to another file meanwhile, the fit is added to Models and your file stay
 waiting. If you pasted the command instead, open the fit when the run has finished. TOPAS runs one job at a time, so let one finish
 before starting the next. You can also simply describe the refinement you want to Claude.
 
-<!-- panel: style -->
-## 15. Style settings
-
-- **Dark theme:** light (the default) or dark, for the plot and the whole page; the rail's ◐
-  icon switches it too. In dark, the built-in colours that would be too dark to see (the blue
-  Yobs, the black outline, some phase colours) are drawn lighter; a colour you typed yourself is
-  used as it is. Exports stay light unless **export dark** is ticked (13). Saved with **Save as
-  my defaults**.
-- **Preset:** screen, journal-single (85 mm), journal-double (175 mm) or presentation; then
-  adjust **Size**, width × height in mm.
-The settings below are in groups, closed when the page opens: click a heading to open or close
-it. Several can be open. A dot on a heading means that a setting inside differs from the
-preset or the default.
-
-- **Text:** font and sizes in points; the title (blank shows the file name, unless **file name
-  as title when blank** is unticked) and axis labels.
-- **Lines and markers:** widths in points, shading transparency, the outline box.
-- **Panels and hkl ticks:** one lane of ticks per phase or one shared lane; tick height and
-  width; height of the difference panel.
-- **Legend and pie:** positions and sizes.
-- **Plot Colours:** observed, calculated, difference, background and outline. Phase colours
-  are in Rietveld phases (11); pattern colours in overlay and waterfall are in Multiple
-  patterns (8).
-
 <!-- panel: settings -->
-## 16. Settings
+## 14. Settings
+
+### Save settings
+
+- **Save settings** stores everything for this file (style, zoom, phases, colours, library
+  entries, background settings) in `<name>_rplot.json` beside it. It is loaded next time you
+  open the file, and used by `--export`. Keep the `.riet` and its `_rplot.json` to reproduce a
+  figure exactly. The pattern list of overlay and waterfall (which files, ticks, scales) and the
+  labels are not saved: Save session… keeps them (12).
+- **Save as my defaults** makes the current style and display choices the starting point for
+  every plot.
+
+### Search-match database
 
 **Download database…** gets a ready-made library for Search match (10), so that you need not build
 one. The entries come from the Crystallography Open Database (COD).
@@ -943,11 +1058,11 @@ The file is checked, then becomes the default library, used whenever the Library
 match is blank. To go back to another one, pick it there and press **Set as default**.
 
 It is a compressed library: the strongest 20 lines of each entry, to d = 1.34 Å. It has no CIFs,
-so **Write Rietveld job** (14) cannot use its entries.
+so **Write Rietveld job** (13) cannot use its entries.
 
 If you use it in published work, please cite the COD and the original authors of the structures.
 
-## 17. Problems
+## 15. Problems
 
 | Problem | What to do |
 |---|---|
@@ -959,10 +1074,13 @@ If you use it in published work, please cite the COD and the original authors of
 | Overlay or waterfall is slow | Untick patterns: more than about 100 slow the browser |
 | A long pattern looks coarse for a moment after zooming | The plot redraws the zoomed range in full detail a moment later (3) |
 | The subtracted background rides into the peaks or misses a rising edge | Change **smooth** under Manipulate pattern → Bkg model (AsLS): larger is stiffer (7) |
-| No library / search finds nothing | Pick the library file: Search match, step 1 (10), or download one (16) |
+| No library / search finds nothing | Pick the library file: Search match, step 1 (10), or download one (14) |
 | Download database cannot read the list, or fails | Check the internet connection (a proxy or firewall can block it) and try again; the message gives the address, to download the file in a browser and pick it with **Select database** (10) |
 | No Score+add or Score entries buttons | Install topas-search-match beside topas-inp-writer |
 | Add selected, Add all and Score+add are grey | Type a search chemistry first (10) |
+| Write Rietveld job is grey | Open a pattern and tick at least one library entry (10); stick files and peak lists do not count (13) |
+| A broad pattern from Entries to pattern is cut off at its ends | Set **x min** and **x max** wider (10) |
+| Clicking a peak adds no label | Turn on the label button above the plot, and use the single, overlay or waterfall view (9) |
 | Library lines in the wrong place | The pattern's wavelength must match the library's; a note on the plot warns when it does not. For a plain pattern without a wavelength in its file, give `--wavelength` (2) |
 | PDF export fails | It needs Chrome, Chromium or Edge; export `.svg` instead |
 | The arrow keys do nothing | Click on the plot first, out of any text box |

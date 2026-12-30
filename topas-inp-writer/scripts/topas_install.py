@@ -91,6 +91,8 @@ _cache = None  # lazily built; see _get_cache()
 
 
 def _walk_topas_dir(topas_dir):
+    """Search the install once for the macro folder, the reference pages and every .inp, .out, .inc and .txt
+    file (up to MAX_WALK_FILES). Returns the values _get_cache keeps."""
     inc_dir = None
     kernel_schema_html = None
     macro_browser_html = None
@@ -129,6 +131,7 @@ def _walk_topas_dir(topas_dir):
 
 
 def _get_cache():
+    """What the search of $TOPAS_DIR found, made on the first call; empty when it is not set."""
     global _cache
     if _cache is not None:
         return _cache
@@ -222,6 +225,7 @@ def _short_path(s):
 
 
 def _encodable(s):
+    """Whether TOPAS's code page has every character of s."""
     try:
         s.encode(INP_ENCODING)
         return True
@@ -454,6 +458,8 @@ def resolve_example(rel_path):
 
 
 def main():
+    """The command line: print where the file or folder asked for is; without an install, a message on
+    stderr."""
     # flag -> (lookup, help text, what to call it in a not-found message)
     lookups = {
         "inc_dir": (get_inc_dir, "Print the resolved .inc macro library directory.", "topas.inc"),

@@ -83,9 +83,49 @@ def set_default_lib_dir(folder):
             d = json.load(fh)
     except (OSError, ValueError):
         d = {}
+    if not isinstance(d, dict):
+        d = {}
     d[LIB_DEFAULT_KEY] = folder
-    with open(USER_DEFAULTS, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, indent=1)
+    write_json(USER_DEFAULTS, d)
+
+
+LAST_FOLDER = os.path.join(os.path.expanduser("~"), ".topas_rplot_last_folder.json")    # not in USER_DEFAULTS: written unasked
+
+
+def last_folder():
+    """The folder last picked in an open dialog, in any session, if it is still there; or None."""
+    import json
+    try:
+        with open(LAST_FOLDER, encoding="utf-8") as fh:
+            d = json.load(fh)["folder"]
+        return d if os.path.isdir(d) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_last_folder(folder):
+    """Keep folder for the next session's open dialogs (a home folder that cannot be written: not kept)."""
+    try:
+        write_json(LAST_FOLDER, {"folder": folder})
+    except OSError:
+        pass
+
+
+def write_json(path, obj):
+    """Write obj to path as JSON by way of a temporary file beside it, so that a crash or a full disk
+    part-way leaves the old file whole."""
+    import json
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def lib_dir_of(st):
@@ -96,10 +136,17 @@ def lib_dir_of(st):
 
 
 def lib_specs(st):
-    return [s.strip() for s in re.split(r"[\n,]", st.get("lib_ids") or "") if s.strip()]
+    """The entries list (st['lib_ids']) as a list of library ids and file paths: one per line; ids can
+    also be separated by commas. A line that is a path is kept whole: its folders may have commas."""
+    out = []
+    for line in (st.get("lib_ids") or "").split("\n"):
+        whole = "," not in line or "/" in line or "\\" in line or os.path.isfile(line.strip())
+        out += [line] if whole else line.split(",")
+    return [s.strip() for s in out if s.strip()]
 
 
 def is_tick_file(spec):
+    """Whether an entries-list line is a file (stick file or peak list), not a library id."""
     return os.path.isfile(spec) or spec.lower().endswith(STICK_EXTS)
 
 
@@ -174,6 +221,7 @@ def _db_key(lib_dir):
 
 
 def _open_db(lib_dir):
+    """The full library, opened read-only (sqlite3, rows by name); ValueError if there is none."""
     import pathlib
     import sqlite3
     db, kind = lib_file(lib_dir)
@@ -302,7 +350,7 @@ def organic_ids(lib_dir):
 def _composition(f):
     """'ZnO', 'O1 Zn1', 'Al2O3' -> normalised {element: fraction}, or None if f is not a formula.
     Cached (search_library parses every library formula per search): do not change the dict."""
-    parts = re.findall(r"([A-Z][a-z]?)(\d*\.?\d*)", f.replace(" ", ""))
+    parts = re.findall(r"([A-Z][a-z]?)(\d+\.?\d*|\.\d+|)", f.replace(" ", ""))
     if not parts or "".join(e + n for e, n in parts) != f.replace(" ", "") or \
             any(e not in ELEMENTS for e, _ in parts):
         return None
@@ -310,7 +358,7 @@ def _composition(f):
     for e, n in parts:
         c[e] = c.get(e, 0.0) + (float(n) if n else 1.0)
     tot = sum(c.values())
-    return {e: v / tot for e, v in c.items()}
+    return {e: v / tot for e, v in c.items()} if tot > 0 else None          # ('Al0')
 
 
 # --------------------------------------------------------------------------
@@ -410,6 +458,7 @@ def parse_chemistry(q):
 
 
 def _popcount(v):
+    """The number of set bits of each uint64."""
     if hasattr(np, "bitwise_count"):
         return np.bitwise_count(v).astype(np.int64)
     v, out = v.copy(), np.zeros(len(v), np.int64)
@@ -470,6 +519,7 @@ def chemistry_matches(clauses, elements, max_elements=None, comp=None):
 
 
 def _same_composition(a, b):
+    """Whether two compositions have the same elements, each fraction within 0.01."""
     return set(a) == set(b) and all(abs(a[e] - b[e]) < 0.01 for e in a)
 
 
@@ -615,6 +665,7 @@ class LibPhase:
     the background or the pie. Exposes what the drawing code reads from Phase:
     .name .xo .I .d .h .k .l .m .y .wt (positions and heights are set by placed())."""
     lib = True
+    peaks = False                                      # True: a peak list (PeakPhase)
 
     def __init__(self, ident, formula, d, hkl, m, i0, lam=None, lp=None, stem=None, source="",
                  temperature=None, pressure=None, display=None):
@@ -778,8 +829,8 @@ def read_peak_file(path):
                 if len(parts) == 2 and parts[0].lower() in ("wavelength", "source", "shift"):
                     meta[parts[0].lower()] = parts[1].strip()
                 continue
-            try:
-                vals = [float(v) for v in re.split(r"[\s,;]+", s) if v]
+            try:                                            # (after a #: a remark, e.g. a label's text)
+                vals = [float(v) for v in re.split(r"[\s,;]+", s.split("#", 1)[0]) if v]
             except ValueError:
                 continue                                    # a text line: not a peak
             if vals:
@@ -843,6 +894,7 @@ class PeakPhase(LibPhase):
 
     @property
     def label(self):
+        """The name shown in the list and legend."""
         return self.id
 
     def placed(self, pat):

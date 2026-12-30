@@ -138,6 +138,7 @@ def is_uniaxial(a, b, c, al, be, ga) -> bool:
 
 
 def _comp_key(formula):
+    """A formula's composition as a key to compare: elements with their fractions to 0.01; None without one."""
     f = L.parse_formula(formula or "")
     n = sum(f.values())
     if not n:
@@ -146,6 +147,7 @@ def _comp_key(formula):
 
 
 def _sg_key(sg):
+    """A space group symbol as a key to compare: no spaces or setting, lower case."""
     return re.sub(r"\s+", "", (sg or "").split(":")[0]).lower()
 
 
@@ -188,11 +190,13 @@ def dedup_groups(rows, tol) -> list[list[int]]:
 
 
 def fingerprint(r) -> int:
+    """A 63-bit number that changes when the entry's CIF or its revision does."""
     s = f"{r['source_sha256']}|{r['update_revision']}|{r['revision']}"
     return int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "little") & ((1 << 63) - 1)
 
 
 def read_exclude(path) -> set:
+    """The entry ids of an exclude file: the first word of each line, # starting a comment."""
     out = set()
     if path:
         for line in Path(path).read_text(encoding="utf-8").splitlines():
@@ -295,6 +299,7 @@ def build_arrays(kept, n_dup, lines_of, opts):
 
 
 def encoded(lines, opts):
+    """An entry's lines as stored: (d steps, intensity codes, hkl), after opts' limits on lines and d."""
     red = reduce_lines(lines, opts["k"], opts["dmin"])
     dq, code = encode_lines(red)
     hkl = np.clip(np.stack([red["h"], red["k"], red["l"]], 1), -127, 127).astype(np.int8) if len(red) else \
@@ -326,6 +331,8 @@ def old_encoded(path, opts) -> dict:
 # Another master: Araucaria's cod.sqlite (pymatgen line lists, full CIF texts)
 # --------------------------------------------------------------------------
 def _pmg_lp(tth_deg):
+    """The Lorentz-polarisation factor pymatgen uses, (1 + cos² 2θ) / (sin² θ cos θ), to divide out of its
+    intensities."""
     th = np.radians(np.asarray(tth_deg, float) / 2)
     return (1 + np.cos(2 * th) ** 2) / (np.sin(th) ** 2 * np.cos(th))
 
@@ -445,6 +452,7 @@ def compress_araucaria(cod_path, out, opts=None, exclude_file=None, rebuild=Fals
 
 
 def options_of(a) -> dict:
+    """The build options: the defaults, then the preset's, then those given."""
     opts = dict(DEFAULTS)
     if a.preset:
         opts.update(PRESETS[a.preset])
@@ -647,6 +655,7 @@ def compress(master_dir, out=None, opts=None, exclude_file=None, rebuild=False, 
 
 
 def main(argv=None):
+    """The command line: make a compressed library, add to one, or describe it (--status)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("master", help="the master library file (pxrd_library.sqlite) or its folder; "
                                    "with --araucaria, Araucaria's cod.sqlite")

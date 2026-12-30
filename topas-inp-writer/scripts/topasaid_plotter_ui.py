@@ -229,10 +229,12 @@ def _num(id_, val, step=0.1, w="70px", unit=None, before=None, **kw):
 
 
 def _text(id_, val, w=WIDE, **kw):
+    """A text box, w wide; it fires on Enter or on leaving it unless debounce says otherwise."""
     return dbc.Input(id=id_, value=val, debounce=kw.pop("debounce", True), size="sm", style={"width": w}, **kw)
 
 
 def _dropdown(id_, val, options):
+    """A drop-down list that always has a value."""
     return dcc.Dropdown(id=id_, clearable=False, value=val, options=options, className="rp-dd")
 
 
@@ -271,7 +273,7 @@ def _bar(*children, cls="", **kw):
 
 def _dim(key, *children):
     """A wrapper the view greys out (dim_state) when its controls do nothing there; they stay
-    clickable and keep their values. key 'name:n' shares the rule of 'name' (ACTIVE_IN)."""
+    clickable and keep their values. key 'name:n' shares the rule of 'name' (active_in)."""
     return html.Div(id={"type": "dim", "key": key}, children=list(children))
 
 
@@ -319,8 +321,8 @@ def _fold(key, text, children):
         *children])
 
 
-# Style settings' pull-down groups: the settings in each
-FOLDS = {"text": ("font_family", "font_pt", "tick_pt", "legend_pt", "title", "title_file", "xlabel", "ylabel"),
+# Display and style' pull-down groups: the settings in each
+FOLDS = {"text": ("font_family", "font_pt", "tick_pt", "legend_pt", "label_font", "label_pt"),
          "lines": ("line_pt", "marker_pt", "stick_pt", "fill_alpha", "frame_pt"),
          "hkl": ("tick_layout", "tick_h", "tickline_pt", "diff_h"),
          "legend": ("legend_pos", "legend_len_pt", "legend_line_pt", "pie_pos", "pie_size"),
@@ -328,6 +330,7 @@ FOLDS = {"text": ("font_family", "font_pt", "tick_pt", "legend_pt", "title", "ti
 
 
 def _note(text, **kw):
+    """A small grey note."""
     return html.Div(text, className="rp-note", **kw)
 
 
@@ -366,39 +369,50 @@ def _section(children, **kw):
     return html.Div(children=children, **kw)
 
 
-# The side panels, in the rail's order: (key, title, Bootstrap icon, pinned to the bottom). The
+# The side panels, in the rail's order: (key, title, Bootstrap icon (rp-…: plotter.css's), pinned to the bottom). The
 # panel's div is panel_<key>, its rail button rail_<key>; RietApp.page() builds them all at start
 # and tplot.panel (callbacks.js) shows one at a time.
-PANELS = [("files", "Open / import", "folder2-open", False), ("display", "Display", "sliders", False),
+PANELS = [("files", "Open / import", "folder2-open", False), ("display", "Display and style", "sliders", False),
           ("manip", "Manipulate pattern", "plus-slash-minus", False),
-          ("multi", "Multiple patterns", "water", False), ("peaks", "Peak search", "activity", False),
-          ("search", "Search Match and Entries", "search", False), ("phases", "Rietveld phases", "gem", False),
+          ("multi", "Multiple patterns", "rp-multi", False), ("peaks", "Peak search and labels", "rp-peaks", False),
+          ("search", "Search Match and Entries", "rp-search", False),
           ("trends", "Trends", "graph-up-arrow", False), ("save", "Save / Export", "floppy", False),
-          ("rietveld", "Rietveld set up", "play-circle", True), ("style", "Style settings", "palette", True),
-          ("settings", "Settings", "gear", True)]
+          ("rietveld", "Rietveld set up", "play-circle", True), ("settings", "Settings", "gear", True)]
 # each panel title's hover text
 PANEL_TIPS = {
     "files": "Open fits (.riet, .inp) or files to fill the Model list in the top bar.",
-    "display": "Plot display options.",
+    "display": "Plot and style settings",
     "manip": "Shift, scale, normalise or align patterns, and remove backgrounds.",
     "multi": "Select patterns and colours in multiple pattern plots.",
-    "peaks": "Find or import peaks.",
+    "peaks": "Find or import peaks, and add labels.",
     "search": "Find phases in a pattern.",
-    "phases": "How to display Rietveld fit phases.",
     "trends": "Plot refined values from Rietveld fits or a results.txt file.",
-    "save": "Save plots, manipulated patterns, settings or session.",
+    "save": "Save plots, manipulated patterns or a session.",
     "rietveld": "Create a Rietveld fit with TopasAId.",
-    "style": "Fonts, sizes, line widths, colours and theme.",
-    "settings": "Download a search-match database.",
+    "settings": "Save the settings, for this file or as your defaults, and download a search-match database.",
+}
+# the line of text under each panel title
+PANEL_TEXT = {
+    "files": "Open files, folders and sessions",
+    "display": "Change plot views",
+    "manip": "Change patterns",
+    "multi": "Options for multiple pattern views",
+    "peaks": "Read or find peaks and label",
+    "search": "Identify and view phases",
+    "trends": "Plot trends in refined parameters; click to jump to that model",
+    "save": "Save plots, patterns and sessions",
+    "rietveld": "Create Rietveld INP files for refinement from search-match results",
+    "settings": "Save settings and download databases",
 }
 if NMF_ON:                                          # in development: after Trends (topasaid_plotter_nmf.py)
     PANELS.insert(PANELS.index(next(p for p in PANELS if p[0] == "trends")) + 1,
                   ("nmf", "Multivariate analysis", "diagram-3", False))
     PANEL_TIPS["nmf"] = "Sort patterns into clusters of similar ones, or split them into components (NMF)."
+    PANEL_TEXT["nmf"] = "Find groups or components in a series of patterns"
 PANEL_KEYS = [k for k, *_ in PANELS]
 # the message elements the status area shows (newest first; each keeps its own latest message)
 STATUS_SOURCES = ["status", "lib_status", "pk_status", "export_status", "write_status", "rr_status", "tr_status",
-                  "mn_status", "db_status"]
+                  "mn_status", "db_status", "lb_status"]
 if NMF_ON:
     STATUS_SOURCES.append("nmf_status")
 STOP_ROUND_T = ("Stop at the end of the round now running. The phases picked so far are kept. The wide-cell pass is"
@@ -411,11 +425,13 @@ def _checked(v):
 
 
 def _row_style(current):
+    """The style of a list row; current: the highlighted one."""
     return dict({"display": "flex", "alignItems": "center", "gap": "4px", "padding": "1px 2px"},
                 **(CURRENT_STYLE if current else {}))
 
 
 def _fac_style(on):
+    """The style of a row's scale box, shown only while the row is ticked."""
     return {"width": "52px", "display": "inline-block" if on else "none"}
 
 

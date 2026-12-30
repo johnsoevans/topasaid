@@ -175,6 +175,7 @@ RUN_NUMBER_CMP_RE = re.compile(r"Run_Number\s*==\s*(\d+)")
 
 
 def strip_comments(text):
+    """text without its comments: /* */ blocks (nested ones too) and ' to the end of the line."""
     out = []
     i = 0
     n = len(text)
@@ -208,6 +209,8 @@ def strip_comments(text):
 
 
 def preprocess_directives(text, run_number, extra_defines=None):
+    """Keep only the lines the #if / #ifdef branches leave active. run_number: the value of Run_Number;
+    extra_defines: names defined outside the file. A condition that cannot be worked out keeps its branches."""
     defines = set(m.group(1) for m in DEFINE_RE.finditer(text))
     if extra_defines:
         defines |= set(extra_defines)
@@ -355,6 +358,8 @@ EXTERNAL_INP_RE = re.compile(r'#external_INP\s+"?([^"\s]+)"?')
 
 
 def resolve_includes(text, base_dir, already_included=None):
+    """Replace each #include by the file's text, comments removed, and so on inside it. A file already included
+    on the way is left out; one that is not found leaves a comment and the #include."""
     if already_included is None:
         already_included = set()
 
@@ -628,6 +633,8 @@ def extract_macro_defs(text):
 
 
 def load_library_macros():
+    """The macros of the TOPAS install's library files: ({name: its definitions by number of arguments}, {name:
+    macros without a body}); both empty if there is no library."""
     arity_macros = {}
     bodiless_macros = {}
     try:
@@ -691,6 +698,8 @@ def parse_call_args(text, paren_open_idx):
 
 
 class AutoNamer:
+    """Makes the names for parameters TOPAS would name itself. The names depend on seed only, so the same file
+    always gives the same ones."""
     def __init__(self, seed):
         self.prefix = "m" + hashlib.md5(seed.encode("utf-8")).hexdigest()[:8]
         self.uprefix = "u" + hashlib.md5((seed + "_unique").encode("utf-8")).hexdigest()[:8]
@@ -1136,6 +1145,7 @@ def expand_file(path, run_number=0, _already_external=None):
 
 
 def main():
+    """The command line: expand the file and print or write it; warnings go to stderr."""
     parser = argparse.ArgumentParser(
         description="Expand TOPAS macros in a .inp file (best-effort static approximation of tc.log)."
     )

@@ -201,6 +201,8 @@ class Prefilter:
         self.step = float(np.median(np.diff(self.x)))
 
     def curve(self, d, rel, scale, width_factor):
+        """The lines (d, rel) as a pattern on x, not scaled to the data; scale: the cell's relative change;
+        width_factor: times the instrument's peak width."""
         x = self.x
         f = np.zeros_like(x)
         d = d * (1 + scale)

@@ -22,6 +22,9 @@ from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _fold, _note, _num
 
 
 class MultiPatterns:
+    """The Multiple patterns part of RietApp: the pattern list (ticks, scales, colours, deleting), the patterns
+    read for overlay, waterfall and surface, and the panel's callbacks. State: self.multi, self.mp_cache,
+    self.mp_keys."""
     # ---- Multiple patterns ----------------------------------------------------------------------
     def mp_files(self):
         """The Model list's files when it has two or more, else [] (the file shown is the list)."""
@@ -131,6 +134,7 @@ class MultiPatterns:
             mem["scale"].pop(it["key"], None)
             mem["color"].pop(it["key"], None)
             self.manip.pop(it["key"], None)
+        self.labels[:] = [lb for lb in self.labels if lb["key"] not in mem["hidden"]]
         files = self.mp_files()
         if not files:
             return None, None
@@ -158,6 +162,7 @@ class MultiPatterns:
         m["scale"].clear()
         m["color"].clear()
         self.manip.clear()
+        self.labels.clear()
         self.mp_sent = None
         self.mp_selected = set()
         self.surface["before"] = None
@@ -238,13 +243,6 @@ class MultiPatterns:
             html.Div(className="rp-grid2", children=[
                 _btn("Invert selection", "mp_invert"), _btn("Delete unticked", "mp_del"),
                 _btn("Colour selected…", "mp_colour_sel"), _btn("Auto colours", "mp_colour_auto")]),
-            _dim("m_focus", html.Div(_tick("mp_focus", "grey all but shown and selected", st["mp_focus"]),
-                                     id="mp_focus_box")),
-            _tip("mp_focus_box", "Draw every pattern in a pale colour except the one shown and the selected rows "
-                                 "(select with Shift-click or Ctrl-click, in the list or on the plot).\n"
-                                 "Overlay and waterfall draw those in Style's Observed and Calculated colours. "
-                                 "Surface draws them in the Colour palette and the rest on a grey scale. Colours "
-                                 "set in the list still apply."),
             _tip("mp_del", "Remove the unticked patterns from this list and from the Model list. The files are "
                  "not changed."),
             _tip("mp_colour_sel", "Give every selected row one colour (click a name, then Shift-click or "
@@ -258,6 +256,14 @@ class MultiPatterns:
                            "Ticking a selected row's box, or picking a selected row's colour, applies to every "
                            "selected row.")]),
             _fold("mp_display", "Display choices", children=[
+            _dim("m_focus", html.Div(_tick("mp_focus", "grey all but shown and selected", st["mp_focus"]),
+                                     id="mp_focus_box")),
+            _tip("mp_focus_box", "Draw every pattern in a pale colour except the one shown and the selected rows "
+                                 "(select with Shift-click or Ctrl-click, in the list or on the plot).\n"
+                                 "Overlay and waterfall draw those in the Observed and Calculated colours "
+                                 "of Display and style. "
+                                 "Surface draws them in the Colour palette and the rest on a grey scale. Colours "
+                                 "set in the list still apply."),
             _dim("m_show", tip("mp_show", "What is shown in overlay and waterfall for fits: Yobs only, or Yobs with"
                                           " its Ycalc as a solid line.",
                 _row("Show", _radio("mp_show", [("obs", "Yobs"), ("calc", "Yobs + Ycalc")], st["mp_show"])))),
@@ -278,7 +284,7 @@ class MultiPatterns:
                                             "shown pattern: the phases of the pattern shown, in lanes under the "
                                             "plot (choose the phases in Rietveld phases).\n"
                                             "each (waterfall): every pattern's ticks under its own baseline "
-                                            "(height: Style's hkl tick height).",
+                                            "(height: hkl tick height in Display and style).",
                 _row("hkl ticks", _radio("mp_ticks", [("auto", "auto"), ("off", "off"), ("current", "shown pattern"),
                                                       ("each", "each (waterfall)")], st["mp_ticks"]), stack=True))),
             _dim("m_shade", tip("mp_shade", "Surface only: a see-through band over each row that has a picked "

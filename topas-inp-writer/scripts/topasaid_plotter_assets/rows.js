@@ -16,7 +16,11 @@
 // unticks it (mp_click). The selection is kept by row key and repainted when the server redraws the
 // rows, and with it the colour boxes of the pattern and entries rows (_rpColours, from the server).
 (function () {
-  var lists = {mp_rows: 'mp', lib_rows: 'lib', phase_rows: 'ph'}, anchor = {};
+  var lists = {mp_rows: 'mp', lib_rows: 'lib', phase_rows: 'ph', lb_rows: 'lb'}, anchor = {};
+  // the labels list (labels.js): selection as the others; its edits all go to the server as lb_edit
+  var labelEdit = function (keys, field, value) {
+    dc().set_props('lb_edit', {data: {keys: keys, field: field, value: value, t: Date.now()}});
+  };
   var none = function () { var s = {}; for (var id in lists) { s[id] = []; } return s; };
   var sel = none();
   var dc = function () { return window.dash_clientside; };
@@ -71,7 +75,7 @@
     } else {
       sel[id] = [k];
       anchor[id] = k;
-      dc().set_props('row_pick', {data: {list: lists[id], key: k, t: Date.now()}});
+      if (id !== 'lb_rows') { dc().set_props('row_pick', {data: {list: lists[id], key: k, t: Date.now()}}); }
     }
     paint();
     tell();
@@ -99,6 +103,7 @@
       picker.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;border:0;padding:0;';
       document.body.appendChild(picker);
       picker.addEventListener('change', function () {
+        if (picker._list === 'lb') { labelEdit(picker._keys, 'color', picker.value); return; }
         dc().set_props('colour_range', {data: {list: picker._list, keys: picker._keys, colour: picker.value,
                                                t: Date.now()}});
       });
@@ -118,6 +123,8 @@
   };
   // a row's ✕ or colour box acts on every selected row when that row is selected, else on it alone
   var targets = function (id, k) { return sel[id].indexOf(k) >= 0 ? sel[id].slice() : [k]; };
+  window._rpTargets = targets;
+  window._rpLabelEdit = labelEdit;
   document.addEventListener('click', function (e) {
     var t = e.target;
     if (t.closest('#mp_colour_sel')) { choose('mp', sel.mp_rows.slice(), swatchOf('mp_rows', sel.mp_rows[0]), e); return; }
@@ -140,7 +147,8 @@
     if (t.closest('.rp-del')) {                              // the row's ✕: off the list (row_delete)
       var gone = targets(id, k);
       sel[id] = sel[id].filter(function (x) { return gone.indexOf(x) < 0; });
-      dc().set_props('row_delete', {data: {list: lists[id], keys: gone, t: Date.now()}});
+      if (id === 'lb_rows') { labelEdit(gone, 'delete', null); }
+      else { dc().set_props('row_delete', {data: {list: lists[id], keys: gone, t: Date.now()}}); }
       paint();
       tell();
       return;
@@ -154,7 +162,7 @@
   });
   document.addEventListener('change', function (e) {
     var t = e.target, id = where(t);
-    if (!id || t.type !== 'checkbox') { return; }
+    if (!id || id === 'lb_rows' || t.type !== 'checkbox') { return; }
     var r = t.closest('[data-key]');
     if (r && sel[id].length > 1 && sel[id].indexOf(r.dataset.key) >= 0) {
       dc().set_props('tick_range', {data: {list: lists[id], keys: sel[id].slice(), on: t.checked, t: Date.now()}});

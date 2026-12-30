@@ -15,12 +15,13 @@ plotter. When a control changes, update both.
   (state, files and models, the figure callbacks); `topasaid_plotter_data.py` (Dataset, Model
   list files, settings files), `topasaid_plotter_ui.py` (panel widgets, dialogs, the panel
   list `PANELS`), the `RietApp` mixins `topasaid_plotter_page.py` (the layout: top bar, rail,
-  panels, status area; the Open / import, Display, Rietveld phases and Style panels),
+  panels, status area; the Open / import and Display and style panels), `topasaid_plotter_labels.py`
+  (labels put on the plot),
   `topasaid_plotter_multi.py`, `topasaid_plotter_searchmatch.py`, `topasaid_plotter_manipulate.py`,
   `topasaid_plotter_save.py` and `topasaid_plotter_session.py` (session zips),
   `topasaid_plotter_trends.py`, `topasaid_plotter_figure.py` (everything drawn; no Dash),
   `pattern_ops.py` (shift, background, scale; no Dash, no Plotly), `entries_to_powder.py` (Search
-  match's Entry to powder: ticked entries as calculated `.xy` patterns), `topasaid_plotter_export.py`, and
+  match's Entry to powder: ticked entries and peak lists as calculated `.xy` patterns), `topasaid_plotter_export.py`, and
   `topasaid_plotter_assets/` (the page's JavaScript and CSS, Bootstrap 5.3 and Bootstrap
   Icons, all served by Dash so the page works offline; the clientside callbacks are
   `dash_clientside.tplot.*` in `callbacks.js`). The widgets are dash-bootstrap-components
@@ -211,14 +212,17 @@ or to the top from Open / import or with no panel open.
   list also forget the pattern list's ticks, scales, colours and deletions (kept by file path,
   they would come back on files of the same name); New also resets the zoom, the X/Y range
   boxes and `mp_offset` / `mp_xoffset` to the defaults.
-- **Rail and panels** (`PANELS` in `topasaid_plotter_ui.py`): Open / import, Display,
-  Multiple patterns (4e), Peak search (4b), Search match (4a), Rietveld phases, Trends (4d),
-  Save / Export; lower down Rietveld set up (4c) and Style settings; then the light / dark switch
-  and Help. The active icon has a bar on its left and a faint line above and below it
+- **Rail and panels** (`PANELS` in `topasaid_plotter_ui.py`): Open / import, Display and style,
+  Manipulate pattern, Multiple patterns (4e), Peak search and labels (4b), Search Match and Entries (4a), Trends (4d),
+  Save / Export; lower down Rietveld set up (4c) and Settings (Save settings, Save as my
+  defaults, Download database…); then Help. A line of text under each title (`PANEL_TEXT`). The active icon has a bar on its left and a faint line above and below it
   (`.rp-rail-btn.active`). Start: Display, or Open / import with no file, or the panel saved
   in a session.
   A view change opens Multiple patterns (Overlay, Waterfall, Surface) or Trends, if a panel is
   showing.
+- **Above the plot,** at the right of the readout line: icons for Y max (`auto_y`), show background (`bkg` in
+  `show`), subtract background (`bkg_mode`), Phases as (`phase_mode`: each click the next choice) and light / dark (`Page.plot_tools`), in step with the panels'
+  controls. At its left: the ruler, the move button and the label button (4b), one on at a time.
 - **Status area:** the newest message of any source (`STATUS_SOURCES`), a click lists them
   with times; the scoring job's progress, Stop and Stop after this round (`.rp-job`, a blue
   outline while shown). With the panel
@@ -226,22 +230,22 @@ or to the top from Open / import or with no panel open.
 - Controls that do nothing in the view shown are greyed (`_dim`, rules in `active_in`), never
   disabled; the AsLS boxes grey when the background model is rolling.
 
-Theme (Style settings, or the rail) is light or dark (`theme`; `export_dark` keeps exports dark
-too, else they are drawn light; it and "Show at export size", `export_size`, are in Save /
-Export). Style is grouped: Text; Lines and markers; Panels and hkl
-ticks; Legend and pie; Plot Colours. "hkl ticks" are the reflection marks, as distinct from the
+Theme (Display and style, or the ◐ icon above the plot) is light or dark (`theme`; `export_dark` keeps exports dark
+too, else they are drawn light; it, the Size and "Show at export size", `export_size`, are in Save /
+Export). Display and style is all pull-down groups, closed at start: Display options; Rietveld phases; Preset themes; Text
+(with Label font and Label size); Lines and markers; Panels and hkl ticks; Legend and pie; Rietveld plot colours. "hkl ticks" are the reflection marks, as distinct from the
 axis tick marks.
 
 | Control | Options |
 |---|---|
-| Open / import | "Open…" (the system file dialog) or a typed path: a `.riet`, an `.inp` that writes them, a `.xy`/`.xye`/`.raw` pattern, or stick files or peak lists (added to the library or peaks list), or a session zip (4f); several `.riet` files at once (Ctrl/Shift-click). "Open folder…" or a typed folder path: every `.riet` in the folder ("include subfolders", off by default: and below); the dialogs (and the Trends panel's Browse… with no file set) start in the folder last opened from (`last_dir`, kept after New); a folder with none lists its `.xy`/`.xye`/`.raw` patterns instead (`*_manipulated.xye` left out unless there is nothing else). "add to the Model list" adds instead of replacing. Refresh; auto-reload on change. "Rescan folder" (button): the new `.riet` (else pattern) files in the top level of the folder of the last Open folder… join the end of the Model list (ticked in the pattern list; files deleted from the list are skipped until the folder is opened again; the file shown stays). "auto-rescan on change" (off): the same every 5 s (`RESCAN_S`), for files unchanged for 2 s (`RESCAN_SETTLE_S`); nothing is redrawn when nothing is new. Neither does anything after Open… of one file or New. A folder opened with nothing in it yet keeps the plot shown and is watched (`picked["waiting"]`): the first files a rescan finds there become the Model list |
+| Open / import | "Open…" (the system file dialog) or a typed path: a `.riet`, an `.inp` that writes them, a `.xy`/`.xye`/`.raw` pattern, or stick files or peak lists (added to the library or peaks list), or a session zip (4f); several `.riet` files at once (Ctrl/Shift-click). "Open folder…" or a typed folder path: every `.riet` in the folder ("include subfolders", off by default: and below); the dialogs (and the Trends panel's Browse… with no file set) start in the folder last opened from (`last_dir`, kept after New; the last one picked in a dialog is kept for the next start in `~/.topas_rplot_last_folder.json`, used when no file or folder is given); a folder with none lists its `.xy`/`.xye`/`.raw` patterns instead (`*_manipulated.xye` left out unless there is nothing else). "add to the Model list" adds instead of replacing. Refresh; auto-reload on change. "Rescan folder" (button): the new `.riet` (else pattern) files in the top level of the folder of the last Open folder… join the end of the Model list (ticked in the pattern list; files deleted from the list are skipped until the folder is opened again; the file shown stays). "auto-rescan on change" (off): the same every 5 s (`RESCAN_S`), for files unchanged for 2 s (`RESCAN_SETTLE_S`); nothing is redrawn when nothing is new. Neither does anything after Open… of one file or New. A folder opened with nothing in it yet keeps the plot shown and is watched (`picked["waiting"]`): the first files a rescan finds there become the Model list |
 | Model | the `.riet` files opened together, else those in the folder of the file shown, labelled with relative path, phase count and Rwp; ◀ ▶ or the ←/→ keys step through them. Shown only when there are two or more. The zoom, phase choices and library entries are kept, so a run with and without a phase can be compared directly (e.g. the per-variant runs of `run_variants.py`) |
 | X axis | native (2θ/TOF), d, Q (λ or TOF constants fitted from the reflection lists) |
 | Y scale | linear, sqrt (signed), log |
 | Observed | points, crosses, line, off |
 | Background (in Manipulate pattern) | include, or subtract from obs/calc/contributions. A plain pattern's background is estimated (`bkg_est`): `asls` (default; asymmetric least squares, `bkg_width` 4° = the shortest wiggle it follows, `bkg_p` 0.01 = how far under the data) or `rolling` (10th percentile in 2°, as the peak search). Tick bkg to see it. The library scoring uses its own |
 | Plot options | calc, diff, bkg, legend, ob/ca/di in legend (listed above the phases), pie, Rwp/GoF, formula subscripts, cumulative χ² |
-| hkl ticks (Style) | lane per phase or one lane, for refined phases and PXRD library entries alike (the two never share a lane); hkl tick height, diff height (multipliers); hkl tick and stick widths (pt) |
+| hkl ticks (Display and style) | lane per phase or one lane, for refined phases and PXRD library entries alike (the two never share a lane); hkl tick height, diff height (multipliers); hkl tick and stick widths (pt) |
 | Stick height (Rietveld phases, under Show; `stick_mode`; greyed unless sticks are shown) | `peak top` (default): top of the phase's calculated profile within ±3 points of Xo, so overlapping reflections share one height. `I_after_scale_pks`: proportional to each reflection's integrated intensity, scaled per phase so its strongest stick equals its strongest calculated peak (scale fixed over the whole pattern, not the view). Integrated intensity favours broad high-angle peaks relative to peak top |
 | Sticks | a line from the baseline to the top of the phase's own calculated peak (within ±3 points of each reflection); independent of ticks |
 | Difference | Yobs − Ycalc, or Δ/σ with ±3 guides |
@@ -249,11 +253,11 @@ axis tick marks.
 | Magnify | `× [N] above native x = [x]`: obs, calc, background, contributions, sticks and Yobs − Ycalc are multiplied by N (not Δ/σ), with a dotted break line. Blank x = off |
 | X range | min/max in the displayed units. Box-zoom fills it; double-click on the plot, blanking both boxes, or a change of units resets the zoom |
 | Y range | min/max in counts; overrides the tickbox below |
-| Y max = Yobs max in view | (`auto_y`, a tick box; default on; just under Y scale) each zoom rescales y to the Yobs in view. When off, box-zoom y is kept and fills the Y range |
+| Y max = Yobs max in view | (`auto_y`, a tick box; default off; just under Y scale) each zoom rescales y to the Yobs in view. When off, box-zoom y is kept and fills the Y range; it is dropped on a change to or from the waterfall and when the box is ticked |
 | Phases as (Rietveld phases) | none, lines, lines + shading, shading only, stacked (largest wt% at the bottom), stacked shading only; shade alpha |
-| Plot Colours | obs `#0000ff`, calc, diff, bkg, outline box (Style); each phase's in its Rietveld phases row. Hex or colour names, or the browser's colour picker beside each box |
-| Rietveld phases | at the top, "Show: hkl ticks, sticks" (part of the `show` setting); then a scrolling list built like the pattern and entries lists (`list_row`, kind `ph`, no scale box or ✕): one row per phase with include tick box, colour box (the browser's picker; a selected row: every selected row) and name with wt%. Every phase stays listed in the legend (no symbol if not drawn); the pie always shows all phases. Saved as `phases` and `colors` (`name = #hex` lines) |
-| Legend line | symbol length and thickness in pt (Style; thickness max 7.5 pt) |
+| Rietveld plot colours | obs `#0000ff`, calc, diff, bkg, outline box; each phase's in its Rietveld phases row. Hex or colour names, or the browser's colour picker beside each box |
+| Rietveld phases (a pull-down of Display and style) | at the top, "Show: hkl ticks, sticks" (part of the `show` setting); then a scrolling list built like the pattern and entries lists (`list_row`, kind `ph`, no scale box or ✕): one row per phase with include tick box, colour box (the browser's picker; a selected row: every selected row) and name with wt%. Every phase stays listed in the legend (no symbol if not drawn); the pie always shows all phases. Saved as `phases` and `colors` (`name = #hex` lines) |
+| Legend line | symbol length and thickness in pt (Display and style; thickness max 7.5 pt) |
 
 - Hovering an hkl tick or a stick (anywhere along it: an invisible bar under each stick, `_refl_marks`, `STICK_HOVER_PX`) shows hkl, M, d, x and I. The layout's `hoverdistance` is `HOVER_PX` (5): at Plotly's default 20 a matched peak's curve won the hover along the whole stick.
 - Clicking a legend entry hides/shows that item (for a phase: its curve, ticks and sticks).
@@ -286,6 +290,11 @@ It is a viewer for checking entries by eye, not a search-match program.
   Untick all, Delete unticked, Clear entries, Invert selection, Auto colours, Score entries, Clear scores, Delete
   look-alikes, the rows), then Entry display options (show the entries, Highlighted, Min rel. I, Draw
   entries as, Stick lines).
+- **Entry to powder** ("Entries to pattern"): each ticked entry, stick file or peak list becomes a calculated `.xy` in
+  `entries_to_powder` beside the open file and joins the pattern list. size L (`CS_L`, nm), strain G (`Strain_G`),
+  x min / x max (°2θ; blank: the entry's known range, files 1° either side; wider for broad peaks). Highest point 10000, no
+  background. Entries: the library's d and I × LP, with Kα2. Peak lists: one peak at each listed position and relative height,
+  no LP and no Kα2. Needs topas-search-match (the peak shape) and a 2θ axis; Instrument and Slits from Rietveld set up.
 - Step 2 searches the library (`pxrd_library.sqlite`) by id, formula
   (`Al2O3`: same composition), name or space group, by element symbols (`Ca F`: entries
   containing all of them, other elements allowed), by chemical system (`Ca-F`: entries made
@@ -315,7 +324,7 @@ It is a viewer for checking entries by eye, not a search-match program.
 - Show and clear: a row is drawn while ticked or highlighted; "show the entries" (`lib_show`,
   under Entry display options) draws or hides every row (library entries, stick files, peak lists).
   "Clear entries" (step 4: removes the library entries and stick files, keeping the peak lists;
-  the library itself is not changed) and "Clear peaks" (Peak search: removes the peak lists
+  the library itself is not changed) and "Clear peaks" (Find Peaks: removes the peak lists
   from the list; their files are kept). The peak lists are rows of the same entries list; there
   is no separate peaks switch (an old `pk_show` setting is ignored).
 - Entries at non-ambient conditions are labelled with them, e.g. `CaF2 (3.31 GPa)` or `CaF2 (100 K)`
@@ -343,7 +352,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   (the library is not changed). Entries given with `--lib`/`--sticks`/`--peaks` start ticked, so
   headless exports draw them all. The list itself (entry ids, stick-file or peak-list paths, one per line) is the
   hidden `lib_ids` box; there is no text view of it any more. Also: minimum relative intensity (default 1%); draw as sticks, hkl ticks or both (the hkl
-  tick lanes follow Style's lane choice and sit below, and apart from, the refined phases'
+  tick lanes follow the lane choice in Display and style and sit below, and apart from, the refined phases'
   lanes); solid or dashed. The library's status messages are only problems (entries that
   could not be loaded).
 - **Score entries** (shown when topas-search-match is installed beside this skill, or
@@ -367,7 +376,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   among the entries scored" (SM14; a screen of given entries gets no analogue search or cubic
   index; not after Stop after this round).
 - **Score+add** (step 3, under "Add selected" / "Add all", same condition; all greyed out until
-  there is a search): Find peaks with the threshold under "Peak search", then score the ticked
+  there is a search): Find peaks with the threshold under "Find Peaks" (Peak search and labels), then score the ticked
   matches (none ticked: every match of the search, also past the list's 200; "exclude organics"
   applies only then) with the entries already listed; the screen's
   own peak search uses the same threshold. The peak list goes to the top of the list, unticked,
@@ -416,11 +425,11 @@ It is a viewer for checking entries by eye, not a search-match program.
   else `$TOPAS_SEARCH_LIB`, else `~/topasaid/pxrd_library` (`plot_library.lib_dir_of`). With no .inp, settings go next to the data file, or to `library_sticks_rplot.json` in
   the current folder for sticks only.
 
-## 4b. Peak lists
+## 4b. Peak lists and labels
 
 Peak lists are entries of the same list (stepping, ticking, scale boxes, sticks or hkl-tick
-lanes), with no hkl and no LP; their tick draws or hides them. Peak search's File…, Folder… and
-Find peaks add them ticked (`lib_add` with `tick`); Score+add adds its list unticked.
+lanes), with no hkl and no LP; their tick draws or hides them. The Peak search and labels panel's Read file…, Read folder… and
+Find peaks (pull-down Find Peaks) add them ticked (`lib_add` with `tick`); Score+add adds its list unticked.
 
 - Layouts (`#` lines are comments): `scripts/peak_search.py`'s `<stem>_peaks.txt`
   (`pos2th height localbkg area flank`; drawn with the net height, height − localbkg); `2θ I`;
@@ -428,7 +437,7 @@ Find peaks add them ticked (`lib_add` with `tick`); Score+add adds its list unti
   lists on a pattern measured at another wavelength (through d); without it 2θ is used as given.
   A file is a peak list if it is named `*_peaks.txt` or its first data row has fewer than 7
   numbers (stick files have 7).
-- "Read or find peaks": "File…" adds one or more lists (any name); "Folder…" adds every `*_peaks.txt` in a
+- "Read file…" adds one or more lists (any name); "Read folder…" adds every `*_peaks.txt` in a
   folder ("include subfolders": and below). Open… and `--peaks FILE …` also take them.
 - "Find peaks" runs `peak_search.py` (its defaults; threshold σ in the box beside it, default 5)
   on the Yobs of the pattern shown, writes `<stem>_peaks.txt` next to the pattern's file
@@ -448,15 +457,24 @@ Find peaks add them ticked (`lib_add` with `tick`); Score+add adds its list unti
   scale × the box).
 - Hover: position, d (when known) and height or I.
 
+**Labels** (`topasaid_plotter_labels.py`, pull-down Labels): with the label button (the tag above the plot) on, a click labels the
+nearest peak top, Alt-click the exact place; single, overlay and waterfall. The list edits each label (tick, colour, x, y, text, blank
+= the position, justify, rotate, ✕), several rows at once when selected (Shift/Ctrl-click). Options `lb_xy` (text is x, y), `lb_circle`,
+`lb_circle_pt`, `lb_circle_color`; `label_font` and `label_pt` are in Display and style, Text. "Convert to peaks entry" writes the ticked
+labels of the patterns on the plot to `<stem>_labels_peaks.txt` (own text as a `# remark` after the numbers) and adds them to the entries
+list. Labels belong to their pattern and move with its shift and scale; New clears them. Sessions keep them, settings files do not, so `--export` cannot draw them.
+
 **Manipulate pattern** (`scripts/topasaid_plotter_manipulate.py`, its maths in `pattern_ops.py`; server state `manip`, not settings,
 except `mn_geom` bb | cap and `mn_radius`): per pattern, a shift by `zero` (constant) or sample `height`
 (bb 2h·cosθ/R, cap h·cos2θ/R; positive moves peaks right), subtract and scale; Align ticked to the
 one shown (whole-pattern match); the move button beside the ruler drags the same values. The panel also
-holds, under All patterns, `mp_norm`, `bkg_mode` and `bkg_est`: settings for every pattern, which Apply
+also holds `mp_norm`, `bkg_mode` and `bkg_est`: settings for every pattern, which Apply
 to and Reset do not change. The shifted data feed the plot, peak search, scoring and Write
 patterns as shown; Rietveld set up uses the original file. Sessions keep it.
 
 ## 4c. Rietveld set up
+
+Instrument and Slits are greyed until a pattern is open; Data file and Write Rietveld job until a library entry is ticked too.
 
 "Write Rietveld job" writes `<data stem>_rietveld_job.json` next to the opened file: a job for
 `/topasaid-build` (Rietveld, quantitative rules, `create_and_run`) of the pattern shown with the
@@ -496,7 +514,7 @@ position, a heading with no data dropped). Per plot: X (`tr_x_i`; shared from pl
 With two or more patterns (several files opened, a folder, several `xdd`, a multi-range `.raw`)
 the view tabs offer `view` = single | overlay | waterfall | surface (2D map, one row per ticked
 pattern, colour = intensity) | trends (4d). Right-click a tab, Open link in new tab: that view as a page of its own (`_tplot/view/<view>`;
-zoom and hover, no panels; drawn again with the current settings when gone back to, or by F5). The Multiple patterns panel, in three
+zoom and hover, no panels; while on screen it follows the plotter, a moment after changes stop; its **live** button freezes it). The Multiple patterns panel, in three
 pull-down groups closed when the page opens (Select patterns, Display choices, Series order) (**Tick names** ticks by name, `*` and `?` as wildcards): one row per pattern (tick,
 colour box, name, scale factor, ✕ = remove it, or every selected row, from this list and the
 Model list), Tick all / "Tick 1 in" n (`mp_nth`, default 2: the first row and every nth after
@@ -506,7 +524,7 @@ two or more rows are selected; list order as shown) / Untick all / Delete untick
 `mp_calc` red | same, `mp_palette` (auto, categorical, viridis, cividis, plasma, blues, greys),
 `mp_focus` ("grey all but shown and selected", beside Auto colours; overlay and waterfall: the
 shown pattern and the list's selection (item `picked`, two or more rows; one is just the row
-clicked) in Style's `obs_color` / `calc_color`, none thicker, drawn on top; the rest pale grey
+clicked) in `obs_color` / `calc_color`, none thicker, drawn on top; the rest pale grey
 (`MP_FOCUS`), Ycalc too; `mp_calc` and `mp_palette` greyed there while on; surface:
 a dull grey map, then a second map of only the shown and selected rows in the palette (y given as
 edges, a NaN row per gap; `map_n` = 2 map traces, both before the lanes), same zmin / zmax; picked
@@ -523,7 +541,7 @@ a session (4f) keeps it.
   mouse over the list; rows.js, no Dash callback). Ticking a selected row ticks every selected row; Colour selected…
   and a row's colour box colour every selected row; Auto colours clears them. A picked colour
   is also the single view's observed colour for that pattern (and in Save all models as PNG); Ycalc,
-  difference and background keep Style's colours; a pattern on auto colours uses Style's
+  difference and background keep their own colours; a pattern on auto colours uses the
   Observed colour.
 - On the plot, as in the list (`tplot.click` → rows.js `_rpPick` with the order drawn,
   `cursor_info["rows"]`): a click on a curve (overlay, waterfall) or surface row shows and selects
@@ -577,7 +595,7 @@ Fonts, line/marker weights, legend and pie position/size, title, axis labels and
 set individually.
 
 A blank Title shows the name of the `.riet` file plotted (without extension), also in exports;
-untick "file name as title when blank" (Style → Text) for no title. Typed text replaces it.
+untick "file name as title when blank" (Display and style) for no title. Typed text replaces it.
 
 Settings layers: built-in ← `~/.topas_rplot_defaults.json` ("Save as my defaults": style and display choices; not phases, colours, zoom, title or labels) ←
 `<stem>_rplot.json` ("Save settings": every setting, including zoom). `--export` uses the same

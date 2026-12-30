@@ -48,6 +48,8 @@ def find_browser():
 
 
 def _figure_page(fig, extra_js=""):
+    """A page holding only the figure, its print size the figure's own (for headless Chrome's PDF and
+    images)."""
     W, H = fig.layout.width, fig.layout.height
     html = fig.to_html(full_html=True, include_plotlyjs=True, div_id="rpfig",
                        config={"staticPlot": True}, post_script=extra_js or None)
@@ -174,6 +176,7 @@ def export_figure(fig, path, st, engine="browser"):
 
 
 def _mpl_color(c):
+    """A figure colour as matplotlib takes it ('rgba(r,g,b,a)' as a tuple)."""
     if c is None:
         return None
     m = re.match(r"rgba\((\d+),(\d+),(\d+),([\d.]+)\)", str(c).replace(" ", ""))
@@ -299,6 +302,13 @@ def mpl_export(fig, path, st):
         elif sh.yref in axes:
             axes[sh.yref].axhline(sh.y0, **kw)
     for an in L.annotations or []:
+        if an.xref == "x" and an.yref == "y":    # peak labels and labels put on the plot
+            y = 10 ** an.y if L.yaxis.type == "log" else an.y
+            first.annotate(re.sub("<[^>]+>", "", an.text), (an.x, y), textcoords="offset points",
+                           xytext=((an.xshift or 0) * px2pt, (an.yshift or 0) * px2pt), rotation=-(an.textangle or 0),
+                           ha=an.xanchor or "center", va={"middle": "center"}.get(an.yanchor, an.yanchor or "bottom"),
+                           fontsize=an.font.size * px2pt, color=an.font.color)
+            continue
         if an.xref == "x":                       # data-x anchored label (×N)
             first.text(an.x, bm + (1 - bm - tm) * an.y, re.sub("<[^>]+>", "", an.text),
                        transform=blended_transform_factory(first.transData, f.transFigure),

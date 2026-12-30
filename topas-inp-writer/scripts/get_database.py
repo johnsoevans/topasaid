@@ -38,14 +38,17 @@ class Failed(Exception):
 
 
 def default_root():
+    """The folder offered for the databases: ~/topasaid_database."""
     return os.path.join(os.path.expanduser("~"), "topasaid_database")
 
 
 def size_text(n):
+    """n bytes as 'x.x GB' or 'x MB'."""
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
 
 
 def _why(e):
+    """A download error in a few words."""
     if isinstance(e, urllib.error.HTTPError):
         return "not found there" if e.code == 404 else f"the server answered {e.code}"
     return str(getattr(e, "reason", None) or e) or type(e).__name__
@@ -96,6 +99,7 @@ def check_root(root):
 
 
 def sha256_of(path):
+    """A file's SHA-256, as hex, read in pieces."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for b in iter(lambda: fh.read(CHUNK), b""):
@@ -116,9 +120,11 @@ class Download(threading.Thread):
         self.existed, self._stop_asked = False, False
 
     def stop(self):
+        """Ask the download to stop."""
         self._stop_asked = True
 
     def run(self):
+        """The thread: download and check the file; sets path, or error (a message)."""
         try:
             self.path = self._get()
         except Failed as e:
@@ -143,6 +149,8 @@ class Download(threading.Thread):
         raise Failed(f"Too many copies in {self.root}.")
 
     def _get(self):
+        """Download to a .part file, check it and rename it; returns the library's path (one already there is
+        used as it is). Failed: a message for the user."""
         folder, there = self._folder()
         if there:
             self.existed, self.done = True, self.total

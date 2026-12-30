@@ -148,6 +148,7 @@ def extract_data_structures_block(md_text):
 
 
 class Node:
+    """A keyword of the hierarchy and its children."""
     def __init__(self, text):
         self.text = text
         self.children = []
@@ -527,6 +528,8 @@ def compute_verbatim_flags(clean_lines):
 
 
 def format_inp_hierarchy(text, references_dir=None, indent_unit=INDENT_UNIT):
+    """text with its columns aligned (fix_columns) and each line indented by its place in the TOPAS keyword
+    hierarchy and its brace depth. Only white space changes."""
     # Same indent_unit passed to fix_columns() so la/lo/lh/ymin_on_ymax
     # nesting under 'lam' matches the structural indent used below --
     # the two scripts' idea of "one level" can never drift apart.
@@ -607,6 +610,8 @@ def format_inp_hierarchy(text, references_dir=None, indent_unit=INDENT_UNIT):
 
 
 def main():
+    """The command line: indent the file and rewrite it, write to -o, or print with --check; then show it in VS
+    Code unless --no-open."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("-o", "--output", help="write to this file instead of overwriting the input")

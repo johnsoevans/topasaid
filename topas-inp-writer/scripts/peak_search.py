@@ -133,6 +133,7 @@ def integration_half_widths(positions, default_half, step_deg):
 
 
 def trapezoid_area(x, ysm, bkg, center, half_width):
+    """The area above the background within half_width of center (negative points count as 0)."""
     mask = (x >= center - half_width) & (x <= center + half_width)
     if mask.sum() < 2:
         return 0.0
@@ -516,6 +517,7 @@ def load_ranges(path, timeout=None, with_esd=False):
 
 
 def main(argv=None):
+    """The command line: find the peaks, print the list and write it to <stem>_peaks.txt or --out."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("yobs_file")

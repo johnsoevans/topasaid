@@ -355,6 +355,7 @@ def fix_columns(text, line_range=None, indent_unit="   "):
 
 
 def parse_line_range(s):
+    """argparse type for --lines: 'START-END' as (start, end), 1-indexed and inclusive."""
     m = re.match(r"^(\d+)-(\d+)$", s.strip())
     if not m:
         raise argparse.ArgumentTypeError("expected START-END, e.g. 26-31")
@@ -365,6 +366,7 @@ def parse_line_range(s):
 
 
 def main():
+    """The command line: align the file's columns and rewrite it, write to -o, or print with --check."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("-o", "--output", help="write to this file instead of overwriting the input")

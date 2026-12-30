@@ -143,6 +143,7 @@ BUILTIN = {
 # --------------------------------------------------------------------------
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
+    """base with overlay's values put in, nested dicts merged key by key; neither is changed."""
     out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in base.items()}
     for k, v in overlay.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
@@ -187,6 +188,7 @@ def save_local(cfg_patch: dict) -> None:
 
 
 def load_instruments(warnings: list[str]) -> list[dict]:
+    """The instruments of instrument_descriptions.toml; problems are added to warnings."""
     path = HERE / "instrument_descriptions.toml"
     if not path.is_file():
         warnings.append(f"{path.name} not found -- instrument list is empty")
@@ -280,6 +282,7 @@ class Tooltip:
         widget.bind("<Leave>", self._hide, add="+")
 
     def _show(self, _evt=None):
+        """Show the text below the widget."""
         if self.tip or not self.text:
             return
         x = self.widget.winfo_rootx() + 20
@@ -291,6 +294,7 @@ class Tooltip:
                   wraplength=380, justify="left", padding=(6, 4)).pack()
 
     def _hide(self, _evt=None):
+        """Remove the text."""
         if self.tip:
             self.tip.destroy()
             self.tip = None
@@ -342,6 +346,7 @@ class Scrollable(ttk.Frame):
         self._canvas.bind("<Leave>", lambda _e: self._bind_wheel(False))
 
     def _on_scroll(self, first, last):
+        """Move the scroll bar, and show it only when there is something to scroll to."""
         # Show the bar only when there is something to scroll to.
         if float(first) <= 0.0 and float(last) >= 1.0:
             self._bar.grid_remove()
@@ -355,22 +360,27 @@ class Scrollable(ttk.Frame):
         self._canvas.configure(height=height)
 
     def body_height(self) -> int:
+        """The height the contents need, in pixels."""
         self.body.update_idletasks()
         return self.body.winfo_reqheight()
 
     def _on_body(self, _evt=None):
+        """Set the scrolled area to the contents' new size."""
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
 
     def _on_canvas(self, evt):
+        """Keep the contents as wide as the visible area."""
         self._canvas.itemconfigure(self._win, width=evt.width)
 
     def _bind_wheel(self, on):
+        """Take the mouse wheel while the pointer is inside (on), and give it back."""
         if on:
             self._canvas.bind_all("<MouseWheel>", self._wheel)
         else:
             self._canvas.unbind_all("<MouseWheel>")
 
     def _wheel(self, evt):
+        """Scroll with the mouse wheel."""
         first, last = self._canvas.yview()
         if first <= 0.0 and last >= 1.0:
             return                     # nothing to scroll; let the event pass
@@ -393,10 +403,12 @@ class CollapsibleGroup(ttk.Frame):
         self._sync()
 
     def _sync(self):
+        """Point the heading's arrow down when open, right when closed."""
         arrow = "▼" if self._open.get() else "▶"
         self._btn.configure(text=f"  {arrow}  {self._title}")
 
     def _toggle(self):
+        """Show or hide the contents."""
         self._sync()
         if self._open.get():
             self.body.grid(row=1, column=0, sticky="ew")
@@ -436,9 +448,11 @@ class TriState(ttk.Combobox):
         self.set_value(keep if keep in self._rev else self._default)
 
     def value(self):
+        """The value chosen, None for (not specified)."""
         return self._map.get(self.get())
 
     def set_value(self, value):
+        """Choose the entry with this value, or the resting one if it is not offered."""
         # None is the stored form of "unset". With no (not specified) entry to
         # land on it would otherwise select a label that is not offered,
         # leaving the box blank, so it resolves to the resting value instead.
@@ -448,6 +462,7 @@ class TriState(ttk.Combobox):
 
 
 def yes_no(parent, **kw) -> TriState:
+    """A Yes / No box that can also be left unspecified."""
     return TriState(parent, [("Yes", True), ("No", False)], **kw)
 
 
@@ -483,6 +498,7 @@ def bind_text_revalidate(widget: tk.Text, validate) -> None:
 
 
 def num_or_none(text: str, cast=float):
+    """Typed text as a number (cast), whole ones as int; None if it is blank or not a number."""
     text = (text or "").strip()
     if not text:
         return None
@@ -542,6 +558,7 @@ class CellSymmetry(ttk.Frame):
         self.sync()
 
     def system(self) -> str:
+        """The crystal system of the space group typed, or '' if it is not known."""
         sym = self.sg_var.get().strip().lower()
         for symbol, system in self.space_groups:
             if symbol == sym:             # stored symbols are lower case
@@ -558,6 +575,8 @@ class CellSymmetry(ttk.Frame):
             ent.configure(state="normal" if key in free else "disabled")
 
     def value(self) -> dict:
+        """Space group, crystal system and cell for the job file, with the cell values symmetry fixes filled
+        in."""
         system = self.system()
         raw = {k: num_or_none(v.get()) for k, v in self.cell_vars.items()}
         filled, _ = derive_cell(system, raw)
@@ -574,6 +593,7 @@ class CellSymmetry(ttk.Frame):
             var.set("" if cell.get(key) is None else str(cell[key]))
 
     def complete(self) -> bool:
+        """Whether the space group is known and every cell value is there."""
         v = self.value()
         return bool(v["space_group"] and v["crystal_system"]
                     and all(x is not None for x in v["cell"].values()))
@@ -699,6 +719,7 @@ class PhaseSettingsDialog(tk.Toplevel):
             self.cellsym.sg_box.focus_set()
 
     def _sync_po(self):
+        """Allow the order box only for spherical harmonics."""
         state = "readonly" if self.po.value() == "spherical_harmonics" else "disabled"
         self.po_order.configure(state=state)
         if self.is_pawley:
@@ -727,6 +748,7 @@ class PhaseSettingsDialog(tk.Toplevel):
                  "to a Pawley phase — its intensities are free and it has no sites.")
 
     def _ok(self):
+        """Keep the dialog's settings in the phase's row and close."""
         s = dict(self.row.settings)
         if self.is_pawley:
             s.update(self.cellsym.value())
@@ -750,6 +772,8 @@ class PhaseSettingsDialog(tk.Toplevel):
 
 
 class PhaseRow(ttk.Frame):
+    """One phase of the Rietveld tab: its source, file and name, with the rest behind the Options button
+    (PhaseSettingsDialog, kept in settings)."""
     SOURCES = [("CIF", "cif"), (".str file", "str"), ("Pawley (hkl_Is)", "pawley")]
 
     def __init__(self, parent, owner):
@@ -807,6 +831,7 @@ class PhaseRow(ttk.Frame):
         self.refresh_summary()
 
     def _set_source(self, value):
+        """Change the source; a Pawley phase has no file, so its boxes are hidden."""
         self.source_var.set(value)
         pawley = value == "pawley"
         if pawley:
@@ -826,6 +851,7 @@ class PhaseRow(ttk.Frame):
         self.owner.validate()
 
     def _browse(self):
+        """Choose the structure file, and name the phase after it if it has no name."""
         kinds = ([("CIF files", "*.cif"), ("All files", "*.*")]
                  if self.source_var.get() == "cif"
                  else [("STR files", "*.str *.txt"), ("All files", "*.*")])
@@ -840,6 +866,7 @@ class PhaseRow(ttk.Frame):
             self.owner.validate()
 
     def _more(self):
+        """Open the options dialog."""
         dlg = PhaseSettingsDialog(self.winfo_toplevel(), self,
                                   self.owner.space_groups, self.owner.cfg)
         self.wait_window(dlg)
@@ -847,6 +874,7 @@ class PhaseRow(ttk.Frame):
         self.owner.validate()
 
     def refresh_summary(self):
+        """Update the options button and the grey line that sums up the settings made."""
         # Warn on the button only when the missing thing lives behind it: a
         # CIF row with no file is fixed by Browse, not by Options.
         if self.source_var.get() != "pawley":
@@ -920,6 +948,7 @@ class PhaseRow(ttk.Frame):
         return out
 
     def to_dict(self) -> dict:
+        """The row for the job file; options not set are left out."""
         src = self.source_var.get()
         d = {
             "source": src,
@@ -944,6 +973,7 @@ class PhaseRow(ttk.Frame):
         return d
 
     def from_dict(self, d: dict):
+        """Fill the row from a job file's phase."""
         label = {v: l for l, v in self.SOURCES}.get(d.get("source", "cif"), "CIF")
         self.source_box.set(label)
         self._set_source(d.get("source", "cif"))
@@ -966,6 +996,7 @@ class PhaseRow(ttk.Frame):
 # --------------------------------------------------------------------------
 
 class Wizard(tk.Tk):
+    """The form. Go writes the job file and closes it; then exit_code and job_path tell main what to do."""
     def __init__(self, out_override: str | None, workflow: str,
                  from_claude: bool = True):
         super().__init__()
@@ -1067,6 +1098,7 @@ class Wizard(tk.Tk):
 
     # -- appearance --------------------------------------------------------
     def _style(self):
+        """Set the theme, fonts and label colours, and the width of the label column."""
         style = ttk.Style(self)
         if "vista" in style.theme_names():
             style.theme_use("vista")
@@ -1386,6 +1418,7 @@ class Wizard(tk.Tk):
                        compound="right" if flagged else "none")
 
     def _build_rietveld_tab(self):
+        """The Rietveld tab: rule set, phases and the optional groups."""
         outer = ttk.Frame(self.nb, padding=(4, 4))
         self.nb.add(outer, text=dict(ANALYSES)["rietveld"])
         self.tabs["rietveld"] = outer
@@ -1690,6 +1723,7 @@ class Wizard(tk.Tk):
         self.sm_lib.set(lib)
 
     def _browse_sm_lib(self):
+        """Choose the PXRD library's file."""
         cur = self.sm_lib.get().strip()
         start = str(Path(cur).parent) if cur and Path(cur).parent.is_dir() \
             else self.last_dir()
@@ -1700,12 +1734,14 @@ class Wizard(tk.Tk):
             self.sm_lib.set(path)
 
     def _build_future_tab(self):
+        """The Future tab, a placeholder."""
         tab = ttk.Frame(self.nb, padding=(14, 12))
         self.nb.add(tab, text="  Future  ")
         self.tabs["future"] = tab
         ttk.Label(tab, style="Head.TLabel", text="For future development").pack(anchor="w")
 
     def _browse_zmatrix(self):
+        """Choose the CIF of the molecular fragment."""
         path = filedialog.askopenfilename(
             title="Choose the CIF holding the molecular fragment",
             initialdir=self.last_dir(),
@@ -1968,6 +2004,7 @@ class Wizard(tk.Tk):
             self.analysis_boxes[key].pack(side="left", padx=(0, 14))
 
     def _build_optional(self, parent):
+        """The Rietveld tab's optional groups: corrections and range, peak shape, and refinement."""
         # ---- Corrections and range
         g1 = CollapsibleGroup(parent, "Corrections and range")
         g1.grid(row=0, column=0, sticky="ew")
@@ -2106,6 +2143,7 @@ class Wizard(tk.Tk):
         self.out_note.grid(row=2, column=1, columnspan=3, sticky="w", padx=6)
 
     def _build_buttons(self):
+        """The bar at the bottom, which does not scroll: the status line, Cancel and Go."""
         # Outside the scroller on purpose: the Go button must never scroll off
         # screen. (Its widget and handler keep their older names, ok_btn and
         # on_ok, from when the button was labelled OK.)
@@ -2138,9 +2176,11 @@ class Wizard(tk.Tk):
         return os.getcwd()
 
     def _remember_dir(self, path: str):
+        """Start the next file dialog in this file's folder."""
         self._last_dir = str(Path(path).parent)
 
     def _browse_data(self):
+        """Choose the data: a file, a folder or a list file."""
         mode = self.data_mode.get()
         if mode == "dir":
             path = filedialog.askdirectory(title="Choose the folder of data files",
@@ -2193,6 +2233,7 @@ class Wizard(tk.Tk):
         return [p] if p.is_file() else []
 
     def _browse_out(self):
+        """Choose the output: the .inp, or for search-match the folder its run folder goes in."""
         if self.on("search_match"):
             # The run folder does not exist yet: pick where it goes, and it
             # takes the next free <stem>_sm_NN name there.
@@ -2221,6 +2262,7 @@ class Wizard(tk.Tk):
             self.out_var.set(path)
 
     def _on_data_changed(self):
+        """After the data box changes: count a folder's files, name the output, and check the form."""
         if self.data_mode.get() == "dir":
             n = len(self.data_files())
             self.data_note.configure(
@@ -2364,6 +2406,8 @@ class Wizard(tk.Tk):
             self.slits.set_value(None)
 
     def _on_instrument(self):
+        """After the instrument changes: ask for the wavelength only if it needs one, and fill in its
+        fundamental parameters text unless that has been edited."""
         instr = self.current_instrument()
         self._sync_radiation()
         if self.radiation_kind() == "tof":
@@ -2426,6 +2470,7 @@ class Wizard(tk.Tk):
         self.validate()
 
     def _sync_fp(self):
+        """Allow the fundamental parameters boxes only for that peak shape."""
         is_fp = self.peak_shape.value() == "fp"
         for child in self.fp_frame.winfo_children():
             child.configure(state="normal" if is_fp else "disabled")
@@ -2433,6 +2478,7 @@ class Wizard(tk.Tk):
         self._sync_size_strain()
 
     def _sync_size_strain(self):
+        """Allow the axial divergence box unless the peak shape handles it, and show the notes that apply."""
         on = self.size_strain.get()
         tchz = self.peak_shape.value() != "fp"
         self.tchz_note.configure(
@@ -2446,6 +2492,7 @@ class Wizard(tk.Tk):
         self.axial_len.configure(state=state)
 
     def current_instrument(self) -> dict | None:
+        """The instrument chosen, or None."""
         name = self.instr_box.get()
         for i in self.instruments:
             if i["name"] == name:
@@ -2453,6 +2500,7 @@ class Wizard(tk.Tk):
         return None
 
     def add_phase_row(self, data: dict | None = None) -> PhaseRow:
+        """Add a phase row, filled from data (a job file's phase) if given."""
         row = PhaseRow(self.phase_host, self)
         row.pack(fill="x", pady=2)
         self.phase_rows.append(row)
@@ -2463,6 +2511,7 @@ class Wizard(tk.Tk):
         return row
 
     def remove_row(self, row: PhaseRow):
+        """Delete a phase row."""
         if row in self.phase_rows:
             self.phase_rows.remove(row)
             row.destroy()
@@ -2646,6 +2695,7 @@ class Wizard(tk.Tk):
         self.iters.bind("<KeyRelease>", self._on_iters_typed, add="+")
 
     def _on_iters_typed(self, _evt=None):
+        """Note that the iterations were typed, so that they are not changed automatically."""
         self._iters_touched = True
 
     def _sync_iters(self):
@@ -2887,6 +2937,7 @@ class Wizard(tk.Tk):
         return notes
 
     def _load_peak_fitting(self, job: dict):
+        """Fill the peak fitting tab from a job."""
         g = job.get
         method = {"default": 1, "list": 2}.get(g("peak_search_method"))
         if method is not None:
@@ -2908,6 +2959,7 @@ class Wizard(tk.Tk):
                 widget.insert(0, str(g(key)))
 
     def _load_solve(self, job: dict):
+        """Fill the solve tab from a job."""
         solve = job.get("solve") or {}
         if not solve:
             return
@@ -3107,6 +3159,7 @@ class Wizard(tk.Tk):
         return job
 
     def job_file_path(self, job: dict) -> Path:
+        """Where the job file goes: --out's path, inside a search-match run folder, or beside the .inp."""
         if self.out_override:
             return Path(self.out_override)
         out = Path(job["out"])
@@ -3116,6 +3169,7 @@ class Wizard(tk.Tk):
 
     # -- actions -----------------------------------------------------------
     def on_ok(self):
+        """Go: check the form, settle an output name already taken, write the job file and close."""
         if not self.validate():
             return
         if self.on("search_match"):
@@ -3212,6 +3266,7 @@ class Wizard(tk.Tk):
                             "Only fields you set were saved.")
 
     def on_cancel(self):
+        """Close without a job file."""
         self.exit_code = EXIT_CANCEL
         self.destroy()
 
@@ -3315,6 +3370,8 @@ def launch_claude(job_path: Path) -> str | None:
 
 
 def main(argv: list[str] | None = None, from_claude: bool | None = None) -> int:
+    """Show the wizard, then hand its job file to Claude: printed when Claude Code started the wizard, else in a
+    new Claude CLI session. Returns the exit code."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", help="override the job file path (testing only)")

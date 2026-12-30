@@ -45,7 +45,10 @@ QUICK_MIN = 5000        # a Score scoring more library entries than this uses th
 
 
 class SearchMatch:
+    """The Search match, Peak search and Rietveld set up parts of RietApp (state: the module's docstring)."""
     def library_section(self):
+        """The Search match panel: library, chemistry, matches, entries list, display options and Entry to
+        powder."""
         st = self.st
         scorer = {} if scorer_dir() else {"display": "none"}      # no topas-search-match: no scoring
         return _section([
@@ -171,36 +174,47 @@ class SearchMatch:
             html.Div(style=scorer, children=_fold("sm_powder", "Entry to powder", children=[   # the peak shape is topas-search-match's
                 _bar(_num("ep_size", 9999, "any", "142px", before="size L", unit="nm", min=0.3),
                      _num("ep_strain", 0.0001, "any", "126px", before="strain G", min=0), cls="rp-nowrap"),
+                _bar(_num("ep_xmin", None, "any", "134px", before="x min", unit="°", min=0, max=180, placeholder="auto"),
+                     _num("ep_xmax", None, "any", "134px", before="x max", unit="°", min=0, max=180, placeholder="auto"),
+                     cls="rp-nowrap"),
                 _bar(_btn("Entries to pattern", "ep_make")),
                 _tip("ep_size", "Lorentzian size broadening: TOPAS CS_L, in nm. 9999 = none."),
                 _tip("ep_strain", "Gaussian strain broadening: TOPAS Strain_G, FWHM = value × tanθ in °2θ. 0.0001 = none."),
+                _tip("ep_xmin", "Where the pattern starts, in °2θ. Blank: at the entry's first known line (files: 1° before "
+                     "it). Set it lower for broad peaks to come down to the background."),
+                _tip("ep_xmax", "Where the pattern ends, in °2θ. Blank: at the entry's last known line (files: 1° after it). "
+                     "Set it higher for broad peaks. Lines past a library entry's own range are not known, so not drawn."),
                 _tip("ep_make", "Calculate a powder pattern for each ticked entry and add it to the pattern list.\n"
                      "Uses the library's intensities, the Instrument under Rietveld set up and the search-match "
-                     "peak shape. Points as the pattern shown, within the entry's own range; highest point 10000, "
+                     "peak shape. Points as the pattern shown, from x min to x max; highest point 10000, "
                      "no background or noise.\n"
+                     "Peak lists: one peak at each listed position and relative height, no Kα2 added.\n"
                      "Files go in entries_to_powder beside the open file.")])),
         ])
 
     def peaks_section(self):
+        """The Peak search and labels panel: finding and reading peaks, and the labels (labels_group)."""
         st = self.st
         return _section([
-            _sub("Read or find peaks"),
-            _bar(_btn("Find peaks", "pk_find", primary=True), _num("pk_sig", 5.0, 0.5, "124px", before="threshold",
-                                                                   unit="σ")),
-            _tip("pk_find", "Find the peaks in the pattern shown and write them to <stem>" + PEAKS_SUFFIX
-                 + " next to it."),
-            _bar(_btn("File…", "pk_file"), _btn("Folder…", "pk_dir"), _check("pk_sub", "include subfolders", True)),
-            _bar(_btn("Clear peaks", "lib_clear_peaks")),
-            _tip("lib_clear_peaks", "Remove the peak lists from the entries list (under Search match). Their "
-                 "files are kept."),
-            _tip("pk_file", "Read one or more peak list files."),
-            _tip("pk_dir", "Read every *" + PEAKS_SUFFIX + " file in a folder."),
-            html.Div(_tick("pk_labels", "label peak positions", st.get("pk_labels", True)), id="pk_labels_box"),
-            _tip("pk_labels_box", "Write each peak's position (in the x axis units) at the top of its stick, in the"
-                                  " peak list's colour. Labels that would overlap a stronger peak's are left out; "
-                                  "hover over a stick to see its position. Single view, with peaks drawn as sticks."),
-            _note("Peak lists join the entries list under Search match, ticked: tick or untick them there "
-                  "to show or hide them."),
+            _fold("pk_search", "Find Peaks", [
+                _bar(_btn("Find peaks", "pk_find", primary=True), _num("pk_sig", 5.0, 0.5, "124px", before="threshold",
+                                                                       unit="σ")),
+                _tip("pk_find", "Find the peaks in the pattern shown and write them to <stem>" + PEAKS_SUFFIX
+                     + " next to it."),
+                _bar(_btn("Read file…", "pk_file"), _btn("Read folder…", "pk_dir"), _check("pk_sub", "include subfolders", True)),
+                _bar(_btn("Clear peaks", "lib_clear_peaks")),
+                _tip("lib_clear_peaks", "Remove the peak lists from the entries list (under Search match). Their "
+                     "files are kept."),
+                _tip("pk_file", "Read one or more peak list files."),
+                _tip("pk_dir", "Read every *" + PEAKS_SUFFIX + " file in a folder."),
+                html.Div(_tick("pk_labels", "label peak positions", st.get("pk_labels", True)), id="pk_labels_box"),
+                _tip("pk_labels_box", "Write each peak's position (in the x axis units) at the top of its stick, in the"
+                                      " peak list's colour. Labels that would overlap a stronger peak's are left out; "
+                                      "hover over a stick to see its position. Single view, with peaks drawn as sticks."),
+                _note("Peak lists join the entries list under Search match, ticked: tick or untick them there "
+                      "to show or hide them."),
+            ]),
+            self.labels_group(),
         ])
 
     def library_status(self, s):
@@ -487,7 +501,7 @@ class SearchMatch:
             if not items:
                 return keep, keep, same
             new = add_lines(text, items)
-            if trig == "lib_add" and added.get("tick"):  # Find peaks, File…, Folder…: drawn at once
+            if trig == "lib_add" and added.get("tick"):  # Find peaks, Read file…, Read folder…: drawn at once
                 mem["on"] |= set(items)
                 same = [["on"] if self.lib_keys.get(o["id"]["key"]) in items else no_update
                         for o in ctx.outputs_list[2]]
@@ -518,7 +532,7 @@ class SearchMatch:
                                      title=("Read every *" + PEAKS_SUFFIX + " file in a folder" if trig == "pk_dir"
                                             else "Read peak lists"))
             except Exception as e:                      # noqa: BLE001 - no Tk on this machine
-                return no_update, f"No file dialog here ({e}); paste paths under 'Edit the list as text'."
+                return no_update, f"No file dialog here ({e}); paste a peak list's path in the box under Open…"
             if not got:
                 return no_update, no_update
             if trig == "pk_dir":
@@ -538,21 +552,28 @@ class SearchMatch:
                            Output("pk_status", "children", allow_duplicate=True),
                            Input("ep_make", "n_clicks"), State("ep_size", "value"), State("ep_strain", "value"),
                            State("lib_ids", "value"), State("lib_dir", "value"), State("pattern", "value"),
-                           State("rr_inst", "value"), State("rr_slits", "value"), prevent_initial_call=True,
+                           State("rr_inst", "value"), State("rr_slits", "value"), State("ep_xmin", "value"),
+                           State("ep_xmax", "value"), prevent_initial_call=True,
                            locked=False, running=[(Output("ep_make", "disabled"), True, False)])
-        def ep_make(_n, size, strain, text, ldir, pidx, inst_name, slits):
+        def ep_make(_n, size, strain, text, ldir, pidx, inst_name, slits, xmin, xmax):
             """The calculation runs without the lock. The file shown stays: its points are the next run's."""
             refuse = lambda msg: (no_update, no_update, f"Entries to pattern: {msg}")               # noqa: E731
             size, strain, ds = fnum(size), fnum(strain), self.ds
+            xmin, xmax = fnum(xmin), fnum(xmax)
             if not size or size <= 0 or strain is None or strain < 0:
                 return refuse("give a size above 0 nm and a strain of 0 or more")
+            if any(v is not None and not 0 <= v <= 180 for v in (xmin, xmax)) or (
+                    xmin is not None and xmax is not None and xmin >= xmax):
+                return refuse("x min must be below x max, both within 0 to 180° 2θ (blank: automatic)")
             with self.lock:
                 pat, source, home, lib = self.pattern_at(pidx), ds.source, ds.home, self.lib_folder(ldir)
                 phases = [p for p in ds.library({"lib_ids": text, "lib_dir": ldir})
-                          if p.spec in self.lib_mem["on"] and not is_peak_spec(p.spec)]
+                          if p.spec in self.lib_mem["on"]]
+                if source and pat:                      # a peak list: where it is drawn, after Manipulate's shift
+                    phases = [p.placed(pat) if p.peaks else p for p in phases]
                 x = (pat._raw["x"] if hasattr(pat, "_raw") else pat.x) if source and pat else None
             if not phases:
-                return refuse("tick the entries first (peak lists cannot be converted)")
+                return refuse("tick the entries or peak lists first")
             if x is not None and pat.axis == "tof":
                 return refuse("the pattern shown must have a 2θ axis")
             lam = getattr(pat, "lam", None)
@@ -563,7 +584,8 @@ class SearchMatch:
                     return refuse(f"the pattern shown has wavelength {lam:g} Å, {inst['name']} {inst['wavelength']:g} Å: "
                                   "pick its instrument under Rietveld set up")
                 folder = home if os.path.basename(home) == EP.FOLDER else os.path.join(home, EP.FOLDER)
-                paths, bad = EP.write_patterns(phases, x, lib, folder, inst, size, strain)
+                paths, bad = EP.write_patterns(phases, x, lib, folder, inst, size, strain, lam if source else None,
+                                               xmin, xmax)
             except Exception as e:                      # noqa: BLE001 - shown in the status line
                 return refuse(str(e))
             left = f"; left out: {'; '.join(bad[:3])}" + (f" and {len(bad) - 3} more" if len(bad) > 3 else "") if bad else ""
@@ -765,6 +787,13 @@ class SearchMatch:
             self.lib_scores, self.lib_alts, self.lib_fits = {}, set(), {}
             return time.time(), hide, ""
 
+    def drop_job(self):
+        """New, or a session opened: stop a scoring run still going on and forget it, so its result
+        does not come back into the new list (lib_score_tick then hides the job box)."""
+        job, self.job = self.job, None
+        if job is not None:
+            job.stop()
+
     def lib_score_done(self, job, keep, idle, ldir, tick_outs):
         """lib_score_tick's answer once the job has ended (under the lock): its result or error."""
         mem = self.lib_mem
@@ -800,16 +829,19 @@ class SearchMatch:
         names = instruments()
         inst, slits = search_match_instrument()
         return _section([
+            _dim("rr_inst",
             _row("Instrument", _dropdown("rr_inst", inst if inst in [n for n, _ in names] else None,
                                          [{"label": n, "value": n} for n, _ in names])),
             _tip("rr_inst", "The instrument the pattern was measured on. Score entries and Score+add use it "
                  "too (radiation and monochromator for the line intensities); it starts as the library's own."),
-            _row("Slits", _radio("rr_slits", [("fixed", "fixed"), ("variable", "variable")], slits)),
+            _row("Slits", _radio("rr_slits", [("fixed", "fixed"), ("variable", "variable")], slits))),
+            _dim("rr",
             _row("Data file", _text("rr_data", "", placeholder="the pattern's own file")),
             _bar(_btn("Write Rietveld job", "rr_write", primary=True)),
             _tip("rr_write", "Write a job for /topasaid-build: a Rietveld refinement (quantitative rules) of the "
                              "pattern shown with the ticked library entries. Saved as <data stem>_rietveld_job.json"
-                             " next to the opened file. Copy the instructions into your AI agent's window."),
+                             " next to the opened file. Copy the instructions into your AI agent's window.\n"
+                             "Greyed until a pattern is open and library entries are ticked in Search Match and Entries.")),
             html.Div(id="rr_cmd_row", style={"display": "none"}, children=[
                 html.Code(id="rr_cmd", style={"fontSize": "11px", "wordBreak": "break-all"}),
                 dcc.Clipboard(target_id="rr_cmd", title="Copy the command",
@@ -820,6 +852,12 @@ class SearchMatch:
                      "TOPAS runs one job at a time: wait for one to finish before starting another. "
                      "To work on the result with Claude here instead, copy the command and paste it.")]),
         ])
+
+    def rietveld_dims(self):
+        """The Rietveld set up panel's greying (dim_state): the instrument needs a pattern (Score uses it too), the
+        job also a ticked library entry (stick and peak files cannot be refined)."""
+        pat = bool(self.ds.source and self.ds.patterns)
+        return {"rr_inst": pat, "rr": pat and any(not is_tick_file(s) for s in self.lib_mem["on"])}
 
     # ---- callbacks: Rietveld set up --------------------------------------------------------------------
     def rietveld_callbacks(self):

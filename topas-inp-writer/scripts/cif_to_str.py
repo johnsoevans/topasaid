@@ -479,6 +479,7 @@ def strip_cif_uncertainty(s):
 
 
 def parse_cif_value(s):
+    """A CIF number without its uncertainty, as a float; None if it is missing ('.', '?') or malformed."""
     s = strip_cif_uncertainty(s)
     if s in (".", "?", ""):
         return None
@@ -507,6 +508,7 @@ def parse_fract_coord(s):
 
 
 def read_cif_lines(path):
+    """The lines of a CIF, undecodable bytes dropped."""
     with open(path, encoding="utf-8", errors="ignore") as f:
         return f.read().splitlines()
 
@@ -1474,6 +1476,7 @@ def convert(path, tol=0.0015, refine=False, refine_atoms=False):
 
 
 def main():
+    """The command line: convert the CIF and print or write the str block; warnings go to stderr."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cif_file")
     parser.add_argument("-o", "--output", help="write to this file instead of stdout")

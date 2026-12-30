@@ -88,22 +88,28 @@ def header_wavelength(path):
 
 # ---- Bruker RAW --------------------------------------------------------------------------------
 def _u16(b, o):
+    """The little-endian uint16 at offset o of b."""
     return struct.unpack_from("<H", b, o)[0]
 
 
 def _u32(b, o):
+    """The little-endian uint32 at offset o of b."""
     return struct.unpack_from("<I", b, o)[0]
 
 
 def _f32(b, o):
+    """The little-endian float32 at offset o of b."""
     return struct.unpack_from("<f", b, o)[0]
 
 
 def _f64(b, o):
+    """The little-endian float64 at offset o of b."""
     return struct.unpack_from("<d", b, o)[0]
 
 
 def _counts(b, off, steps, path, number):
+    """(a range's steps float32 counts from offset off, the offset after them); ValueError past the end of the
+    file."""
     end = off + 4 * steps
     if end > len(b):
         raise ValueError(f"{os.path.basename(path)}: range {number} runs past the end of the file")
@@ -111,6 +117,7 @@ def _counts(b, off, steps, path, number):
 
 
 def _range(x0, step, y, number, meta, skipped):
+    """A PatternRange with x from x0 in steps of step; skipped: empty range numbers to warn about."""
     x = x0 + step * np.arange(len(y))
     r = PatternRange(x=x, y=y, number=number, meta=meta)
     if skipped:
@@ -133,6 +140,7 @@ def read_bruker_raw(path) -> list[PatternRange]:
 
 
 def _finish(out, skipped, path):
+    """The ranges read, a warning about skipped ones on the first; ValueError if there are none."""
     if not out:
         raise ValueError(f"{os.path.basename(path)}: no readable range")
     if skipped:                                   # the note goes on the first range returned
@@ -142,6 +150,7 @@ def _finish(out, skipped, path):
 
 
 def _raw_v2(b, path):
+    """The ranges of a Bruker RAW v2 file (its bytes b)."""
     n = _u16(b, 4)
     common = {"format": "Bruker RAW v2", "lambda1": _f32(b, 190), "lambda2": _f32(b, 194),
               "ratio": _f32(b, 198)}
@@ -160,6 +169,7 @@ def _raw_v2(b, path):
 
 
 def _raw_v3(b, path):
+    """The ranges of a Bruker RAW v3 file (its bytes b)."""
     n = _u32(b, 12)
     common = {"format": "Bruker RAW v3", "lambda_avg": _f64(b, 616), "lambda1": _f64(b, 624),
               "lambda2": _f64(b, 632), "lambda_beta": _f64(b, 640)}
@@ -178,6 +188,7 @@ def _raw_v3(b, path):
 
 
 def _raw_v4(b, path):
+    """The ranges of a Bruker RAW v4 file (its bytes b), read record by record."""
     n = _u32(b, 40)
     end = 61 + _u32(b, 56)                               # the file-level records end here
     lam = {}
@@ -270,6 +281,7 @@ def read_text_columns(path) -> list[PatternRange]:
 
 # ---- command line ------------------------------------------------------------------------------
 def main(argv=None):
+    """The command line: print what each file holds and, with -o, write its ranges as .xy files."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
     ap.add_argument("-o", "--out", metavar="DIR", help="write each range as <stem>[_rNN].xy in DIR")

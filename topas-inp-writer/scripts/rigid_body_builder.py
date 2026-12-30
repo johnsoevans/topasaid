@@ -70,14 +70,26 @@ Os Ir Pt Au Hg Tl Pb Bi Fr Ra Ac Th Pa U Np Pu""".split())
 # --------------------------------------------------------------------------
 # vector helpers
 # --------------------------------------------------------------------------
-def sub(a, b): return tuple(a[i] - b[i] for i in range(3))
-def add(a, b): return tuple(a[i] + b[i] for i in range(3))
-def mul(a, s): return tuple(x * s for x in a)
-def dot(a, b): return sum(a[i] * b[i] for i in range(3))
+def sub(a, b):
+    """a - b."""
+    return tuple(a[i] - b[i] for i in range(3))
+def add(a, b):
+    """a + b."""
+    return tuple(a[i] + b[i] for i in range(3))
+def mul(a, s):
+    """Vector a times number s."""
+    return tuple(x * s for x in a)
+def dot(a, b):
+    """The scalar product."""
+    return sum(a[i] * b[i] for i in range(3))
 def cross(a, b):
+    """The vector product."""
     return (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
-def norm(a): return math.sqrt(dot(a, a))
+def norm(a):
+    """The length of a."""
+    return math.sqrt(dot(a, a))
 def unit(a):
+    """a scaled to unit length; ValueError for a zero vector."""
     n = norm(a)
     if n < 1e-12:
         raise ValueError("cannot normalise a zero-length vector")
@@ -96,6 +108,7 @@ def cell_vectors(a, b, c, al, be, ga):
 
 
 def make_converters(cell):
+    """(fractional to Cartesian function, the reverse, the cell's three vectors) for a cell."""
     va, vb, vc = cell_vectors(*cell)
     M = [[va[0], vb[0], vc[0]], [va[1], vb[1], vc[1]], [va[2], vb[2], vc[2]]]
     det = (M[0][0]*(M[1][1]*M[2][2]-M[1][2]*M[2][1])
@@ -115,6 +128,7 @@ def make_converters(cell):
 
 
 def rotv(v, ax, deg):
+    """v rotated by deg degrees about the unit vector ax."""
     t = math.radians(deg)
     c_, s_ = math.cos(t), math.sin(t)
     return add(add(mul(v, c_), mul(cross(ax, v), s_)), mul(ax, dot(ax, v)*(1-c_)))
@@ -125,6 +139,8 @@ def rotv(v, ax, deg):
 # agrees with `cif_to_str.py` by construction rather than by coincidence
 # --------------------------------------------------------------------------
 def load_cif(path):
+    """Read a CIF as a dict: cell, sg, ops, and atoms, one per symmetry-distinct site with its stabiliser and
+    multiplicity. dup_of: the site kept for each row dropped as a symmetry copy."""
     lines = c2s.read_cif_lines(path)
 
     def scalar(*tags):
@@ -212,6 +228,8 @@ def load_cif(path):
 # connectivity, across symmetry (a ring may close through an operator)
 # --------------------------------------------------------------------------
 def bonds(info, scale=1.20):
+    """The bonded pairs of sites, symmetry copies included: {(label, label): (distance, (operator, cell
+    shift))}. Bonded: within scale times the sum of the covalent radii."""
     to_cart, _, (va, vb, vc) = make_converters(info["cell"])
     atoms = info["atoms"]
     out = {}
@@ -240,6 +258,7 @@ def bonds(info, scale=1.20):
 
 
 def components(labels, bond_keys):
+    """Group labels into connected sets by the pairs in bond_keys, the largest first."""
     parent = {l: l for l in labels}
 
     def find(x):
@@ -260,6 +279,7 @@ def components(labels, bond_keys):
 
 
 def op_str(op):
+    """A symmetry operator as text, e.g. '-x,y+1/2,z'."""
     rows, t = op
     names = "xyz"
     out = []
@@ -284,6 +304,8 @@ def op_str(op):
 # --analyse
 # --------------------------------------------------------------------------
 def analyse(path, exclude=None):
+    """--analyse: print the sites, their symmetry, the bonds and the candidate rigid bodies with the freedom
+    symmetry allows each. exclude: site labels or elements to leave out. Returns load_cif's dict."""
     info = load_cif(path)
     excl = resolve_exclusions(info, exclude or [])
     to_cart, _, _ = make_converters(info["cell"])
@@ -507,6 +529,7 @@ def find_special_position_risk(info, window=1e-9, tol=0.002):
 
 
 def risk_cmd(path):
+    """--risk: print the coordinates that lie close to a special position but not on it; changes nothing."""
     info = load_cif(path)
     found = find_special_position_risk(info)
     print("special-position risk audit: %s" % os.path.basename(path))
@@ -935,6 +958,7 @@ def emit_rigid(res, name, dummy=("X1", "X2"), indent="      "):
 
 # --------------------------------------------------------------------------
 def main():
+    """The command line: --analyse, --build, --verify or --risk."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
@@ -957,6 +981,7 @@ def main():
 
 
 def auto_fragments(info, excl):
+    """The connected sets of two or more sites left after the exclusions."""
     bl = bonds(info)
     kept = [x["label"] for x in info["atoms"] if x["label"] not in excl]
     return [g for g in components(kept, [(u, v) for (u, v) in bl
@@ -965,6 +990,8 @@ def auto_fragments(info, excl):
 
 
 def build_cmd(spec_path):
+    """--build: print the rigid bodies of a JSON spec. If a fragment has no free_rotation or free_translation
+    yet, print the spec as a template to complete instead."""
     spec = json.load(open(spec_path))
     info = load_cif(spec["cif"])
     excl = resolve_exclusions(info, split_exclusions(spec.get("exclude")))
@@ -1059,6 +1086,7 @@ SITE_RE = re.compile(r"^(\s*site\s+(\S+)\s+)(.*?)(\s+occ\s+.*)$")
 
 
 def _site_name(line):
+    """The name on a site line, or None for any other line."""
     m = SITE_RE.match(line)
     return m.group(2) if m else None
 
@@ -1105,6 +1133,7 @@ COMMON_TAIL = '''      scale 0.0001
 
 
 def _read_ticks(path):
+    """{(h, k, l): (2theta, intensity)} from a reflection file that --verify's TOPAS runs wrote."""
     out = {}
     for ln in open(path).read().splitlines()[1:]:
         p = ln.split()
@@ -1114,6 +1143,7 @@ def _read_ticks(path):
 
 
 def _read_audit(path):
+    """{site: (multiplicity, (x, y, z))} from the site file that --verify's TOPAS runs wrote."""
     out = {}
     for ln in open(path):
         p = ln.split()

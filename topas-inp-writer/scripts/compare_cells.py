@@ -87,6 +87,7 @@ def metric_tensor(a, b, c, alpha, beta, gamma):
 
 
 def conventional_volume(cell):
+    """The volume of a cell (a, b, c, alpha, beta, gamma) as given, centring ignored."""
     return float(np.sqrt(np.linalg.det(metric_tensor(*cell))))
 
 
@@ -165,6 +166,8 @@ def report_unique(label, positions, source, other_name, x, y, args):
 
 
 def compare_pair(name1, cell1, cent1, name2, cell2, cent2, x, y, args):
+    """Print how two cells relate by primitive volume and, when one is a superlattice of the other, whether the
+    reflections only the larger one allows are observed. args: the parsed command line."""
     vc1, vc2 = conventional_volume(cell1), conventional_volume(cell2)
     vp1, vp2 = primitive_volume(cell1, cent1), primitive_volume(cell2, cent2)
 
@@ -237,6 +240,7 @@ def compare_pair(name1, cell1, cent1, name2, cell2, cent2, x, y, args):
 
 
 def main(argv=None):
+    """The command line: compare every pair of the cells given against the pattern."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("yobs_file")

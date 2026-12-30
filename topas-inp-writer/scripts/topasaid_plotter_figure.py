@@ -49,6 +49,7 @@ DARK_SWAP = {OBS_COLOR: "#6ea8ff", CALC_COLOR: "#ff6464", DIFF_COLOR: "#a0a0a0",
 
 
 def is_dark(st):
+    """Whether settings st ask for the dark theme."""
     return (st or {}).get("theme") == "dark"
 
 
@@ -68,16 +69,16 @@ MM2PX = 96.0 / 25.4
 
 PRESETS = {
     "screen": dict(width_mm=260, height_mm=150, font_family="Arial", font_pt=12,
-                   tick_pt=10, legend_pt=10, line_pt=1.0, marker_pt=3.0,
+                   tick_pt=10, legend_pt=10, label_pt=10, line_pt=1.0, marker_pt=3.0,
                    tickline_pt=1.0, stick_pt=2.0),
     "journal-single": dict(width_mm=85, height_mm=70, font_family="Arial", font_pt=8,
-                           tick_pt=7, legend_pt=6.5, line_pt=0.6, marker_pt=0.9,
+                           tick_pt=7, legend_pt=6.5, label_pt=6.5, line_pt=0.6, marker_pt=0.9,
                            tickline_pt=0.6, stick_pt=0.6),
     "journal-double": dict(width_mm=175, height_mm=100, font_family="Arial", font_pt=9,
-                           tick_pt=8, legend_pt=8, line_pt=0.75, marker_pt=1.2,
+                           tick_pt=8, legend_pt=8, label_pt=8, line_pt=0.75, marker_pt=1.2,
                            tickline_pt=0.75, stick_pt=0.75),
     "presentation": dict(width_mm=254, height_mm=143, font_family="Arial", font_pt=18,
-                         tick_pt=15, legend_pt=14, line_pt=1.8, marker_pt=4.0,
+                         tick_pt=15, legend_pt=14, label_pt=14, line_pt=1.8, marker_pt=4.0,
                          tickline_pt=1.8, stick_pt=1.8),
 }
 
@@ -108,7 +109,7 @@ DEFAULTS = dict(
     x_min=None, x_max=None,  # manual x range in the units shown (None = auto / mouse zoom)
     y_min=None, y_max=None,  # main-panel y limits in counts (None = auto)
     # on/off settings: True / False from the app's switches (older files' ["on"] / []: read with is_on)
-    auto_y=True,             # Y max = Yobs max in view on every zoom (box-zoom y ignored)
+    auto_y=False,            # True: Y max = Yobs max in view on every zoom (box-zoom y ignored)
     obs_color=OBS_COLOR, calc_color=CALC_COLOR, diff_color=DIFF_COLOR, bkg_color=BKG_COLOR,
     frame_color=INK,         # plot outline box (and axis tick marks)
     frame_pt=0.75,           # outline box line width
@@ -134,6 +135,10 @@ DEFAULTS = dict(
     lib_dir="",              # the library: its file, full or compressed, or folder (blank = the default, else $TOPAS_SEARCH_LIB, else ~/topasaid/pxrd_library)
     lib_show=True,           # draw the library entries and stick files (Search match)
     pk_labels=True,          # write each peak list's positions at the top of its sticks
+    label_font="same",       # font of the labels put on the plot by hand (same: font_family; size: label_pt)
+    lb_xy=False,             # their text when none is typed: x, y (else x)
+    lb_circle=False,         # a filled circle at each labelled point ...
+    lb_circle_pt=4.0, lb_circle_color=INK,   # ... its diameter and colour
     lib_mode="sticks",       # sticks (main panel) | lanes (hkl tick lanes) | both
     lib_dash="solid",        # line style of the library sticks (not lanes): solid | dash
     lib_on=[],               # ticked library entries (always drawn)
@@ -159,14 +164,14 @@ DEFAULTS = dict(
     **{f"tr_{k}_{i}": None for i in range(1, TREND_MAX + 1) for k in ("x", "y1", "y2")},   # per plot (None: default)
     **{f"tr_esd_{i}": False for i in range(1, TREND_MAX + 1)},                               # per plot: esd bars
     **{f"tr_norm_{i}": False for i in range(1, TREND_MAX + 1)},                              # per plot: ÷ first value
-    mp_show="calc",          # obs | calc (Yobs as Display's Observed says, + Ycalc as a solid line;
+    mp_show="calc",          # obs | calc (Yobs as Observed in Display and style says, + Ycalc as a solid line;
                              # a plain pattern has no Ycalc, so it shows Yobs only either way)
-    mp_calc="red",           # Ycalc colour: red (Style's Calculated colour; red left out of the
+    mp_calc="red",           # Ycalc colour: red (the Calculated colour; red left out of the
                              # distinct colours) | same (the pattern's colour)
     mp_palette="auto",       # auto (distinct while they last, then viridis) | categorical | a series
                              # palette of MP_SERIES: viridis | cividis | plasma | blues | greys
     mp_focus=False,          # "grey all but shown and selected": overlay / waterfall: the shown pattern and
-                             # the rows selected in the list (2+) in Style's Observed and Calculated
+                             # the rows selected in the list (2+) in the Observed and Calculated
                              # colours, none thicker, the rest pale grey (MP_FOCUS); surface: the shown
                              # and selected rows in the palette, the rest on a dull grey scale
     mp_ticks="off",          # hkl ticks: off | auto (each in waterfall, off in overlay / surface) |
@@ -282,6 +287,8 @@ def cell_text(ph):
 
 
 def fmt_esd(v, e):
+    """Value v with its esd e as text, '12.3(4)': two digits when the esd starts with 1; '(?)' when the esd is
+    as large as the value; no brackets without an esd."""
     if v is None:
         return ""
     if not e or e <= 0 or not math.isfinite(e):
@@ -296,6 +303,7 @@ def fmt_esd(v, e):
 
 
 def rgba(hexcol, a):
+    """'#rrggbb' with opacity a, as 'rgba(r,g,b,a)'."""
     h = hexcol.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
 
@@ -313,6 +321,8 @@ def to_hex(v, default=None):
 
 
 def parse_colors(text):
+    """The colors setting ('name = colour' lines) as {name: '#rrggbb'}; lines without a valid colour are left
+    out."""
     out = {}
     for line in (text or "").splitlines():
         if "=" in line:
@@ -349,10 +359,12 @@ def lib_colors(ds, st, libs):
 
 
 def colors_text(cmap):
+    """{name: colour} as the colors setting's text (parse_colors reads it)."""
     return "\n".join(f"{n} = {c}" for n, c in cmap.items())
 
 
 def ssqrt(y):
+    """Signed square root: sign(y) √|y|."""
     y = np.asarray(y, dtype=float)
     return np.sign(y) * np.sqrt(np.abs(y))
 
@@ -377,6 +389,7 @@ def sqrt_ticks(lo, hi, n=6):
 
 
 def x_label(pat, unit):
+    """The x axis title for unit ('native', 'd' or 'Q') and the pattern's own axis."""
     if unit == "d":
         return "d (Å)"
     if unit == "Q":
@@ -385,6 +398,7 @@ def x_label(pat, unit):
 
 
 def legend_layout(pos, font, item_px=30, dark=False):
+    """Plotly's legend settings for the Legend position pos."""
     base = dict(font=font, bgcolor="rgba(27,29,33,0.85)" if dark else "rgba(255,255,255,0.85)", borderwidth=0, traceorder="normal",
                 tracegroupgap=0, itemsizing="trace", itemwidth=max(30, item_px))
     if pos == "top-left":
@@ -453,6 +467,28 @@ def screen_points(X, y, xr, bins):
     return idx[np.unique(keep)]
 
 
+def x_shifted(pat, x):
+    """x as in pat's file -> where Manipulate's shift puts it now."""
+    raw = pat._raw["x"] if hasattr(pat, "_raw") else None
+    return x if raw is None else x + np.interp(x, raw, pat.x - raw)
+
+
+def x_in_file(pat, x):
+    """x as pat is shown (its own units) -> x in its file, before Manipulate's shift."""
+    raw = pat._raw["x"] if hasattr(pat, "_raw") else None
+    return x if raw is None else x - np.interp(x, pat.x, pat.x - raw)
+
+
+def label_text(lb, x, unit, xy):
+    """A label's text: its own, else its x (in the units shown; with xy also its counts)."""
+    if lb.get("text"):
+        return lb["text"]
+    y, text = lb["y"], f"{x:.2f}" if unit == "native" else f"{x:.3f}"
+    if xy:
+        text += f", {y:.0f}" if abs(y) >= 10 else f", {y:.3g}"
+    return text
+
+
 STICK_NEAR = 0.08        # deg 2θ: a library stick's peak is looked for this near its matched place ...
 STICK_REACH = 0.2        # ... or this near the stick, for an entry that was not scored
 
@@ -491,6 +527,9 @@ class PlotBase:
                             fillcolor="rgba(0,0,0,0)", layer="above")]
         self.annotations = []
         self.zoom = {}
+        # labels put on the plot: where each pattern's points are drawn (lb_place), {key: (pattern as
+        # shifted, counts taken off, factor, x step, y step)}, and the labels drawn [(label, x, y, text, y of the text)]
+        self.lb_geo, self.lb_drawn = {}, []
 
     def tc(self, c):
         """A colour as drawn in this theme (theme_color)."""
@@ -536,6 +575,92 @@ class PlotBase:
         self.annotations.append(dict(xref="x", yref="paper", x=xb, y=y, showarrow=False,
                                      xanchor="left" if right else "right", xshift=4 if right else -4,
                                      text=f"×{self.mag_f:g}", font=self.tfont))
+
+    # ---- labels put on the plot by hand (topasaid_plotter_labels.py)
+    def lb_place(self, key, x, y):
+        """(x, y) on the axes of counts y at x (pattern key's own, shifted) in the pattern as drawn."""
+        pat, off, f, xs, ys = self.lb_geo[key]
+        o = np.interp(x, pat.x, off) if np.ndim(off) else off
+        v = self.T((y - o) * f * self.mag_at(x))
+        return conv_x(pat, x, self.unit) + xs, v * 10 ** ys if self.ysc == "log" else v + ys
+
+    def lb_point(self, key, X, Y):
+        """The reverse of lb_place for one point, Y as on the axis (log10 on a log axis): (x, counts)."""
+        pat, off, f, xs, ys = self.lb_geo[key]
+        shown = conv_x(pat, pat.x, self.unit)
+        ok = np.isfinite(shown)
+        o = np.argsort(shown[ok])
+        x = float(np.interp(X - xs, shown[ok][o], pat.x[ok][o]))
+        return x, float(axis_to_y(Y - ys, self.ysc) / float(self.mag_at(x)) / f
+                        + (np.interp(x, pat.x, off) if np.ndim(off) else off))
+
+    def lb_room(self, yr):
+        """The labels in the x range placed (lb_drawn), and the y range yr (axis units) with its top raised to
+        hold them, unless the range was zoomed or typed."""
+        size = setting(self.st, "label_pt") * PT2PX
+        r = setting(self.st, "lb_circle_pt") * PT2PX / 2 if is_on(self.st.get("lb_circle")) else 0.0
+        h = max(self.H * 0.8 * getattr(self, "main_frac", 1.0), 60.0)
+        fixed = (self.zoom.get("y") and not is_on(self.st.get("auto_y"))) or fnum(self.st.get("y_max")) is not None
+        lo, hi = yr
+        for key, labs in (self.st.get("_labels") or {}).items():
+            if key not in self.lb_geo:
+                continue
+            pat = self.lb_geo[key][0]
+            for lb in labs:
+                x = x_shifted(pat, np.array([lb["x"]]))
+                X, Y = (float(v[0]) for v in self.lb_place(key, x, np.array([lb["y"]])))
+                if self.ysc == "log":
+                    Y = math.log10(Y) if Y > 0 else float("nan")
+                if not (np.isfinite(X) and np.isfinite(Y) and self.xr[0] <= X <= self.xr[1]):
+                    continue
+                text = label_text(lb, X - self.lb_geo[key][3], self.unit, is_on(self.st.get("lb_xy")))
+                over = Y if lb.get("exact") else self.lb_over(key, X, Y)
+                self.lb_drawn.append((lb, X, Y, text, over))
+                tall = (len(re.sub("<[^>]+>", "", text)) * 0.58 * size if lb["rot"] else 1.3 * size) + r + 6
+                if not fixed:
+                    hi = max(hi, lo + (over - lo) / (1 - min(tall / h, 0.6)))
+        return [lo, hi]
+
+    def lb_over(self, key, X, Y):
+        """The height (axis units) for the text of a label at (X, Y): above Yobs and Ycalc within a few px of it."""
+        pat = self.lb_geo[key][0]
+        near = np.abs(conv_x(pat, pat.x, self.unit) + self.lb_geo[key][3] - X) <= (
+            6 * (self.xr[1] - self.xr[0]) / max(self.W * 0.85, 200.0))
+        calc = getattr(pat, "has_calc", False) and (self.st.get("mp_show") == "calc" if isinstance(self, MultiFigureBuilder)
+                                                    else "calc" in self.show)
+        for y in [pat.yobs] * bool(pat.has_obs) + [pat.ycalc] * bool(calc):
+            top = self.lb_place(key, pat.x[near], y[near])[1]
+            top = top[np.isfinite(top)]
+            if top.size:
+                top = float(top.max())
+                Y = max(Y, top if self.ysc != "log" else math.log10(top))
+        return Y
+
+    def draw_labels(self, yr):
+        """The labels placed by lb_room that lie in the y range yr, and their circles."""
+        st = self.st
+        shown = [d for d in self.lb_drawn if yr[0] <= d[2] <= yr[1]]
+        if not shown:
+            return
+        r = 0.0
+        if is_on(st.get("lb_circle")):
+            r = setting(st, "lb_circle_pt") * PT2PX / 2
+            Y = np.array([d[2] for d in shown])
+            self.fig.add_trace(go.Scatter(
+                x=[d[1] for d in shown], y=10 ** Y if self.ysc == "log" else Y, mode="markers", showlegend=False,
+                hoverinfo="skip", marker=dict(size=2 * r, symbol="circle",
+                                              color=self.tc(to_hex(st.get("lb_circle_color"), INK)))), row=1, col=1)
+        family = st.get("label_font")
+        font = dict(family=st["font_family"] if family in (None, "", "same") else family,
+                    size=setting(st, "label_pt") * PT2PX)
+        for lb, x, y, text, over in shown:
+            side = {"left": 1, "right": -1}.get(lb["align"], 0)
+            beside = r and side and not lb["rot"]       # next to its circle; else above the point
+            self.annotations.append(dict(
+                xref="x", yref="y", x=x, y=y if beside else min(over, yr[1]), text=text, showarrow=False,
+                textangle=-90 if lb["rot"] else 0, font=dict(font, color=self.tc(lb["color"] or INK)), borderpad=0, xanchor=lb["align"],
+                yanchor="middle" if beside else "bottom", xshift=side * (r + 2) if beside else 0,
+                yshift=0 if beside else r + 2))
 
     def add_title(self):
         """The Title above the plot, if there is one."""
@@ -602,6 +727,7 @@ class FigureBuilder(PlotBase):
             self.cmap.setdefault(lp.name, self.tc(libc[lp.spec]))
         self.xl = x_label(pat, self.unit)
         self.hov_x = re.sub("<[^>]+>", "", self.xl)
+        self.lb_geo[st.get("_lb_key")] = (self.raw, self.raw.bkg if self.sub else self.y_sub, self.y_fac, 0.0, 0.0)
 
         # x range: mouse zoom (stored with the units it was made in), then the X range boxes
         self.X = self.conv(pat.x)
@@ -740,6 +866,7 @@ class FigureBuilder(PlotBase):
         self._refl_marks(ph, idx, xs[idx], y0, y1, width, row, hover_y=(y0 + y1) / 2, dash=dash)
 
     def plabel(self, ph):
+        """A phase's legend text: its name, and its wt% where there is one."""
         return self.pname(ph) if ph.wt is None else f"{self.pname(ph)}  {fmt_esd(ph.wt, ph.wt_esd)} wt%"
 
     def hover(self, label, value, d=None):
@@ -782,6 +909,7 @@ class FigureBuilder(PlotBase):
 
     # --- build ---------------------------------------------------------------
     def build(self):
+        """Draw every part, in the order they lie on each other, and return the figure."""
         self._rows()
         self._contributions()
         self._sticks()
@@ -795,6 +923,8 @@ class FigureBuilder(PlotBase):
         return self.fig
 
     def _rows(self):
+        """Make the figure's panels: main, the hkl lanes (refined phases, then library entries) and the
+        difference."""
         single = self.st.get("tick_layout") == "single"
         n_ref = (1 if single else len(self.phases)) if ("ticks" in self.show and self.phases) else 0
         n_lib = ((1 if single else len(self.lib_drawn))
@@ -813,6 +943,7 @@ class FigureBuilder(PlotBase):
         self.single, self.tick_lanes = single, n
 
     def _contributions(self):
+        """The phases' calculated curves (phase_mode: lines, shaded, or stacked by wt%)."""
         mode = self.st.get("phase_mode", "none")
         if not self.phases or mode not in ("lines", "shaded", "fill", "stacked", "stacked_fill"):
             return
@@ -847,6 +978,7 @@ class FigureBuilder(PlotBase):
             self.main_y.append(self.T(top)[self.vis & keep])
 
     def refl_text(self, ph, idx):
+        """The hover texts of reflections idx of ph (a refined phase, a library entry or a peak list)."""
         xname = "2θ" if self.pat.axis == "2theta" else "TOF"
         if getattr(ph, "peaks", False):
             src = "peak search of this pattern" if ph.own else "peak list"
@@ -979,9 +1111,13 @@ class FigureBuilder(PlotBase):
             with np.errstate(divide="ignore", invalid="ignore"):
                 y = np.log10(y)
         ok = np.isfinite(x) & np.isfinite(y)
-        x, y, col = x[ok], y[ok], col[ok]
         fpx = self.font["size"] * 0.85
         plot_w = max(self.W * 0.85, 200.0)
+        for _, lx, *_ in self.lb_drawn:                           # a label put there by hand comes first
+            ok &= np.abs(x - lx) >= (self.xr[1] - self.xr[0]) * 1.3 * fpx / plot_w
+        x, y, col = x[ok], y[ok], col[ok]
+        if not len(x):
+            return
         plot_h = max(self.H * 0.8 * getattr(self, "main_frac", 1.0), 100.0)
         dx_min = (self.xr[1] - self.xr[0]) * 1.3 * fpx / plot_w     # one label's width, in x units
         span = (yr[1] - yr[0]) or 1.0
@@ -1015,6 +1151,7 @@ class FigureBuilder(PlotBase):
                 xshift=0.3 * fpx if hang else 0, yshift=0 if hang else 4))
 
     def _obs_calc_bkg(self):
+        """The background, observed and calculated curves."""
         st, pat, X = self.st, self.pat, self.X
         listed = "legend_ocd" in self.show
         if not pat.has_obs:                         # sticks only
@@ -1051,6 +1188,7 @@ class FigureBuilder(PlotBase):
                 self.add_legend("Calculated", RANK["Calculated"], color=c)
 
     def _ticks(self):
+        """The hkl marks in the lanes under the plot: refined phases above, library entries below."""
         if not self.tick_lanes:
             return
         r, n = self.R["ticks"], self.tick_lanes
@@ -1066,6 +1204,7 @@ class FigureBuilder(PlotBase):
         self.fig.update_yaxes(range=[0, n], row=r, col=1)
 
     def _difference(self):
+        """The difference panel: Yobs−Ycalc or (Yobs−Ycalc)/σ, and the cumulative χ² if shown."""
         if "diff" not in self.R:
             return
         st, pat, X = self.st, self.pat, self.X
@@ -1171,10 +1310,13 @@ class FigureBuilder(PlotBase):
         return [lo - 0.03 * span if tmin is None else tmin, hi + 0.06 * span if tmax is None else tmax]
 
     def _axes(self):
+        """Ranges, titles and ticks of every panel's axes, and what depends on them (the highlighted entry's
+        sticks, the peak labels, the magnify marker)."""
         st, ysc, fig = self.st, self.ysc, self.fig
-        yr = self._y_range()
+        yr = self.lb_room(self._y_range())
         self._browse_sticks(yr)
         self._peak_labels(yr)
+        self.draw_labels(yr)
         unit = "counts" if self.pat.has_obs else "% of strongest"
         ylab = st.get("ylabel") or (f"Intensity ({unit}" + (", √ scale)" if ysc == "sqrt" else ")"))
         ykw = dict(title=dict(text=ylab, font=self.tfont), ticks="outside", showline=False,
@@ -1393,6 +1535,10 @@ class MultiFigureBuilder(PlotBase):
         self.ph_off = (set() if sel is None or cur is None
                        else {ph.name for ph in cur["pat"].phases} - set(sel))
         self.trace_keys = {}                    # figure trace index -> item 'key' (click to pick)
+        self.order_like = None                  # item keys: add the traces in this order (style_step)
+        self.order_keys = []                    # item keys in the order their traces were added
+        self.raised = [[], []]                  # traces to lie on top: the highlighted, the current's
+        self.lie = []                           # every pattern's traces, the lowest first
         self.map_n = 1                          # surface: map traces (2: grey, then the coloured rows)
 
     def curves(self):
@@ -1408,7 +1554,7 @@ class MultiFigureBuilder(PlotBase):
             mf = self.mag_at(p.x) if self.mag_on else 1.0
             obs = np.asarray(p.yobs - off, dtype=float)
             calc = np.asarray(p.ycalc - off, dtype=float) if show_calc and p.has_calc else None
-            out.append(dict(it, X=conv_x(p, p.x, self.unit), obs=obs, calc=calc, mf=mf))
+            out.append(dict(it, X=conv_x(p, p.x, self.unit), obs=obs, calc=calc, mf=mf, off=off))
         norm = st.get("mp_norm", "none")
         if norm in ("max", "area") and out:
             stat = (lambda y: np.nanmax(y)) if norm == "max" else (lambda y: np.nanmean(y))  # noqa: E731
@@ -1456,10 +1602,14 @@ class MultiFigureBuilder(PlotBase):
                                       hovertemplate="%{text}<extra></extra>"), row=row, col=1)
 
     def _in_view(self, ph, shift=0.0):
+        """(x of every reflection of ph in the units shown, the indices of those inside the x range), drawn
+        shift to the right."""
         xs = self.conv_refl(ph)
         return xs, np.where(np.isfinite(xs) & (xs + shift >= self.xr[0]) & (xs + shift <= self.xr[1]))[0]
 
     def build(self):
+        """The overlay or waterfall (or build_surface's map) as a Plotly figure; sets colors, trace_keys and
+        wf_info for the page."""
         if self.st.get("view") == "surface":
             return self.build_surface()
         st = self.st
@@ -1475,7 +1625,7 @@ class MultiFigureBuilder(PlotBase):
         if focus:
             # "grey all but shown and selected" (mp_focus): the shown pattern and the rows selected in
             # the list (two or more; one is just the row clicked) drawn as in the single view: Yobs in
-            # Style's Observed colour (or the colour picked for the row), Ycalc in its Calculated colour;
+            # the Observed colour (or the colour picked for the row), Ycalc in its Calculated colour;
             # every other pattern pale grey (or its picked colour), Ycalc too. No thicker line: the
             # colours mark them
             picked = [i for i, c in enumerate(curves) if c.get("picked")]
@@ -1546,6 +1696,11 @@ class MultiFigureBuilder(PlotBase):
         # drawn last, on top: the highlighted patterns (mp_focus), then the current one
         rank = lambda i: (2 if curves[i]["current"] else 1 if i in hi else 0)          # noqa: E731
         order = sorted(range(n), key=rank)
+        keys = [c.get("key") for c in curves]
+        if self.order_like and sorted(self.order_like) == sorted(map(str, keys)):   # a step: as in the drawing it changes
+            order = sorted(range(n), key=lambda i: self.order_like.index(keys[i]))
+        self.order_keys = [keys[i] for i in order]
+        spans = {}                                  # item -> its traces
         levels = {}                                 # trace index -> waterfall level (the drag moves it)
         for i in order:
             n0 = len(fig.data)
@@ -1568,6 +1723,7 @@ class MultiFigureBuilder(PlotBase):
                 parts.append((c["calc"], dict(mode="lines", line=dict(color=c_calc if red else col,
                                                                       width=width))))
             sh = self.pos[i] * xstep
+            self.lb_geo[c.get("key")] = (c["pat"], c["off"], c["factor"], sh, self.pos[i] * step)
             X = c["X"] + sh if sh else c["X"]
             for y, kw in parts:
                 a, b = (getattr(c["pat"], "fit_span", None) if y is c["calc"] else None) or (0, len(y))
@@ -1593,6 +1749,10 @@ class MultiFigureBuilder(PlotBase):
                 self._ticks_under(c, i, step, width=max(setting(st, "tickline_pt") * PT2PX, 0.3), shift=sh)
             for t in range(n0, len(fig.data)):
                 levels[t] = float(self.pos[i])
+                spans.setdefault(i, []).append(t)
+                if rank(i):
+                    self.raised[rank(i) - 1].append(t)
+        self.lie = [t for i in sorted(range(n), key=rank) for t in spans.get(i, [])]
         if self.wf_info is not None:
             # per trace (by index; None = stays put): the browser slides each trace by its level times
             # the change of step while the middle button drags (callbacks.js), then asks for a redraw
@@ -1644,7 +1804,7 @@ class MultiFigureBuilder(PlotBase):
         phases = [ph for ph in c["pat"].phases if ph.refl.size and ph.name not in self.ph_off]
         nph = max(len(phases), 1)
         # lane height (axis units): 30% of the step shared by the phases, but at least ~7 px (as far
-        # as the step allows), times Style's tick height
+        # as the step allows), times the hkl tick height set
         per_px = getattr(self, "span_est", step) / max(self.H * 0.8, 1.0)
         hh = min(max(0.3 * step / nph, 7 * per_px), 0.8 * step / nph) * setting(self.st, "tick_h")
         top = base - 0.05 * step
@@ -1659,6 +1819,8 @@ class MultiFigureBuilder(PlotBase):
             self.view_y.append(np.array([y0]))
 
     def _y_range(self):
+        """The y range drawn (in axis units): what is in view with a margin, then a zoom, then the Y range
+        boxes."""
         st, ysc = self.st, self.ysc
         yv = np.concatenate([v[np.isfinite(v)] for v in self.view_y]) if self.view_y else np.zeros(0)
         if ysc == "log":
@@ -1679,8 +1841,10 @@ class MultiFigureBuilder(PlotBase):
         return [yr[0] if tmin is None else tmin, yr[1] if tmax is None else tmax]
 
     def _axes(self, curves):
+        """Ranges, titles and ticks of the axes, the magnify marker, the wavelength warning and the title."""
         st, ysc, fig = self.st, self.ysc, self.fig
-        yr = self._y_range()
+        yr = self.lb_room(self._y_range())
+        self.draw_labels(yr)
         if self.waterfall:                          # counts are not readable across offset patterns
             ylab = st.get("ylabel") or ("Intensity (offset" + (", √ scale)" if ysc == "sqrt" else
                                                                 ", log scale)" if ysc == "log" else ")"))
@@ -1905,5 +2069,67 @@ class MultiFigureBuilder(PlotBase):
         return fig
 
 
+STEP_PROPS = {f"{p}.{q}" for p, q in (("line", "width"), ("line", "color"), ("marker", "size"), ("marker", "color"),
+                                      ("marker.line", "width"), ("marker.line", "color"))}
+
+
+def _same(a, b):
+    """Whether two pieces of a figure (dicts, lists, arrays, values) are equal, NaN equal to NaN."""
+    if a is b:
+        return True
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(v, b[k]) for k, v in a.items())
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        a, b = np.asarray(a), np.asarray(b)
+        return a.shape == b.shape and bool(np.array_equal(a, b, equal_nan=a.dtype.kind == "f" and b.dtype.kind == "f"))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same(v, w) for v, w in zip(a, b))
+    return a == b
+
+
+def _style_changes(a, b, at=""):
+    """{'line.width': b's value ...} where trace b differs from trace a in STEP_PROPS alone; None if it
+    differs in anything else."""
+    out = {}
+    if a.keys() != b.keys():
+        return None
+    for k, v in a.items():
+        w, name = b[k], at + k
+        if name in STEP_PROPS:
+            if not _same(v, w):
+                out[name] = w
+        elif isinstance(v, dict) and isinstance(w, dict):
+            sub = _style_changes(v, w, name + ".")
+            if sub is None:
+                return None
+            out.update(sub)
+        elif not _same(v, w):
+            return None
+    return out
+
+
+def figure_parts(fig):
+    """(traces, layout, annotations) of a figure as plain dicts, for style_step."""
+    lay = fig.layout.to_plotly_json()
+    return [t.to_plotly_json() for t in fig.data], lay, lay.pop("annotations", None)
+
+
+def style_step(old, new):
+    """What turns the drawing old into new (both figure_parts) when only line and marker styles and the
+    annotations differ: {'set': {trace index: {property: value}}, 'ann': the annotations, or None if they
+    are old's}. None when anything else differs: the figure must then be sent whole."""
+    if len(old[0]) != len(new[0]) or not _same(old[1], new[1]):
+        return None
+    changed = {}
+    for i, (a, b) in enumerate(zip(old[0], new[0])):
+        c = _style_changes(a, b)
+        if c is None:
+            return None
+        if c:
+            changed[str(i)] = c
+    return {"set": changed, "ann": None if _same(old[2], new[2]) else new[2] or []}
+
+
 def build_multi_figure(items, st, thin=True):
+    """The figure of several patterns (MultiFigureBuilder) for settings st."""
     return MultiFigureBuilder(items, st, thin).build()

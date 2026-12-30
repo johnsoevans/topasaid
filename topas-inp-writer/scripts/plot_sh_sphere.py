@@ -105,6 +105,7 @@ def find_sh_name(block_clean):
 # ---------------------------------------------------------------------------
 
 def _find_tc():
+    """The path of tc.exe; stops with a message when there is none."""
     return topas_install.find_tc(
         "This script needs a real TOPAS run to evaluate the harmonics series.")
 
@@ -295,6 +296,7 @@ def cell_geometry(A, B, clearance=1.38):
 
 
 def hkl_to_unit_cart(B, h, k, l):
+    """The unit Cartesian vector along reciprocal-lattice vector hkl (B: the reciprocal basis); None for 000."""
     v = (
         B[0][0] * h + B[0][1] * k + B[0][2] * l,
         B[1][0] * h + B[1][1] * k + B[1][2] * l,
@@ -323,6 +325,7 @@ def cartesian_laue_group(symops, A, A_inv):
 
 
 def apply_mat(m, v):
+    """Matrix m times vector v."""
     return (
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
@@ -425,6 +428,7 @@ def median_nn_angle_deg(points, sample_cap=400):
 # ---------------------------------------------------------------------------
 
 def icosphere(level):
+    """A sphere of triangles, (vertices, faces): an icosahedron subdivided level times."""
     t = (1.0 + math.sqrt(5.0)) / 2.0
     verts = [
         (-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0),
@@ -461,6 +465,7 @@ def icosphere(level):
 
 
 def _norm(v):
+    """v scaled to unit length."""
     n = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
     return (v[0] / n, v[1] / n, v[2] / n)
 
@@ -899,6 +904,8 @@ resize();
 def build_html(points, mesh, sh_name, sh_min, sh_max, n_families, cell, symbol,
                title, coeffs, warnings, phase_index, phase_total, surface_on,
                sampling_deg, cell_geom=None):
+    """The self-contained page: the values on the sphere's points, the surface if there is a mesh, and the
+    cell."""
     pts_compact = [[round(p[0], 4), round(p[1], 4), round(p[2], 4), round(p[3], 5)]
                    for p in points]
     if mesh is not None:
@@ -997,6 +1004,7 @@ def extract_coefficients(block_values):
 
 
 def main():
+    """The command line: evaluate the phase's spherical harmonics with TOPAS and write the page."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")

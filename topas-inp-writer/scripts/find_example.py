@@ -232,6 +232,7 @@ def build_corpus(bat_path=None):
 
 
 def query_words(query):
+    """The query's words in lower case, without filler words unless there are no others."""
     words = [w for w in re.split(r"[^a-z0-9]+", query.lower()) if w]
     return [w for w in words if w not in FILLER_WORDS] or words
 
@@ -261,6 +262,7 @@ def path_match(corpus, words, wants_template):
 
 
 def content_match(corpus, query, words):
+    """The files whose text holds the query or one of its synonyms (TOPIC_SYNONYMS), most mentions first."""
     # Build the set of literal strings to search for: the raw query
     # phrase itself, plus any TOPIC_SYNONYMS entry whose key is
     # contained in (or contains) the query.
@@ -313,6 +315,7 @@ def find_examples(query, bat_path=None):
 
 
 def main():
+    """The command line: list the example files that match, and open the best with --open."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("query", help='topic to search for, e.g. "tof", "tof template", "charge flipping"')
     parser.add_argument("-n", "--max-results", type=int, default=8, help="max matches to show (default 8)")

@@ -15,49 +15,62 @@ from pattern_ops import write_shown
 from topasaid_plotter_figure import build_figure, export_settings, is_on, MultiFigureBuilder, with_title
 from topasaid_plotter_export import export_figure, IMG_FORMATS, write_data_url
 from topasaid_plotter_data import MANIPULATED, save_settings, save_user_defaults, settings_path, USER_DEFAULTS
-from topasaid_plotter_ui import (_bar, _btn, _check, _num, _row, _section, _sub, _text, _tick, _tip, ask_save_path,
+from topasaid_plotter_ui import (_bar, _btn, _check, _fold, _num, _row, _section, _sub, _text, _tick, _tip, ask_save_path,
                                  CONTROLS, MULTI_VIEWS)
 
 
 class SaveExport:
+    """The Save / Export part of RietApp: plots to files, patterns written as shown, and the Settings panel's
+    saved settings."""
     def save_section(self):
+        """The Save / Export panel: Plots, Patterns and Session, each a pull-down group."""
         st = self.st
         return _section([
-            _sub("Plots"),
-            _row("File", _text("export_name", (os.path.splitext(self.ds.label)[0].replace(" ", "_") + "_"
-                                               if self.ds.source else "") + "rietveld.png")),
-            _bar(_btn("Save", "export", primary=True), _btn("Save as…", "export_browse"),
-                 _num("dpi", st["dpi"], 50, "100px", unit="dpi")),
-            _tip("export_browse", "Choose the folder and file name in a dialog."),
-            _tip("export", "Save the plot next to the data file. The extension sets the format: .png, .svg, .jpg "
-                 "(instant), .pdf (vector, via headless Chrome/Edge, ~30 s) or .html. Drawn at the Size set in "
-                 "Style settings."),
-            html.Div(_tick("export_size", "Show at export size", st.get("export_size")), id="export_size_box"),
-            _tip("export_size_box", "On: the plot on screen is drawn at the Size set in Style settings, as it will "
-                                    "be exported (scroll to see it all).\n"
-                                    "Off: it fills the space beside the panel and is redrawn when the window "
-                                    "changes (default).\n"
-                                    "Exports always use the style Size."),
-            html.Div(_check("export_dark", "export dark (dark theme only)", st.get("export_dark")), id="export_dark_box"),
-            _tip("export_dark_box", "Ticked: with the dark theme, exports are drawn dark, as on screen.\nUnticked: "
-                 "exports are always drawn light (white background), as journals and most slides need.\nDoes "
-                 "nothing with the light theme."),
-            _bar(_btn("Save all models as PNG", "export_all")),
-            _tip("export_all", "Save one PNG per file in the Model list (or just the file shown), named after the "
-                               "filename and saved next to it; an existing PNG of that name is replaced. Single "
-                               "view, with the current style, zoom and dpi."),
-            _sub("Patterns"),
-            _bar(_btn("Write patterns as shown", "write_shown"), _check("write_x_shown", "x in the units shown", False)),
-            _tip("write_shown", "Write the pattern displayed (overlay / waterfall: every ticked one) as "
-                 "<file>_manipulated.xye next to its data file: shifted, background subtracted, normalised and "
-                 "scaled as on screen, but without the waterfall offset or Magnify. x is in 2θ unless 'x in the units shown' "
-                 "is ticked."),
-            _sub("Settings"),
+            _fold("save_plots", "Plots", [
+                _row("File", _text("export_name", (os.path.splitext(self.ds.label)[0].replace(" ", "_") + "_"
+                                                   if self.ds.source else "") + "rietveld.png")),
+                _bar(_btn("Save", "export", primary=True), _btn("Save as…", "export_browse"),
+                     _num("dpi", st["dpi"], 50, "100px", unit="dpi")),
+                _tip("export_browse", "Choose the folder and file name in a dialog."),
+                _tip("export", "Save the plot next to the data file. The extension sets the format: .png, .svg, .jpg "
+                     "(instant), .pdf (vector, via headless Chrome/Edge, ~30 s) or .html. Drawn at the Size "
+                     "below."),
+                html.Div(_row("Size", _bar(_num("width_mm", st["width_mm"], 1, "86px", unit="mm"), html.Span("×"),
+                                           _num("height_mm", st["height_mm"], 1, "86px", unit="mm"))), id="size_box"),
+                _tip("size_box", "Width × height of the exported plot. A Preset (Display and style) sets it too."),
+                html.Div(_tick("export_size", "Show at export size", st.get("export_size")), id="export_size_box"),
+                _tip("export_size_box", "On: the plot on screen is drawn at the Size above, as it will "
+                                        "be exported (scroll to see it all).\n"
+                                        "Off: it fills the space beside the panel and is redrawn when the window "
+                                        "changes (default).\n"
+                                        "Exports always use that Size."),
+                html.Div(_check("export_dark", "export dark (dark theme only)", st.get("export_dark")), id="export_dark_box"),
+                _tip("export_dark_box", "Ticked: with the dark theme, exports are drawn dark, as on screen.\nUnticked: "
+                     "exports are always drawn light (white background), as journals and most slides need.\nDoes "
+                     "nothing with the light theme."),
+                _bar(_btn("Save all models as PNG", "export_all")),
+                _tip("export_all", "Save one PNG per file in the Model list (or just the file shown), named after the "
+                                   "filename and saved next to it; an existing PNG of that name is replaced. Single "
+                                   "view, with the current style, zoom and dpi."),
+            ]),
+            _fold("save_patterns", "Patterns", [
+                _bar(_btn("Write patterns as shown", "write_shown"), _check("write_x_shown", "x in the units shown", False)),
+                _tip("write_shown", "Write the pattern displayed (overlay / waterfall: every ticked one) as "
+                     "<file>_manipulated.xye next to its data file: shifted, background subtracted, normalised and "
+                     "scaled as on screen, but without the waterfall offset or Magnify. x is in 2θ unless 'x in the units shown' "
+                     "is ticked."),
+            ]),
+            self.session_section(),
+        ])
+
+    def save_settings_group(self):
+        """The Settings panel's Save settings group: for this file, or as the defaults of every plot."""
+        return html.Div([
+            _sub("Save settings"),
             _bar(_btn("Save settings", "save"), _btn("Save as my defaults", "save_defaults")),
             _tip("save", "Save TopasAId_plotter settings for this file only, as <stem>_rplot.json next to it."),
             _tip("save_defaults", "Save the style and display choices as TopasAId_plotter defaults for every plot "
                                   "(~/.topas_rplot_defaults.json)."),
-            self.session_section(),
         ])
 
     # ---- callbacks: save and export --------------------------------------------------------------
@@ -125,6 +138,8 @@ class SaveExport:
         return self.gather(vals, zoom, ctx.states_list[1], ctx.states_list[2], show_ph=show_ph), states[n:]
 
     def save_callbacks(self):
+        """The Save / Export buttons and the Settings panel's two: write patterns, save settings and defaults, save or export the plot, and
+        export all models (images are drawn by the page, export_routes)."""
         app, ds = self.app, self.ds
 
         @app.callback(Output("write_status", "children"), Input("write_shown", "n_clicks"), Input("mn_write", "n_clicks"),

@@ -17,7 +17,7 @@ from read_riet import find_outputs, FIT_EXT, Pattern, riet_header, xdd_files
 from read_pattern import header_wavelength
 from topasaid_plotter_figure import DEFAULTS
 from plot_library import (default_lib_dir, is_tick_file, LIB_DEFAULT_KEY, lib_specs, lib_wavelength, LibPhase,
-                          load_lib_file, USER_DEFAULTS)
+                          load_lib_file, USER_DEFAULTS, write_json)
 
 
 # --------------------------------------------------------------------------
@@ -28,6 +28,7 @@ MAX_MODELS = 300
 
 
 def file_kind(path):
+    """'inp', 'fit' (.riet), 'xy' (any other file), or 'none' for no path."""
     return KINDS.get(os.path.splitext(path)[1].lower(), "xy") if path else "none"
 
 
@@ -184,6 +185,7 @@ class Dataset:
 
     @property
     def inp(self):
+        """The .inp opened, or None when another kind of file is."""
         return self.source if self.kind == "inp" else None
 
     @property
@@ -193,9 +195,11 @@ class Dataset:
 
     @property
     def label(self):
+        """The file's name for the page."""
         return os.path.basename(self.source) if self.source else "No file loaded"
 
     def pattern(self, st):
+        """The pattern settings st show (the last one if the number is past the end)."""
         return self.patterns[min(int(st.get("pattern") or 0), len(self.patterns) - 1)]
 
     def open(self, path):
@@ -257,6 +261,7 @@ class Dataset:
         return self._out_specs
 
     def _watched(self):
+        """The files whose changes matter: the one opened and, for an .inp, the .riet files it writes."""
         if self.kind == "inp":
             return [self.source] + [s["file"] for s in self._outputs()]
         return [self.source] if self.source else []
@@ -273,6 +278,7 @@ class Dataset:
         return self.riet if self.kind in ("inp", "fit") else (self.source if self.kind == "xy" else None)
 
     def _signature(self):
+        """Each watched file with its time and size, to compare (None where it is missing)."""
         sig = []
         for f in self._watched():
             try:
@@ -336,13 +342,17 @@ INP_ONLY_KEYS = {"pattern", "phases", "view", "colors", "zoom", "title", "xlabel
 
 def load_settings(inp, extra=None):
     """Built-in DEFAULTS <- user defaults (~/.topas_rplot_defaults.json) <- the .inp's
-    <stem>_rplot.json (or --settings FILE). --settings none = built-in defaults only."""
+    <stem>_rplot.json (or --settings FILE). --settings none = built-in defaults only. A file that
+    cannot be read (damaged, or not JSON) is left out, with a note on the console."""
     st = copy.deepcopy(DEFAULTS)
     layers = [] if extra == "none" else [USER_DEFAULTS, extra or settings_path(inp)]
     for p in layers:
         if os.path.exists(p):
-            with open(p, encoding="utf-8") as fh:
-                st.update({k: v for k, v in json.load(fh).items() if k in DEFAULTS})
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    st.update({k: v for k, v in json.load(fh).items() if k in DEFAULTS})
+            except (OSError, ValueError, AttributeError) as e:
+                print(f"topasaid_plotter: settings file {p} could not be read, so it is not used: {e}")
     return st
 
 
@@ -360,16 +370,16 @@ def save_user_defaults(st):
     lib = default_lib_dir()
     if lib:
         out[LIB_DEFAULT_KEY] = lib
-    with open(USER_DEFAULTS, "w", encoding="utf-8") as fh:
-        json.dump(out, fh, indent=1)
+    write_json(USER_DEFAULTS, out)
 
 
 def save_settings(inp, st):
-    with open(settings_path(inp), "w", encoding="utf-8") as fh:
-        json.dump({k: st.get(k) for k in DEFAULTS}, fh, indent=1)
+    """Save the settings st beside the file opened (settings_path)."""
+    write_json(settings_path(inp), {k: st.get(k) for k in DEFAULTS})
 
 
 def parse_set(items, st):
+    """Put --set's KEY=VALUE items into st: values as JSON, else as text (lists split at commas)."""
     for it in items or []:
         k, _, v = it.partition("=")
         if k not in DEFAULTS:

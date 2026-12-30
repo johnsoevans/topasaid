@@ -29,6 +29,8 @@ import zlib
 # ---------------------------------------------------------------------------
 
 def extract_matrix(path):
+    """(parameter labels, matrix of whole-number correlations in %) from the C_matrix_normalized block of a .inp
+    or .out; ValueError if there is none or it is not as expected."""
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         text = f.read()
 
@@ -120,6 +122,7 @@ GLYPH_W, GLYPH_H = 3, 5
 
 
 def text_width(s, scale, spacing=1):
+    """The width in pixels of s in the built-in font."""
     return len(s) * (GLYPH_W * scale + spacing) - spacing if s else 0
 
 
@@ -141,6 +144,7 @@ def draw_text(buf, width, x0, y0, s, color, scale=1, spacing=1):
 
 
 def set_pixel(buf, width, x, y, color):
+    """Set one pixel of the RGB buffer; nothing outside it."""
     if x < 0 or y < 0:
         return
     idx = (y * width + x) * 3
@@ -150,6 +154,7 @@ def set_pixel(buf, width, x, y, color):
 
 
 def fill_rect(buf, width, x0, y0, w, h, color):
+    """Fill a rectangle of the RGB buffer (it must lie inside)."""
     row = bytes(color) * w
     for y in range(y0, y0 + h):
         idx = (y * width + x0) * 3
@@ -157,6 +162,7 @@ def fill_rect(buf, width, x0, y0, w, h, color):
 
 
 def rect_outline(buf, width, x0, y0, w, h, color, thickness=1):
+    """Draw a rectangle's outline, thickness pixels wide, inwards."""
     for t in range(thickness):
         fill_rect(buf, width, x0 + t, y0 + t, w - 2 * t, 1, color)
         fill_rect(buf, width, x0 + t, y0 + h - 1 - t, w - 2 * t, 1, color)
@@ -179,12 +185,14 @@ GRIDLINE = (0xE1, 0xE0, 0xD9)
 
 
 def cell_color(value):
+    """A correlation's colour: from the neutral middle (0) to one pole at +100, the other at -100."""
     t = min(abs(value) / 100.0, 1.0)
     pole = POLE_POS if value >= 0 else POLE_NEG
     return tuple(round(MID[i] + (pole[i] - MID[i]) * t) for i in range(3))
 
 
 def relative_luminance(rgb):
+    """WCAG relative luminance of an RGB colour (0 black, 1 white), to choose dark or light text."""
     def lin(c):
         c /= 255.0
         return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
@@ -197,6 +205,7 @@ def relative_luminance(rgb):
 # ---------------------------------------------------------------------------
 
 def write_png(path, width, height, rgb_buf):
+    """Write an RGB buffer as a PNG file (standard library only)."""
     def chunk(tag, data):
         return (
             struct.pack(">I", len(data))
@@ -227,6 +236,7 @@ def write_png(path, width, height, rgb_buf):
 # ---------------------------------------------------------------------------
 
 def render_heatmap(labels, matrix, cell_size=26, pad=16, legend_h=40):
+    """Draw the matrix with its index labels and legend; returns (width, height, RGB buffer)."""
     n = len(labels)
     max_index_w = text_width(str(n), scale=2)
     margin_left = max_index_w + 14
@@ -471,6 +481,7 @@ labels.forEach((rowLabel, r) => {
 
 
 def render_html(labels, matrix, source_name):
+    """The self-contained interactive page for the matrix."""
     import json
     html = HTML_TEMPLATE
     html = html.replace("__SOURCE__", source_name)
@@ -485,6 +496,7 @@ def render_html(labels, matrix, source_name):
 # ---------------------------------------------------------------------------
 
 def main():
+    """The command line: write the heatmap as PNG or HTML and print the parameter names."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", help="TOPAS .inp or .out file containing a C_matrix_normalized block")
     ap.add_argument("-o", "--output", help="output path (default: <input>_c_matrix.<ext>)")

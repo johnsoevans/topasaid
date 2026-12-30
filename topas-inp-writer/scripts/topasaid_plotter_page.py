@@ -1,17 +1,18 @@
 """The TopasAId plotter's page (a mixin of RietApp): the layout (top bar, icon rail, side panels,
-status area, plot, manual), the Open / import, Display, Phases and Style panels, and the page's
+status area, plot, manual), the Open / import, Display and style and Phases panels, and the page's
 own callbacks (mostly clientside: tplot.* in topasaid_plotter_assets/callbacks.js)."""
+import os
+
 from dash import ClientsideFunction, dcc, html, Input, Output, State
 import dash_bootstrap_components as dbc
 
 from read_riet import FIT_EXT
 from topasaid_plotter_figure import DEFAULTS, file_title, fmt_esd, is_on, MM2PX, PRESETS
-from topasaid_plotter_trends import trends_section
+from topasaid_plotter_trends import results_path, source_of, trends_section
 from topasaid_plotter_ui import (_arrow, _bar, _btn, _check, _colour, _dim, _dropdown, _fold, _note, _num, _radio, _row,
                                  _section, _sub, _text, _tick, _tip, FOLDS, FONTS, list_row, LIST_BOX, manual_sections,
-                                 NARROW, PANEL_KEYS, PANEL_TIPS, PANELS, pattern_box_style, PHASE_SHOW, RAIL_DELAY,
-                                 RESCAN_S, RESCAN_SETTLE_S,
-                                 short_key, ends_style, SMALL, STATUS_SOURCES, STOP_ROUND_T, TIP_DELAY, VIEWS,
+                                 NARROW, PANEL_KEYS, PANEL_TEXT, PANEL_TIPS, PANELS, pattern_box_style, PHASE_SHOW, RAIL_DELAY,
+                                 RESCAN_S, short_key, ends_style, SMALL, STATUS_SOURCES, STOP_ROUND_T, TIP_DELAY, VIEWS,
                                  TIP_TRIGGER, view_options)
 
 # The view switch (Single ... Trends): tabs on the top bar's lower edge, the chosen one open into
@@ -20,36 +21,110 @@ from topasaid_plotter_ui import (_arrow, _bar, _btn, _check, _colour, _dim, _dro
 
 VIEW_PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>@TITLE@</title>
-<style>html, body { margin: 0; height: 100%; overflow: hidden; font: 14px Arial, sans-serif; }</style>
-<script src="../plotly.js"></script></head><body><div id="plot"></div><script>
-var last = null, busy = false, box = document.getElementById("plot");
-// at the start, and again when the tab is gone back to: drawn only when something has changed
-async function draw() {
-  if (busy) { return; }
-  busy = true;
-  try {
-    var r = await fetch("../viewfig/@VIEW@?w=" + innerWidth + "&h=" + innerHeight, {cache: "no-store"});
-    var text = await r.text();
-    if (!r.ok) { throw new Error(text); }
-    if (text !== last) {
-      var f = JSON.parse(text);
-      document.body.style.background = f.layout.paper_bgcolor || "#fff";
-      if (last === null) { box.textContent = ""; }
-      last = text;
-      await Plotly.react(box, f.data, f.layout, {displaylogo: false});
-      if (location.hash.length > 1) {        // the zoom on the plotter's page (viewtabs.js), once
-        var z = JSON.parse(decodeURIComponent(location.hash.slice(1)));
-        history.replaceState(null, "", location.pathname);
-        await Plotly.relayout(box, z);
-      }
-    }
-  } catch (e) { if (last === null) { box.textContent = e.message; } }     // (the plotter closed: the plot stays)
-  busy = false;
+<style>html, body { margin: 0; height: 100%; overflow: hidden; font: 14px Arial, sans-serif; }
+#live { position: fixed; left: 6px; top: 4px; z-index: 5; border: none; background: none; font-size: 12px; color: #808080;
+        cursor: pointer; padding: 2px 4px; }
+#live i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: #2a9d4a; }
+#live.off i { background: #a0a0a0; }</style>
+<script src="../plotly.js"></script></head><body><button id="live"><i></i><span>live</span></button><div id="plot"></div><script>
+var box = document.getElementById("plot"), btn = document.getElementById("live"), sig = "", busy = false, again = false;
+var live = true, rev = null, seen = null, timer = null, drawn = false, failed = false, cost = 0;
+// zooms made here (axis: range), put into each new drawing until a double-click; given: the plotter's ranges
+var mine = {}, given = {}, units = null, held = false, own = false;
+if (location.hash.length > 1) {              // the zoom on the plotter's page (viewtabs.js)
+  var z = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+  Object.keys(z).forEach(function (k) { mine[k.split(".")[0]] = z[k]; });
+  history.replaceState(null, "", location.pathname);
 }
-draw();
-window.addEventListener("focus", draw);
-document.addEventListener("visibilitychange", function () { if (!document.hidden) { draw(); } });
+function say(text, on) {
+  btn.className = on ? "" : "off";
+  btn.lastChild.textContent = text;
+  btn.title = live ? "This copy follows the plotter while it is on screen. Click to freeze it."
+                   : "Frozen as it is. Click to follow the plotter again.";
+}
+function zoomed(e) {
+  if (own) { return; }
+  Object.keys(e || {}).forEach(function (k) {
+    var m = /^([xy]axis\\d*)\\.(range|range\\[0\\]|autorange)$/.exec(k);
+    if (!m) { return; }
+    if (m[2] === "autorange") { delete mine[m[1]]; }
+    else { mine[m[1]] = m[2] === "range" ? e[k].slice() : [e[k], e[m[1] + ".range[1]"]]; }
+  });
+}
+async function unzoom() {
+  var u = {};
+  mine = {};
+  Object.keys(given).forEach(function (ax) { if (given[ax]) { u[ax + ".range"] = given[ax]; } else { u[ax + ".autorange"] = true; } });
+  own = true;
+  try { await Plotly.relayout(box, u); } finally { own = false; }
+}
+// the figure, when it has changed (the server compares: sig); not under a drag in this tab
+async function draw() {
+  if (busy || held) { again = true; return; }
+  busy = true;
+  var t0 = performance.now();
+  try {
+    var r = await fetch("../viewfig/@VIEW@?w=" + innerWidth + "&h=" + innerHeight + "&sig=" + sig, {cache: "no-store"});
+    if (r.status !== 204) {
+      var text = await r.text();
+      if (!r.ok) { throw new Error(text); }
+      var f = JSON.parse(text);
+      if (held) { again = true; busy = false; return; }
+      document.body.style.background = f.layout.paper_bgcolor || "#fff";
+      if (!drawn) { box.textContent = ""; }
+      if (units !== null && units !== f.layout.uirevision) { mine = {}; }     // 2θ to d, linear to log
+      units = f.layout.uirevision;
+      given = {};
+      Object.keys(f.layout).filter(function (k) { return /^[xy]axis\\d*$/.test(k); }).forEach(function (ax) {
+        given[ax] = f.layout[ax].range ? f.layout[ax].range.slice() : null;
+        if (mine[ax]) { f.layout[ax].range = mine[ax].slice(); f.layout[ax].autorange = false; }
+      });
+      await Plotly.react(box, f.data, f.layout, {displaylogo: false, doubleClick: false, modeBarButtonsToRemove: ["resetScale2d"]});
+      if (!drawn) { box.on("plotly_relayout", zoomed); box.on("plotly_doubleclick", unzoom); }
+      drawn = true;
+      sig = r.headers.get("X-Sig") || "";
+      cost = performance.now() - t0;
+    }
+    failed = false;
+  } catch (e) { failed = true; rev = null; if (!drawn) { box.textContent = e.message; } }   // (the plotter closed: the plot stays)
+  busy = false;
+  if (again && !held) { again = false; await draw(); }
+}
+// while on screen and live: has the plotter changed (a number, no drawing)? Drawn once the changes have paused
+// (longer for a slow drawing), so stepping quickly is not held up. A tab out of sight asks nothing.
+async function look() {
+  clearTimeout(timer);
+  if (document.hidden || !live) { return; }
+  try {
+    var r = await (await fetch("../viewrev", {cache: "no-store"})).text();
+    say("live", true);
+    if (r !== rev && r === seen) { rev = r; await draw(); }
+    seen = r;
+  } catch (e) { rev = seen = null; say("plotter closed", false); }
+  clearTimeout(timer);
+  timer = setTimeout(look, failed ? 3000 : seen !== rev ? Math.max(400, Math.min(cost, 1500)) : 1000);
+}
+document.addEventListener("mousedown", function () { held = true; }, true);
+function released() { held = false; if (again) { again = false; setTimeout(now, 50); } }
+window.addEventListener("mouseup", released, true);
+window.addEventListener("blur", released);
+function now() { if (live && !document.hidden) { draw().then(look); } }
+btn.addEventListener("click", function () { live = !live; say(live ? "live" : "frozen", live); now(); });
+window.addEventListener("focus", now);
+document.addEventListener("visibilitychange", now);
+var sizing = null;
+window.addEventListener("resize", function () { clearTimeout(sizing); sizing = setTimeout(now, 300); });
+say("live", true);
+draw().then(look);
 </script></body></html>"""
+
+
+def file_time(path):
+    """When a file was last written (ns), or None: no path, or no file there."""
+    try:
+        return os.stat(path).st_mtime_ns if path else None
+    except OSError:
+        return None
 
 
 class Page:
@@ -59,6 +134,8 @@ class Page:
         """The layout for a page load (Dash calls this each time), under the lock."""
         with self.lock:
             self.mp_sent = None                 # a new page has no pattern rows yet
+            self.lb_sent = None                 # ... nor label rows
+            self.page_n += 1
             return self.page()
 
     def page(self):
@@ -93,6 +170,13 @@ class Page:
                                     "The file is not changed. Click the button again or press Esc to stop.",
                                     target="move_btn", placement="bottom", delay=TIP_DELAY, trigger=TIP_TRIGGER,
                                     className="rp-tip"),
+                        # the label button (labels.js): on, a click on the plot adds a label
+                        html.Button(html.I(className="bi bi-tag"), id="label_btn", className="rp-ruler"),
+                        dbc.Tooltip("Label: when active, each click on the plot adds a label at the nearest peak top. "
+                                    "Alt-click: exactly where you click.\n"
+                                    "Edit the labels in Peak search and labels. Click again or press Esc to stop.",
+                                    target="label_btn", placement="bottom", delay=TIP_DELAY, trigger=TIP_TRIGGER,
+                                    className="rp-tip"),
                         html.Div(id="cursor_readout", className="rp-readout",
                                  title="The point under the mouse, in 2θ, d and Q.\n"
                                        "Measure: click two points (a third click starts again). In overlay, "
@@ -103,7 +187,7 @@ class Page:
                                        "Mouse wheel: pans x (roll away: to the left). Shift + wheel: zooms x (roll "
                                        "away: narrower)."),
                         # what Manipulate pattern has done to the pattern shown (mn_load)
-                        html.Div(id="mn_applied", className="rp-applied")]),
+                        html.Div(id="mn_applied", className="rp-applied"), *self.plot_tools()]),
                     dcc.Graph(id="graph", config={"displaylogo": False, "responsive": False,
                                                   "toImageButtonOptions": {"format": "svg"}})]),
                 self.help_panel()]),
@@ -120,6 +204,8 @@ class Page:
             dcc.Store(id="dim_done"),
             dcc.Store(id="row_colours"),                # the lists' colour boxes, painted by rows.js
             dcc.Store(id="row_colours_done"),
+            dcc.Store(id="fig_step"),                   # overlay / waterfall: the styles another pattern shown changes
+            dcc.Store(id="fig_step_done"),
             dcc.Store(id="plot_size"),                  # the plot area's size in px (layout.js)
             dcc.Store(id="panel_state", data={"keys": PANEL_KEYS, "active": first, "open": shown}),
             dcc.Store(id="theme_done"),
@@ -131,6 +217,9 @@ class Page:
             dcc.Store(id="lib_scored"),
             dcc.Interval(id="lib_job_tick", interval=250, disabled=self.job is None),
             dcc.Store(id="mn_rev"),                     # Manipulate: a count, up at each change (set_props)
+            dcc.Store(id="lb_click"),                   # labels: a click on the plot, an edit of a row (labels.js)
+            dcc.Store(id="lb_edit"),
+            dcc.Store(id="lb_rev"),                     # ... a count, up at each change
             dcc.Store(id="mn_key"),                     # ... the pattern its boxes show
             dcc.Store(id="mn_edited"),
             dcc.Store(id="open_req"),
@@ -141,6 +230,22 @@ class Page:
             dcc.Store(id="export_all_img"),
             dcc.Interval(id="tick", interval=2000),
         ])
+
+    @staticmethod
+    def plot_tools():
+        """The icons at the right of the line above the plot: the most used settings, also in the panels.
+        tplot.tools switches the setting, tplot.tools_mark shows which are on (or do nothing here)."""
+        tools = [("auto_y", "rp-i rp-i-ymax", "Y max = Yobs max in view: rescale y at each zoom, to the highest observed "
+                  "point shown. Off: a zoom keeps the y range you drew."),
+                 ("bkg", "rp-i rp-i-bkg", "Show the background (single view)."),
+                 ("sub", "rp-i rp-i-sub", "Subtract the background from every pattern. The files are not changed."),
+                 ("phases", "bi bi-gem", "Step to the next way of drawing Rietveld phases."),
+                 ("theme", "bi bi-circle-half", "Light / dark.")]
+        return [html.Div(className="rp-tools", children=[
+            c for key, icon, tip in tools for c in (
+                html.Button(html.I(className=icon), id="tool_" + key, className="rp-ruler", **{"aria-label": tip}),
+                dbc.Tooltip(tip, target="tool_" + key, placement="bottom", delay=RAIL_DELAY, trigger=TIP_TRIGGER,
+                            className="rp-tip"))])]
 
     def top_bar(self):
         """One row: the name and 'Models:' over the rail and panel (the colon at the plot's left
@@ -198,7 +303,7 @@ class Page:
                            "colour); select with (ctrl/shift) click.\n"
                            "Trends: plots of refined values (wt%, cell, Rwp, ...) from the ticked fits or from a "
                            "results file.\n"
-                           "Right-click a view: open a copy of it in a new tab (it is redrawn when you go back to it).",
+                           "Right-click a view: open a copy of it in a new tab or window. It follows the plotter while it is on screen.",
                      children=dbc.RadioItems(
                          id="view", value=st.get("view") or "single",
                          className="rp-seg rp-tabs",
@@ -208,7 +313,7 @@ class Page:
 
     def rail(self, first, shown=True):
         """The icon rail: a button per panel (the working ones at the top, the occasional ones at the
-        bottom), the light / dark toggle and Help (the manual beside the plot)."""
+        bottom) and Help (the manual beside the plot)."""
         def btn(key, icon, tip, on=False):
             return [html.Button(html.I(className="bi bi-" + icon), id="rail_" + key,
                                 className="rp-rail-btn" + (" active" if on else "")),
@@ -217,7 +322,6 @@ class Page:
         low = [c for k, t, i, low in PANELS if low for c in btn(k, i, t, shown and k == first)]
         return html.Div(id="rail", className="rp-rail", children=[
             *top, html.Div(className="rp-grow"), *low,
-            *btn("theme", "circle-half", "Switch light / dark"),
             *btn("help", "question-circle", "Help: show the manual beside the plot"),
             # the status line while the panel is hidden: busy while a job runs (status.js); opens the panel
             html.Button(html.I(className="bi bi-chat-left-text"), id="rail_status", className="rp-rail-btn",
@@ -243,24 +347,25 @@ class Page:
             html.Div(className="rp-status-src", children=[html.Div(id=i) for i in STATUS_SOURCES])])
 
     def panels(self, first):
-        """Every side panel, built once (the inactive ones hidden): its title and its section."""
+        """Every side panel, built once (the inactive ones hidden): its title, the line of text under it and
+        its section."""
         body = {"files": self.open_section, "display": self.display_section,
                 "manip": self.manipulate_section, "multi": self.multi_section,
-                "peaks": self.peaks_section, "search": self.library_section, "phases": self.phases_section,
+                "peaks": self.peaks_section, "search": self.library_section,
                 "trends": lambda: trends_section(self.st), "save": self.save_section,
-                "rietveld": self.rietveld_section, "style": self.style_section,
-                "settings": self.settings_section}
+                "rietveld": self.rietveld_section, "settings": self.settings_section}
         if self.nmf:                                    # in development (topasaid_plotter_nmf.py)
             body["nmf"] = self.nmf.section
         return [html.Div(id="panel_" + k, className="rp-panel", style=None if k == first else {"display": "none"},
                          children=[html.Div(html.Span(title, id="ptitle_" + k), className="rp-panel-title"),
-                                   _tip("ptitle_" + k, PANEL_TIPS[k]), body[k]()])
+                                   _tip("ptitle_" + k, PANEL_TIPS[k]),
+                                   html.Div(PANEL_TEXT[k], className="rp-panel-text"), body[k]()])
                 for k, title, _, _ in PANELS]
 
     def page_callbacks(self):
         """What the page does by itself, in the browser (callbacks.js): one panel at a time (a
         click on the active icon hides the panel; a view change or New picks one), the manual,
-        light / dark, the top bar's label and hover text, AsLS greying."""
+        light / dark and the other icons above the plot, the top bar's label and hover text, AsLS greying."""
         app, keys = self.app, PANEL_KEYS
         app.clientside_callback(ClientsideFunction("tplot", "panel"),
                                 *[Output("panel_" + k, "style") for k in keys],
@@ -279,10 +384,21 @@ class Page:
                                 Input("help_close", "n_clicks"), State("help_panel", "style"),
                                 State("panel_state", "data"), prevent_initial_call=True)
         app.clientside_callback(ClientsideFunction("tplot", "theme_sync"), Output("theme", "value"),
-                                Output("theme_sw", "value"), Input("rail_theme", "n_clicks"), Input("theme_sw", "value"),
+                                Output("theme_sw", "value"), Input("tool_theme", "n_clicks"), Input("theme_sw", "value"),
                                 State("theme", "value"), prevent_initial_call=True)
         app.clientside_callback(ClientsideFunction("tplot", "theme_page"), Output("theme_done", "data"),
                                 Input("theme", "value"))
+        app.clientside_callback(ClientsideFunction("tplot", "tools"), Output("auto_y", "value"), Output("show", "value"),
+                                Output("bkg_mode", "value"), Input("tool_auto_y", "n_clicks"),
+                                Input("tool_bkg", "n_clicks"), Input("tool_sub", "n_clicks"), State("auto_y", "value"),
+                                State("show", "value"), State("bkg_mode", "value"), prevent_initial_call=True)
+        app.clientside_callback(ClientsideFunction("tplot", "tools_mark"),
+                                *[Output("tool_" + k, "className") for k in ("auto_y", "bkg", "sub", "phases", "theme")],
+                                Input("auto_y", "value"), Input("show", "value"), Input("bkg_mode", "value"),
+                                Input("phase_mode", "value"), Input("theme", "value"), Input("dim_state", "data"))
+        app.clientside_callback(ClientsideFunction("tplot", "phases_next"), Output("phase_mode", "value"),
+                                Input("tool_phases", "n_clicks"), State("phase_mode", "value"),
+                                State("phase_mode", "options"), prevent_initial_call=True)
         app.clientside_callback(ClientsideFunction("tplot", "model_title"), Output("model_box", "title"),
                                 Input("model_note", "children"))
         app.clientside_callback(ClientsideFunction("tplot", "nav_label"), Output("nav_label", "children"),
@@ -295,9 +411,10 @@ class Page:
                                 Input("bkg_est", "value"))
 
     def view_tab_routes(self):
-        """A view in a browser tab of its own (the View names are links): a picture of it now, drawn for
-        that tab's size, with Plotly's zoom, hover and legend but no panels. It uses the settings last
-        drawn on the plotter's page and changes nothing there; going back to the tab (or F5) draws it again."""
+        """A view in a browser tab of its own (the View names are links): that view drawn for the tab's size,
+        with Plotly's zoom, hover and legend but no panels. It uses the settings last drawn on the plotter's page and
+        changes nothing there. While on screen it asks for viewrev, a count that costs nothing to
+        give, and fetches viewfig once that has changed and paused; out of sight it asks nothing."""
         import plotly.io as pio
         from flask import request
         from plotly.offline import get_plotlyjs
@@ -322,13 +439,45 @@ class Page:
             with self.lock:
                 if self.view_s is None:
                     return "Nothing drawn yet: open the plotter's page first, then press F5 here.", 409
-                s = dict(self.view_s, view=view, export_size=False, width_mm=w / MM2PX, height_mm=h / MM2PX)
+                s = self.tab_settings(view, w, h)
+                sig = self.tab_sig(s)
+                if request.args.get("sig") == sig:      # what the tab shows already
+                    return "", 204
                 fig = self.figure(s, show_sel=False)[0]
-            fig.update_layout(uirevision=view)      # drawn again: a zoom made in that tab stays
+            # drawn again: a zoom made in that tab stays, unless the axes' units have changed
+            fig.update_layout(uirevision=f"{view} {s.get('xunit')} {s.get('yscale')}")
             return server.response_class(pio.to_json(fig, validate=False), mimetype="application/json",
+                                         headers={"Cache-Control": "no-store", "X-Sig": sig})
+
+        @server.route("/_tplot/viewrev")
+        def view_rev():                             # no lock: a tab's question never waits, nor holds anything up
+            return server.response_class(f"{os.getpid()} {self.view_n} {file_time(self.tab_file)}", mimetype="text/plain",
                                          headers={"Cache-Control": "no-store"})
 
+    def tab_settings(self, view, w, h):
+        """The settings a view's own tab (w x h px) is drawn with: those last drawn on the plotter's page. A y range
+        zoomed in the waterfall is not used for the other views, nor theirs for it."""
+        s = dict(self.view_s, view=view, export_size=False, width_mm=w / MM2PX, height_mm=h / MM2PX)
+        z = s.get("zoom") or {}
+        if "y" in z and (z.get("y_view") == "waterfall") != (view == "waterfall"):
+            s.update(zoom={k: v for k, v in z.items() if k != "y"}, y_min=None, y_max=None)
+        return s
+
+    def tab_sig(self, s):
+        """What the drawing for settings s in a tab depends on (draw_sig, the patterns listed and, for Trends, its
+        results file), as a short text: the same text, the same drawing."""
+        import hashlib
+        items = self.mp_items()
+        if s["view"] == "trends":
+            paths = [it["path"] for it in items]
+            self.tab_file = results_path(s, self.ds, paths) if source_of(s, len(items)) == "file" else None
+        # (view_ver starts again with each load of the plotter's page: page_n)
+        what = (self.draw_sig(s, self.view_ver), self.page_n, self.ds.source, file_time(self.ds.source), [it["key"] for it in items],
+                (self.tab_file, file_time(self.tab_file)) if s["view"] == "trends" else None)
+        return hashlib.md5(repr(what).encode("utf-8")).hexdigest()
+
     def open_section(self):
+        """The Open / import panel: open files or a folder, reload and rescan, sessions."""
         return _section([
             _bar(_btn("Open…", "open_btn", primary=True),
                  _text("open_path", None, placeholder="or paste a file or folder path, Enter", w="auto",
@@ -352,99 +501,46 @@ class Page:
         ])
 
     def display_section(self):
-        st = self.st
-        range_tip = "Blank: automatic. A zoom with the mouse fills the X boxes."
-        show = [("calc", "calc"), ("diff", "diff"), ("bkg", "bkg"),    # hkl ticks, sticks: Rietveld phases
-                ("legend", "legend"), ("legend_ocd", "ob/ca/di in legend"), ("pie", "pie"), ("stats", "Rwp"),
-                ("subs", "formula subscripts"), ("cumchi2", "cumulative χ²")]
-        pair = lambda a, b, step: _bar(_num(a, st[a], step, NARROW), html.Span("to"),   # noqa: E731
-                                       _num(b, st[b], step, NARROW))
-        return _section([
-            _dim("xunit", html.Div(_row("X axis", _radio("xunit", [("native", "native"), ("d", "d"), ("Q", "Q")],
-                                                         st["xunit"])), id="xunit_box")),
-            _tip("xunit_box", "native: as measured (2θ or TOF)."),
-            _dim("yscale", html.Div(_row("Y scale", _radio("yscale", [("linear", "lin"), ("sqrt", "sqrt"), ("log", "log")],
-                                                           st["yscale"])), id="yscale_box")),
-            _tip("yscale_box", "sqrt and log bring out weak peaks."),
-            _dim("auto_y", html.Div(_tick("auto_y", "Y max = Yobs max in view (zoom rescales)", st["auto_y"]), id="auto_y_box")),
-            _tip("auto_y_box", "Rescale y at each zoom, to the highest observed point shown."),
-            _dim("obs", _row("Observed", _radio("obs_mode", [("points", "points"), ("crosses", "crosses"),
-                                                             ("line", "line"), ("off", "off")], st["obs_mode"]))),
-            _dim("show", html.Div(_row("Plot options", dbc.Checklist(
-                         id="show", value=[v for v in st["show"] if v not in PHASE_SHOW], inline=True, className="rp-checks",
-                         options=[{"label": l, "value": v} for v, l in show]), stack=True), id="show_box")),
-            _tip("show_box", "ob/ca/di in legend: the observed, calculated and difference curves in the legend.\n"
-                 "cumulative χ²: where in the pattern the misfit builds up."),
-            _dim("diff", html.Div(_row("Difference", _radio("diff_mode", [("raw", "Yobs−Ycalc"), ("sigma", "Δ/σ")],
-                                                            st["diff_mode"])), id="diff_box")),
-            _tip("diff_box", "Δ/σ: the difference divided by its esd, with lines at ±3σ."),
-            _dim("mag", html.Div(_row("Magnify", _bar(_num("mag_f", st["mag_f"], 1, "70px", before="×"),
-                                                      _num("mag_x", st["mag_x"], 1, "104px", before="above x"))), id="mag_box")),
-            _tip("mag_box", "Multiply everything above this x, to show weak peaks. Blank x: off."),
-            _dim("xrange", html.Div(_row("X range", pair("x_min", "x_max", 1)), id="x_range_box")),
-            _tip("x_range_box", range_tip),
-            _dim("yrange", html.Div(_row("Y range", pair("y_min", "y_max", 10)), id="y_range_box")),
-            _tip("y_range_box", range_tip),
-        ])
-
-    def phases_section(self):
-        st = self.st
-        modes = [("none", "none"), ("lines", "lines"), ("shaded", "lines + shading"), ("fill", "shading only"),
-                 ("stacked", "stacked (by wt%)"), ("stacked_fill", "stacked, shading only")]
-        return _section([
-            _dim("ph_show", _row("Show", dbc.Checklist(id="show_ph", value=[v for v in st["show"] if v in PHASE_SHOW],
-                                                       inline=True, className="rp-checks",
-                                                       options=[{"label": "hkl ticks", "value": "ticks"},
-                                                                {"label": "sticks", "value": "sticks"}]))),
-            _dim("stick", html.Div(_row("Stick height", _radio("stick_mode", [("peak", "peak top"),
-                                                                              ("intensity", "I_after_scale_pks")],
-                                                               st["stick_mode"])), id="stick_box")),
-            _tip("stick_box", "peak top: sticks as tall as the phase's curve.\n"
-                 "I_after_scale_pks: sticks in proportion to each reflection's own intensity."),
-            _dim("ph_mode", html.Div(_row("Phases as", _dropdown("phase_mode", st["phase_mode"],
-                                                               [{"label": l, "value": v} for v, l in modes])), id="ph_mode_box")),
-            _tip("ph_mode_box", "How each phase's contribution is drawn. stacked: one on top of another, up to Ycalc, "
-                 "in order of wt%."),
-            _dim("ph_rows", _sub("Include and colour"),
-                 html.Div(id="phase_rows", style=LIST_BOX,
-                          title="Tick a phase to draw it; click its colour box to pick a colour.\n"
-                                "Click a name to select it, Shift-click to select a block, Ctrl-click to add one. "
-                                "Ticking or colouring a selected row applies to every selected row.\n"
-                                "Phases can also be turned on/off by clicking the legend.")),
-            # the settings themselves, filled from the rows above
-            dcc.Checklist(id="phases", options=[], value=[], style={"display": "none"}),
-            dcc.Textarea(id="colors", value=st["colors"], style={"display": "none"}),
-        ])
-
-    def phase_rows(self, pat, val, cmap):
-        """One row per phase, built as the pattern and entries lists' rows (list_row) without the
-        scale box and ✕: Include tick box, colour box (rows.js's picker), name and wt%."""
-        rows = []
-        for p in pat.phases:
-            label = f"{p.name}  ({fmt_esd(p.wt, p.wt_esd)} wt%)" if p.wt is not None else p.name
-            rows.append(list_row("ph", short_key(p.name, self.ph_keys), label, p.name in val, False,
-                                 colour=cmap.get(p.name, "#000000"), title=label, fac=False, delete=False))
-        return rows or _note("No refined phases.")
-
-    def style_section(self):
+        """The Display and style panel, all in pull-down groups. Display options: axes, ranges, what is shown,
+        difference, magnify and the title and axis labels. Rietveld phases (phases_controls). Preset themes:
+        light / dark and preset. Then the fonts, lines, hkl ticks, legend and colours."""
         st = self.st
         dark = st.get("theme") == "dark"
         pt = lambda key, step, w="92px": _num(key, st[key], step, w, unit="pt")      # noqa: E731
+        range_tip = "Blank: automatic. A zoom with the mouse fills the boxes (Y only with Y max off)."
+        show = [("calc", "calc"), ("diff", "diff"), ("bkg", "bkg"),    # hkl ticks, sticks: Rietveld phases
+                ("legend", "legend"), ("legend_ocd", "ob/ca/di in legend"), ("pie", "pie"), ("stats", "Rwp"),
+                ("subs", "formula subscripts"), ("cumchi2", "cumulative χ²")]
+        # step "any": a number box shows an old value that is not a whole step (a zoom's 25.17) even once cleared
+        pair = lambda a, b: _bar(_num(a, st[a], "any", NARROW), html.Span("to"),   # noqa: E731
+                                 _num(b, st[b], "any", NARROW))
         return _section([
-            # the Theme setting (light | dark) is the hidden box; the switch and the rail's toggle set it
-            html.Div(id="theme_box", children=[_tick("theme_sw", "Dark theme", dark),
-                                               dcc.Input(id="theme", type="hidden", value="dark" if dark else "light")]),
-            _tip("theme_box", "Light (the default) or dark, for the plot and this page; the rail's ◐ icon does "
-                 "the same. Exports stay light unless 'export dark' is ticked (Save / Export). Kept by Save as "
-                 "my defaults."),
-            _row("Preset", _dropdown("preset", st["preset"], [{"label": k, "value": k} for k in PRESETS])),
-            _row("Size", _bar(_num("width_mm", st["width_mm"], 1, "86px", unit="mm"), html.Span("×"),
-                              _num("height_mm", st["height_mm"], 1, "86px", unit="mm"))),
-            _fold("text", "Text", [
-                _row("Font", _dropdown("font_family", st["font_family"], FONTS)),
-                _row("Titles", pt("font_pt", 0.5)),
-                _row("Axis numbers", pt("tick_pt", 0.5)),
-                _row("Legend", pt("legend_pt", 0.5)),
+            _fold("dopts", "Display options", [
+                _dim("xunit", html.Div(_row("X axis", _radio("xunit", [("native", "native"), ("d", "d"), ("Q", "Q")],
+                                                             st["xunit"])), id="xunit_box")),
+                _tip("xunit_box", "native: as measured (2θ or TOF)."),
+                _dim("yscale", html.Div(_row("Y scale", _radio("yscale", [("linear", "lin"), ("sqrt", "sqrt"), ("log", "log")],
+                                                               st["yscale"])), id="yscale_box")),
+                _tip("yscale_box", "sqrt and log bring out weak peaks."),
+                _dim("auto_y", html.Div(_tick("auto_y", "Y max = Yobs max in view (zoom rescales)", st["auto_y"]), id="auto_y_box")),
+                _tip("auto_y_box", "On: rescale y at each zoom, to the highest observed point shown.\nOff: a zoom keeps the y range you drew."),
+                _dim("obs", _row("Observed", _radio("obs_mode", [("points", "points"), ("crosses", "crosses"),
+                                                                 ("line", "line"), ("off", "off")], st["obs_mode"]))),
+                _dim("show", html.Div(_row("Plot options", dbc.Checklist(
+                             id="show", value=[v for v in st["show"] if v not in PHASE_SHOW], inline=True, className="rp-checks",
+                             options=[{"label": l, "value": v} for v, l in show]), stack=True), id="show_box")),
+                _tip("show_box", "ob/ca/di in legend: the observed, calculated and difference curves in the legend.\n"
+                     "cumulative χ²: where in the pattern the misfit builds up."),
+                _dim("diff", html.Div(_row("Difference", _radio("diff_mode", [("raw", "Yobs−Ycalc"), ("sigma", "Δ/σ")],
+                                                                st["diff_mode"])), id="diff_box")),
+                _tip("diff_box", "Δ/σ: the difference divided by its esd, with lines at ±3σ."),
+                _dim("mag", html.Div(_row("Magnify", _bar(_num("mag_f", st["mag_f"], 1, "70px", before="×"),
+                                                          _num("mag_x", st["mag_x"], 1, "104px", before="above x"))), id="mag_box")),
+                _tip("mag_box", "Multiply everything above this x, to show weak peaks. Blank x: off."),
+                _dim("xrange", html.Div(_row("X range", pair("x_min", "x_max")), id="x_range_box")),
+                _tip("x_range_box", range_tip),
+                _dim("yrange", html.Div(_row("Y range", pair("y_min", "y_max")), id="y_range_box")),
+                _tip("y_range_box", range_tip),
                 _row("Title", _text("title", st["title"],
                                     placeholder=file_title(self.ds, st) if is_on(st.get("title_file")) else "")),
                 html.Div(_tick("title_file", "file name as title when blank", st.get("title_file")),
@@ -452,6 +548,26 @@ class Page:
                 _tip("title_file_box", "When Title is blank, show the name of the .riet (or pattern) file plotted."),
                 _row("X label", _text("xlabel", st["xlabel"])),
                 _row("Y label", _text("ylabel", st["ylabel"])),
+            ]),
+            _fold("ph", "Rietveld phases", self.phases_controls()),
+            _fold("themes", "Preset themes", [
+                # the Theme setting (light | dark) is the hidden box; the switch and the icon above the plot set it
+                html.Div(id="theme_box", children=[_tick("theme_sw", "Dark theme", dark),
+                                                   dcc.Input(id="theme", type="hidden", value="dark" if dark else "light")]),
+                _tip("theme_box", "Light (the default) or dark, for the plot and this page; the ◐ icon above the plot "
+                     "does the same. Exports stay light unless 'export dark' is ticked (Save / Export). Kept by Save as "
+                     "my defaults."),
+                _row("Preset", _dropdown("preset", st["preset"], [{"label": k, "value": k} for k in PRESETS])),
+            ]),
+            _fold("text", "Text", [
+                _row("Font", _dropdown("font_family", st["font_family"], FONTS)),
+                _row("Titles", pt("font_pt", 0.5)),
+                _row("Axis numbers", pt("tick_pt", 0.5)),
+                _row("Legend", pt("legend_pt", 0.5)),
+                _row("Label font", _dropdown("label_font", st["label_font"],
+                                             [{"label": "as Font above", "value": "same"}] + FONTS)),
+                _row("Label size", pt("label_pt", 0.5)),
+                _tip("label_pt", "The labels added by clicking on the plot (Peak search and labels)."),
             ]),
             _fold("lines", "Lines and markers", [
                 _row("Lines", pt("line_pt", 0.05)),
@@ -482,7 +598,7 @@ class Page:
                                                     ["auto", "top-right", "mid-right", "top-left", "mid-left"])),
                      _row("Pie size", _num("pie_size", st["pie_size"], 0.02))),
             ]),
-            _fold("colours", "Plot Colours", [
+            _fold("colours", "Rietveld plot colours", [
                 _dim("c_obs", _row("Observed", _colour("obs_color", st["obs_color"]))),
                 _dim("c_calc", _row("Calculated", _colour("calc_color", st["calc_color"]))),
                 _dim("c_diff", _row("Difference", _colour("diff_color", st["diff_color"]))),
@@ -492,6 +608,46 @@ class Page:
             dcc.Store(id="fold_base", data={"groups": list(FOLDS.values()), "presets": PRESETS,
                                             "defaults": {c: DEFAULTS[c] for g in FOLDS.values() for c in g}}),
         ])
+
+    def phases_controls(self):
+        """Display and style's Rietveld phases group: hkl ticks and sticks, the phase curves, and a row per phase."""
+        st = self.st
+        modes = [("none", "none"), ("lines", "lines"), ("shaded", "lines + shading"), ("fill", "shading only"),
+                 ("stacked", "stacked (by wt%)"), ("stacked_fill", "stacked, shading only")]
+        return [
+            _dim("ph_show", _row("Show", dbc.Checklist(id="show_ph", value=[v for v in st["show"] if v in PHASE_SHOW],
+                                                       inline=True, className="rp-checks",
+                                                       options=[{"label": "hkl ticks", "value": "ticks"},
+                                                                {"label": "sticks", "value": "sticks"}]))),
+            _dim("stick", html.Div(_row("Stick height", _radio("stick_mode", [("peak", "peak top"),
+                                                                              ("intensity", "I_after_scale_pks")],
+                                                               st["stick_mode"])), id="stick_box")),
+            _tip("stick_box", "peak top: sticks as tall as the phase's curve.\n"
+                 "I_after_scale_pks: sticks in proportion to each reflection's own intensity."),
+            _dim("ph_mode", html.Div(_row("Phases as", _dropdown("phase_mode", st["phase_mode"],
+                                                               [{"label": l, "value": v} for v, l in modes])), id="ph_mode_box")),
+            _tip("ph_mode_box", "How each phase's contribution is drawn. stacked: one on top of another, up to Ycalc, "
+                 "in order of wt%."),
+            _dim("ph_rows", _sub("Include and colour"),
+                 html.Div(id="phase_rows", style=LIST_BOX,
+                          title="Tick a phase to draw it; click its colour box to pick a colour.\n"
+                                "Click a name to select it, Shift-click to select a block, Ctrl-click to add one. "
+                                "Ticking or colouring a selected row applies to every selected row.\n"
+                                "Phases can also be turned on/off by clicking the legend.")),
+            # the settings themselves, filled from the rows above
+            dcc.Checklist(id="phases", options=[], value=[], style={"display": "none"}),
+            dcc.Textarea(id="colors", value=st["colors"], style={"display": "none"}),
+        ]
+
+    def phase_rows(self, pat, val, cmap):
+        """One row per phase, built as the pattern and entries lists' rows (list_row) without the
+        scale box and ✕: Include tick box, colour box (rows.js's picker), name and wt%."""
+        rows = []
+        for p in pat.phases:
+            label = f"{p.name}  ({fmt_esd(p.wt, p.wt_esd)} wt%)" if p.wt is not None else p.name
+            rows.append(list_row("ph", short_key(p.name, self.ph_keys), label, p.name in val, False,
+                                 colour=cmap.get(p.name, "#000000"), title=label, fac=False, delete=False))
+        return rows or _note("No refined phases.")
 
     @staticmethod
     def help_panel():

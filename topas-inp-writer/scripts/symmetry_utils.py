@@ -97,6 +97,7 @@ def apply_symop(rows, translation, p):
 
 
 def mod1(v, tol=1e-6):
+    """v reduced to one cell: 0 to 1, where a value within tol of 1 counts as 0."""
     r = v % 1.0
     if r > 1 - tol:
         r -= 1.0
@@ -104,6 +105,7 @@ def mod1(v, tol=1e-6):
 
 
 def points_equal_mod1(p, q, tol):
+    """Whether two fractional positions are the same within tol, whole cells apart allowed."""
     for a, b in zip(p, q):
         d = abs(mod1(a - b, tol))
         if d > tol and abs(d - 1.0) > tol:

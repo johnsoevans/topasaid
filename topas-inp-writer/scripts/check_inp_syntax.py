@@ -751,6 +751,7 @@ def strip_comments_only(text):
 
 
 def line_of(text, pos):
+    """The 1-indexed line that offset pos of text is on."""
     return text.count("\n", 0, pos) + 1
 
 
@@ -893,6 +894,7 @@ def strip_opaque_blocks(clean_text):
 
 
 def check_braces_and_parens(clean_text, issues):
+    """Report every brace and parenthesis without a partner."""
     for open_c, close_c, name in (("{", "}", "brace"), ("(", ")", "parenthesis")):
         stack = []
         for i, c in enumerate(clean_text):
@@ -1875,6 +1877,8 @@ FILENAME_RUN_RE = re.compile(
 
 
 def find_filename_run_spans(text):
+    """The (start, end) spans of unquoted file names holding a '-' or '(', which would otherwise be read as
+    several tokens."""
     spans = []
     for m in FILENAME_RUN_RE.finditer(text):
         if "-" in m.group(0) or "(" in m.group(0):
@@ -2131,6 +2135,7 @@ def find_call_argument_spans(text, keywords_plus_macros):
 
 
 def _in_any_span(pos, spans):
+    """Whether pos lies in any of the (start, end) spans; the end is outside."""
     return any(s <= pos < e for s, e in spans)
 
 
@@ -2144,6 +2149,8 @@ MOD_AMPLITUDES_RE = re.compile(
 
 
 def find_defined_names(clean_text, keywords=None):
+    """Every name the file itself declares: parameters, tags after a keyword ('keyword $name value'), macros,
+    functions, and the parameters of both. keywords: the known keywords, needed to recognise tags."""
     names = set()
     tokens = list(IDENTIFIER_RE.finditer(clean_text))
     for idx, m in enumerate(tokens):
@@ -2232,6 +2239,8 @@ def find_defined_names(clean_text, keywords=None):
 
 
 def check_keyword_typos(clean_text, keywords, issues):
+    """Warn about each identifier that is not a keyword, a macro, a declared name or an expected argument, with
+    the nearest known name when there is one. Case matters. Skipped when keywords is empty."""
     if not keywords:
         return
     # TOPAS keywords, macro names, and parameter names are all CASE
@@ -3636,6 +3645,8 @@ def skill_macro_texts():
 
 
 def check_file(path, keywords, library_arities, library_bodiless, single_arg_keywords, e_arg_keywords, zero_arg_keywords, extra_text=None):
+    """Run every check on one .inp file. Returns the issues as (kind, line, message), kind 'error' or 'warning',
+    in line order. extra_text: text appended to the file first, as tc.exe does with its second argument."""
     # UTF-8 (an editor, Claude) or the Windows code page (TOPAS GUI, topas_install.write_inp)
     text = topas_install.read_topas_text(path)
     if extra_text:
@@ -3774,6 +3785,7 @@ def parse_cli_entries(argv):
 
 
 def collect_inp_files(paths):
+    """The files to check, sorted: each path given, a folder standing for every .inp below it."""
     files = []
     for p in paths:
         if os.path.isdir(p):
@@ -3787,6 +3799,7 @@ def collect_inp_files(paths):
 
 
 def main():
+    """The command line: check the files and print the issues; exit code 1 if any file has an error."""
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(1)

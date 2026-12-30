@@ -1,18 +1,20 @@
-# toReel_v1.py
-#
-# Will read .xyd files output from a TOPAS v7 or v8 analysis in Reel format
-# If there is a results.txt file present in the folder it will put the Reel metadata at the top of the file
-# If no results.txt then a standard text file is written for other plotting programs
-#
-# Assumes TOPAS writes out X, Y phase information without the background then determines background
-# from ycalc_total - sum_of_phases_ycalc
-#
-# Assumes default heading names in results.txt but these can be changed
-#
-# Multiprocessing implemented
-#
-# JSOE & ABB May 2026
-#
+"""to_Reel_v1.py
+
+Will read .xyd files output from a TOPAS v7 or v8 analysis in Reel format
+If there is a results.txt file present in the folder it will put the Reel metadata at the top of the file
+If no results.txt then a standard text file is written for other plotting programs
+
+Assumes TOPAS writes out X, Y phase information without the background then determines background
+from ycalc_total - sum_of_phases_ycalc
+
+Assumes default heading names in results.txt but these can be changed
+
+Multiprocessing implemented
+
+    python to_Reel_v1.py <directory_of_.xyd_files>
+
+JSOE & ABB May 2026
+"""
 # 10/6/2026
 #   Robust column naming system added (tth, Y_obs, Y_calc, Y_res)
 #   Optional SigmaYobs handling (only used for .xye output, never written elsewhere)
@@ -91,7 +93,7 @@ def strip_output_only_columns(df):
 # Main entry
 # =========================
 def main():
-
+    """Process every .xyd file of the folder given, in parallel, and print a summary."""
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
         print("Usage: python to_Reel_v1.py <directory_of_.xyd_files>")
         return
@@ -135,7 +137,8 @@ def main():
 # Load results (results.txt) containing refined parameters
 # =========================
 def load_results_file():
-
+    """results.txt from the working folder as a DataFrame, or None (with a warning) if it is missing or
+    unreadable."""
     if not os.path.exists(resultsFile):
         print(f"WARNING: {resultsFile} not found. Continuing without metadata.")
         return None
@@ -151,7 +154,7 @@ def load_results_file():
 # Find .xyd files to process
 # =========================
 def find_xyd_files(directory):
-
+    """The paths of the folder's .xyd files."""
     files = []
     for f in os.listdir(directory):
         if f.endswith(input_suffix):
@@ -163,7 +166,8 @@ def find_xyd_files(directory):
 # Process a single .xyd file
 # =========================
 def process_file(filepath, results_df):
-
+    """One .xyd file to a .xyy file beside it, with the metadata of its results.txt row; the .xyd is then
+    deleted if delete_xyd is set. Returns 'done' or 'skipped'."""
     stem = os.path.splitext(os.path.basename(filepath))[0]
 
     base_df, phase_data = parse_xyd(filepath)
@@ -202,7 +206,8 @@ def process_file(filepath, results_df):
 # Parse .xyd file to Rietveld data (base_df) and phase contributions (phase_data)
 # =========================
 def parse_xyd(filepath):
-
+    """Read a .xyd file: (the main table as a DataFrame, {phase name: {'tth', 'Y'}}). The first line names the
+    columns; each phase is a name line, x y rows and an END line."""
     with open(filepath, "r") as f:
         lines = f.readlines()
     phase_data = {}
@@ -274,7 +279,9 @@ def parse_xyd(filepath):
 # Do the background subtraction and optionally write out background subtracted observed data
 # =========================
 def combine_data(stem, base_df, phase_data):
-
+    """Add the phases to the main table on its own 2θ grid (0 where a phase has no point). With
+    correct_background, Background = Y_calc - the phases' sum, and is added to each phase; the
+    background-subtracted data are written if asked for. None if there is no tth column."""
     if "tth" not in base_df.columns:
         print(f"{stem}: missing tth column")
         return None
@@ -362,7 +369,8 @@ def combine_data(stem, base_df, phase_data):
 # Build metadata from results.txt
 # =========================
 def build_metadata(df, stem):
-    
+    """The Reel header lines from the results.txt row whose filename_reel is stem ([] if there is none): the
+    required fields, then every other numeric column except the esds."""
     #use a strict match on filename_reel
     #rows = df[df[filename_reel_col].astype(str).str.contains(stem, na=False)]
     rows = df[df[filename_reel_col].astype(str) == stem]
@@ -381,7 +389,7 @@ def build_metadata(df, stem):
         try:
             float(value)
             return True
-        except:
+        except (TypeError, ValueError):
             return False
 
     def safe_get(col):
@@ -427,7 +435,7 @@ def build_metadata(df, stem):
 # Write the output .xyy file
 # =========================
 def write_output(path, metadata_lines, df):
-
+    """Write the header lines, the column names and the rows to path (without SigmaYobs)."""
     #get rid of the SigmaYobs column before writing
     df = strip_output_only_columns(df)
 

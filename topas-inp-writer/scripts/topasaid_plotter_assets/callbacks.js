@@ -10,6 +10,55 @@ window.dash_clientside.tplot = {
     if (window._rpPaint) { window._rpPaint(); }
     return window.dash_clientside.no_update;
   },
+  // Overlay / waterfall, another pattern shown: only the styles that differ are changed (RietApp's
+  // figure_step), not the whole figure. p: base (the figure sent whole that p.set and p.ann are worked
+  // out from), set {trace: {'line.width': value ...}}, ann (its annotations; null = the base's), top
+  // [the highlighted patterns' traces, the current one's], to lie over the others, lie (the patterns'
+  // traces, the lowest first). What an earlier step
+  // changed goes back to the base's own value first, so a step that never arrived does no harm.
+  step: function (p) {
+    var no = window.dash_clientside.no_update, gd = document.querySelector('#graph .js-plotly-plot');
+    if (!p || !gd || !gd.data || !window.Plotly) { return no; }
+    var get = function (o, path) { return path.split('.').reduce(function (q, k) { return q === undefined || q === null ? undefined : q[k]; }, o); };
+    var st = window._rpStep;
+    if (!st || st.base !== p.base) { st = window._rpStep = {base: p.base, was: {}, ann: gd.layout.annotations || [], annNow: false}; }
+    var want = {}, props = {};
+    Object.keys(st.was).forEach(function (i) { want[i] = Object.assign({}, st.was[i]); });
+    Object.keys(p.set).forEach(function (i) {
+      st.was[i] = st.was[i] || {}; want[i] = want[i] || {};
+      Object.keys(p.set[i]).forEach(function (k) {
+        if (!(k in st.was[i])) { st.was[i][k] = get(gd.data[i], k); }
+        want[i][k] = p.set[i][k];
+      });
+    });
+    var idx = Object.keys(want).filter(function (i) {
+      return Object.keys(want[i]).some(function (k) { return get(gd.data[i], k) !== want[i][k]; });
+    });
+    idx.forEach(function (i) { Object.keys(want[i]).forEach(function (k) { props[k] = 1; }); });
+    var upd = {};
+    Object.keys(props).forEach(function (k) {           // undefined: that trace keeps its value
+      upd[k] = idx.map(function (i) { return want[i][k]; });
+    });
+    gd.data.forEach(function (t) { delete t.zorder; });
+    var lay = (p.ann || st.annNow) ? {annotations: p.ann || st.ann} : null;
+    st.annNow = !!p.ann;
+    if (lay && idx.length) { window.Plotly.update(gd, upd, lay, idx.map(Number)); }
+    else if (lay) { window.Plotly.relayout(gd, lay); }
+    else if (idx.length) { window.Plotly.restyle(gd, upd, idx.map(Number)); }
+    // on top: the curves are moved in the page; zorder says the same to an export or a later redraw
+    var at = {};
+    p.lie.forEach(function (t, n) { at[t] = n; });
+    st.lie = p.lie;
+    p.top.forEach(function (ts, z) { ts.forEach(function (t) { if (gd.data[t]) { gd.data[t].zorder = z + 1; } }); });
+    Array.prototype.forEach.call(gd.querySelectorAll('.scatterlayer'), function (box) {
+      Array.prototype.map.call(box.querySelectorAll('g.trace.scatter'), function (el) {
+        var cd = el.__data__, t = cd && cd[0] && cd[0].trace;
+        return {el: el, i: t ? (t.index in at ? at[t.index] : 1e6 + t.index) : -1};
+      }).sort(function (a, b) { return a.i - b.i; })
+        .forEach(function (x) { x.el.parentNode.appendChild(x.el); });
+    });
+    return no;
+  },
   // Grey out the controls that do nothing in the view drawn (their wrappers: ui.py's _dim).
   dim: function (state) {
     var on = (state && state.on) || {};
@@ -51,7 +100,7 @@ window.dash_clientside.tplot = {
     var m = window._rpMarks || [];
     // measuring: any click with the ruler on (every view); else a plain click in the single view and
     // an Alt-click in overlay, waterfall and surface (a plain click there selects, as in the pattern list)
-    var measure = window._rpRuler || (info.multi ? window._rpAlt : (!window._rpShift && !window._rpMod));
+    var measure = !window._rpLabel && (window._rpRuler || (info.multi ? window._rpAlt : (!window._rpShift && !window._rpMod)));
     if (trig.indexOf('graph.clickData') >= 0 && px(click) !== null && measure) {
       m = (m.length === 1) ? [m[0], px(click)] : [px(click)];
     }
@@ -70,6 +119,8 @@ window.dash_clientside.tplot = {
       text += (text ? '      |      ' : '') + 'click a second point to measure';
     } else if (window._rpRuler) {
       text += (text ? '      |      ' : '') + 'ruler on: click two points to measure';
+    } else if (window._rpLabel) {
+      text += (text ? '      |      ' : '') + 'label on: click a peak to label it';
     }
     return text;
   },
@@ -218,7 +269,7 @@ window.dash_clientside.tplot = {
   // Right-click unticks a pattern (rows.js).
   click: function(click, info) {
     var no = window.dash_clientside.no_update, p = click && click.points && click.points[0];
-    if (!p || !info || !info.multi || window._rpAlt || window._rpRuler || !window._rpPick) { return no; }
+    if (!p || !info || !info.multi || window._rpAlt || window._rpRuler || window._rpLabel || !window._rpPick) { return no; }
     var mode = window._rpShift ? 'shift' : (window._rpMod ? 'ctrl' : 'plain'), k = null;
     if (info.view === 'surface') {
       if (p.curveNumber >= (info.map_n || 1) || !info.rows || typeof p.y !== 'number') { return no; }
@@ -279,17 +330,42 @@ window.dash_clientside.tplot = {
     return [show ? {} : {display: 'none'}, 'rp-rail-btn' + (show ? ' active' : '')];
   },
 
-  // Light / dark: the rail's toggle and Style settings' switch set the Theme setting (the hidden
+  // Light / dark: the icon above the plot and Preset themes' switch set the Theme setting (the hidden
   // 'theme' box: light | dark, saved, and drawn by the figure) and keep each other in step;
   // theme_page follows it with Bootstrap's colour mode on the page.
   theme_sync: function(_n, sw, theme) {
     var trig = window.dash_clientside.callback_context.triggered_id;
-    var dark = trig === 'rail_theme' ? theme !== 'dark' : !!sw;
+    var dark = trig === 'tool_theme' ? theme !== 'dark' : !!sw;
     return [dark ? 'dark' : 'light', dark];
   },
   theme_page: function(theme) {
     document.documentElement.setAttribute('data-bs-theme', theme === 'dark' ? 'dark' : 'light');
     return window.dash_clientside.no_update;
+  },
+
+  // The icons above the plot (Page.plot_tools): a click switches the setting its panel control holds.
+  tools: function(_a, _b, _c, autoY, show, mode) {
+    var trig = window.dash_clientside.callback_context.triggered_id, no = window.dash_clientside.no_update;
+    show = show || [];
+    return [trig === 'tool_auto_y' ? !(autoY === true || (Array.isArray(autoY) && autoY.length > 0)) : no,
+            trig === 'tool_bkg' ? (show.indexOf('bkg') >= 0 ? show.filter(function (v) { return v !== 'bkg'; })
+                                                            : show.concat('bkg')) : no,
+            trig === 'tool_sub' ? (mode === 'subtract' ? 'include' : 'subtract') : no];
+  },
+  // ... and follows it, however it was changed: blue when on, faint where it does nothing.
+  tools_mark: function(autoY, show, mode, phases, theme, state) {
+    var on = (state && state.on) || {}, sub = mode === 'subtract';
+    var cls = function (lit, works) { return 'rp-ruler' + (lit ? ' active' : '') + (works === false ? ' rp-off' : ''); };
+    return [cls(autoY === true || (Array.isArray(autoY) && autoY.length > 0), on.auto_y),
+            cls((show || []).indexOf('bkg') >= 0, on.show !== false && !sub), cls(sub, on.bkg),
+            cls(!!phases && phases !== 'none', on.ph_mode), cls(theme === 'dark')];
+  },
+  // The Phases as icon: the drop-down's next choice, from the current one; the readout line names it.
+  phases_next: function(_n, mode, options) {
+    var vals = options.map(function (o) { return o.value; }), i = (vals.indexOf(mode) + 1) % vals.length;
+    var r = document.getElementById('cursor_readout');
+    if (r) { r.textContent = 'phases as: ' + options[i].label; }
+    return vals[i];
   },
 
   // The Model drop-down's hover text: the model note (how many files, from where).
@@ -298,10 +374,10 @@ window.dash_clientside.tplot = {
   // The top bar's 'Models:' (or 'File:' when one file is open: no Model drop-down).
   nav_label: function(style) { return (style || {}).display === 'none' ? 'File:' : 'Models:'; },
 
-  // Display: the AsLS boxes grey out when the background model is rolling (they do nothing then).
+  // Manipulate pattern: the AsLS boxes grey out when the background model is rolling (they do nothing then).
   asls_dim: function(est) { return est === 'rolling' ? 'rp-off' : ''; },
 
-  // Style settings' pull-down headings: a dot on each group with a setting that is not the preset's
+  // Display and style' pull-down headings: a dot on each group with a setting that is not the preset's
   // (or, for those no preset has, the default).
   fold_dots: function() {
     var a = Array.prototype.slice.call(arguments), base = a.pop(), ps = base.presets[a.pop()] || {}, i = 0;
@@ -361,7 +437,13 @@ window.dash_clientside.tplot = {
     var out = {token: req.token, name: req.name, error: null};
     try {
       var gd = document.querySelector('#graph .js-plotly-plot');
-      var src = req.fig || gd, L = req.fig ? req.fig.layout : gd.layout;
+      var src = req.fig || gd, L = req.fig ? req.fig.layout : gd.layout, st = window._rpStep;
+      if (!req.fig && st && st.lie && window._rpInfo && window._rpInfo.base === st.base) {
+        // after a step the curves lie in another order than gd.data has them
+        var at = {}; st.lie.forEach(function (t, n) { at[t] = n; });
+        var ix = gd.data.map(function (_, t) { return t; }).sort(function (a, b) { return (a in at ? at[a] : 1e6 + a) - (b in at ? at[b] : 1e6 + b); });
+        src = {data: ix.map(function (t) { return gd.data[t]; }), layout: gd.layout};
+      }
       var u = await Plotly.toImage(src, {format: req.fmt, width: L.width, height: L.height, scale: req.scale});
       var r = await (await fetch('_tplot/img/' + req.token + '/0', {method: 'POST', body: u})).json();
       out.error = r.error || null;

@@ -1,4 +1,5 @@
-"""RietApp's Settings panel (a mixin of topasaid_plotter.RietApp): download a ready-made search-match
+"""RietApp's Settings panel (a mixin of topasaid_plotter.RietApp): the buttons that save the
+settings (their callbacks are in topasaid_plotter_save.py), and download a ready-made search-match
 database in a pop-up and make it the default library. The download itself is get_database.py.
 
 State: self.db_list (the databases on offer, read when the pop-up opens), self.db_job (the running
@@ -19,11 +20,15 @@ LATER = "not available yet"
 
 
 class Database:
+    """The library download part of RietApp: the Settings panel, its pop-up and the download job (get_database).
+    State: db_list (the databases on offer), db_job (the download going on), db_end (its answer)."""
     db_list, db_job, db_end = (), None, None
 
     # ---- the panel and the pop-up -----------------------------------------------------------------
     def settings_section(self):
+        """The Settings panel: save the settings, and Download database…."""
         return _section([
+            self.save_settings_group(),
             _sub("Search-match database"),
             _note("A ready-made library of structures from the Crystallography Open Database, for Search match."),
             _bar(_btn("Download database…", "db_open", primary=True)),
@@ -50,6 +55,7 @@ class Database:
                 dbc.ModalFooter([_btn("Download", "db_get", primary=True, disabled=True), _btn("Close", "db_close")])])])
 
     def db_options(self):
+        """The pop-up's choices: each database with its size; those not out yet cannot be picked."""
         out = []
         for d in self.db_list:
             n = f"{d['entries']:,} entries, " if isinstance(d.get("entries"), int) else ""
@@ -60,6 +66,8 @@ class Database:
 
     # ---- callbacks --------------------------------------------------------------------------------
     def database_callbacks(self):
+        """The pop-up: open it, browse for a folder, start the download, show its progress, and close or
+        cancel."""
         app = self.app
         hide = {"display": "none"}
 

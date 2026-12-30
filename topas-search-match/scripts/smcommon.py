@@ -268,6 +268,7 @@ def file_stem(entry_id: str, formula: str | None, z: float | None = None) -> str
 
 
 def sha256_bytes(b: bytes) -> str:
+    """The SHA-256 of b, as hex."""
     return hashlib.sha256(b).hexdigest()
 
 
@@ -275,10 +276,12 @@ def sha256_bytes(b: bytes) -> str:
 # tc.exe
 # --------------------------------------------------------------------------
 class TcResult:
+    """What a TOPAS run gave: ok, the .out file's path, the text it printed, and error (a message)."""
     def __init__(self, ok, out_path, stdout, error=None):
         self.ok, self.out_path, self.stdout, self.error = ok, out_path, stdout, error
 
     def tail(self, n=6):
+        """The last n lines TOPAS printed, on one line."""
         return " | ".join((self.stdout or "").strip().splitlines()[-n:])
 
 
@@ -466,6 +469,7 @@ def tchz_fwhm(tth_deg, t: dict):
 
 
 def d_to_tth(d, lam):
+    """2theta in degrees for spacings d at wavelength lam; NaN where there is no reflection."""
     import numpy as np
     s = lam / (2 * np.asarray(d, dtype=float))
     with np.errstate(invalid="ignore"):

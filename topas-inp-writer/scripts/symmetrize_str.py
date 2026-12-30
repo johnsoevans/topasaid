@@ -346,6 +346,7 @@ def free_param_sigil_fix(scope, keyword, site, form, refineall, text, offsets, c
 
 def make_item(scope, name, line_no, status, reason, old_text=None, new_text=None,
               start_col=None, end_col=None, site=None):
+    """One finding as a dict: what it is about, where, 'ok', 'fix' or 'skip', why, and the text to replace."""
     item = {
         "scope": scope,       # "cell" | "site"
         "name": name,         # keyword name, e.g. "x", "b", "u12"
@@ -977,6 +978,7 @@ def analyze_selection(path, line_start, line_end, refineall=False):
 
 
 def format_text(result):
+    """analyze_selection's result as a readable report."""
     if "error" in result:
         return f"ERROR: {result['error']}"
     lines = []
@@ -1040,6 +1042,8 @@ def apply_fixes(path, items):
 
 
 def main():
+    """The command line: report what the space group requires of the cell and sites; --write also applies the
+    fixes to a new file. Exit code 1 on an error."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("--lines",

@@ -8,6 +8,7 @@ Here: the side panel (trends_section), its callbacks (register_trends) and the f
 """
 import math
 import os
+import re
 
 import numpy as np
 import plotly.graph_objects as go
@@ -17,7 +18,8 @@ from plotly.colors import qualitative
 from plotly.subplots import make_subplots
 
 from topasaid_plotter_figure import PHASE_COLORS, TREND_MAX, MultiFigureBuilder, is_on, name_number
-from topasaid_plotter_ui import _dim, _note, _tick, _tip
+from read_riet import FIT_EXT
+from topasaid_plotter_ui import _dim, _fold, _tick, _tip
 
 # ---- what can be plotted ----------------------------------------------------------------------
 # .riet values: key -> (label, unit, where); where 'pat' = the pattern's own value, else a phase's
@@ -38,6 +40,7 @@ ORDER_LABEL = {"riet": "data set order", "file": "row order"}
 
 
 def riet_label(key):
+    """The label of a .riet value, with its unit."""
     lab, unit, _w = RIET_VALUES.get(key, (key, "", "pat"))
     return f"{lab} ({unit})" if unit else lab
 
@@ -200,6 +203,22 @@ def uses_phases(st):
 
 
 # ---- the figure -------------------------------------------------------------------------------
+# an NMF run's columns (nmf_results.txt): a pattern of names -> their axis title
+NMF_TITLES = [(r"C\d+_pc", "Fraction (%)"), (r"C\d+_w", "Net intensity"), (r"Rp(_k\d+)?", "Rp (%)"),
+              (r"error_pc", "Error (%)"), (r"singular_value", "Singular value"), (r"dominant", "Dominant component")]
+
+
+def axis_title(names, room, nmf=False):
+    """The title of an axis with these values. The legend names each line, so where they are of one kind (nmf: an
+    NMF run's columns) it says that, and a list longer than room (characters) is cut to 'first … last'."""
+    if nmf and names:
+        kind = next((t for pat, t in NMF_TITLES if all(re.fullmatch(pat, n) for n in names)), None)
+        if kind:
+            return kind
+    text = ", ".join(names)
+    return f"{names[0]} … {names[-1]}" if len(names) > 2 and len(text) > room else text
+
+
 class TrendsFigure(MultiFigureBuilder):
     """The grid: plot i at row (i-1)//cols + 1, column (i-1)%cols + 1 (cols = tr_cols). items: the ticked .riet patterns
     [{'pat', 'label', 'current', 'path'}] in list order; table: the ResultsTable (file source)."""
@@ -267,6 +286,8 @@ class TrendsFigure(MultiFigureBuilder):
         return [(name, v, e) for name, (v, e) in series.items()]
 
     def hover_names(self):
+        """Each point's name in the hover: the results file's first text column (else 'row n'), or the patterns'
+        labels."""
         if self.src == "file":
             t = self.table
             if not t:                               # no results file yet (TOPAS has not written it)
@@ -287,6 +308,7 @@ class TrendsFigure(MultiFigureBuilder):
         return [next((stems[t.text[c][j]] for c in texts if t.text[c][j] in stems), "") for j in range(t.n)]
 
     def current_index(self):
+        """The point of the pattern shown (in a results file: the row that names its file), or None."""
         cur = next((j for j, it in enumerate(self.items) if it.get("current")), None)
         if self.src == "riet" or cur is None or not self.table:
             return cur
@@ -297,6 +319,7 @@ class TrendsFigure(MultiFigureBuilder):
         return None
 
     def build(self):
+        """The grid of trend plots (tr_n plots in tr_cols columns), as a Plotly figure."""
         st = self.st
         self.pcol = self.phase_colors()
         n_plots = max(1, min(int(st.get("tr_n") or 4), TREND_MAX))
@@ -318,6 +341,9 @@ class TrendsFigure(MultiFigureBuilder):
                   tickfont=self.font, linecolor=self.c_frame, linewidth=self.axw, tickwidth=self.axw,
                   tickcolor=self.c_frame)
         nothing = self.src == "file" and not self.table
+        nmf = self.src == "file" and not nothing and {"dominant", "Rp", "C1_pc"} <= set(self.table.cols)
+        # characters that fit along a plot's height (each row half the Size's; a character ~0.55 of its size)
+        room = 0.75 * self.H * max(rows, 2) / 2 / rows / (0.55 * float(self.tfont.get("size") or 14))
         for i, p in enumerate(plots):
             r, c = i // cols + 1, i % cols + 1
             sub = fig.get_subplot(r, c)
@@ -361,8 +387,7 @@ class TrendsFigure(MultiFigureBuilder):
                         drew = True
                     titles[right].append(riet_label(key) if self.src == "riet" else key)
             for right in (False, True):
-                if p["norm"] and titles[right]:
-                    titles[right] = [", ".join(titles[right]) + " ÷ first"]
+                titles[right] = axis_title(titles[right], room, nmf) + (" ÷ first" if p["norm"] and titles[right] else "")
             if cur is not None and len(xs) > cur and np.isfinite(xs[cur]):
                 self.shapes.append(dict(type="line", xref=xref, yref=f"{yref} domain", x0=xs[cur], x1=xs[cur],
                                         y0=0, y1=1, line=dict(color=self.ink, width=max(self.lw * 0.8, 0.8),
@@ -373,9 +398,9 @@ class TrendsFigure(MultiFigureBuilder):
             if not drew:
                 self.annotations.append(dict(xref=f"{xref} domain", yref=f"{yref} domain", x=0.5, y=0.5,
                                              showarrow=False, text="nothing to plot", font=self.font))
-            fig.update_yaxes(title=dict(text=", ".join(titles[False]), font=self.tfont), row=r, col=c,
+            fig.update_yaxes(title=dict(text=titles[False], font=self.tfont), row=r, col=c,
                              secondary_y=False, **ax)
-            fig.update_yaxes(title=dict(text=", ".join(titles[True]), font=self.tfont), row=r, col=c,
+            fig.update_yaxes(title=dict(text=titles[True], font=self.tfont), row=r, col=c,
                              secondary_y=True, visible=bool(titles[True]), tickmode="auto",
                              **dict(ax, mirror=False))
             bottom = i + cols >= n_plots
@@ -386,7 +411,7 @@ class TrendsFigure(MultiFigureBuilder):
                 fig.update_xaxes(tickvals=list(xs), ticktext=[str(int(v)) for v in xs], row=r, col=c)
         self.n_lanes = 0
         self.colors = [None] * len(self.items)
-        self.H = self.H * max(rows, 2) / 2         # each row half the Style height, as in 2 x 2
+        self.H = self.H * max(rows, 2) / 2         # each row half the Size's height, as in 2 x 2
         self.add_title()
         self._layout(True)
         if st.get("legend_pos", "top-right") in ("top-right", "top-left"):     # inside would cover a plot
@@ -420,6 +445,7 @@ def build_trends_figure(items, st, ds, thin=True, n_listed=None):
 
 # ---- side panel ---------------------------------------------------------------------------------
 def _opts(pairs):
+    """Drop-down options from (value, label) pairs."""
     return [{"label": l, "value": v} for v, l in pairs]
 
 
@@ -435,9 +461,9 @@ def trends_section(st):
             [html.Span(label, style={"display": "inline-block", "width": "24px", "flex": "none"}),
              html.Div(comp, style={"flex": "1", "minWidth": 0})],
             style={"display": "flex", "alignItems": "center", "margin": "2px 0"})
-        rows.append(html.Div(id=f"tr_row_{i}", style={"margin": "6px 0 2px", "display": "block" if i <= 4 else "none"},
+        rows.append(html.Div(id=f"tr_row_{i}", style={"margin": "10px 0 2px", "display": "block" if i <= 4 else "none"},
                              children=[
-            html.Div([html.B(f"Plot {i}"),
+            html.Div([html.Span(f"Plot {i}"),
                       html.Span(_tick(f"tr_norm_{i}", "÷ first", st.get(f"tr_norm_{i}")), id=f"tr_norm_box_{i}",
                                 style={"marginLeft": "auto"}),
                       html.Span(_tick(f"tr_esd_{i}", "esds", st.get(f"tr_esd_{i}")), id=f"tr_esd_box_{i}",
@@ -451,8 +477,6 @@ def trends_section(st):
             line("y2", dd("y2", "right axis (optional)", True))]))
     return html.Div(children=[_dim(
         "tr",
-            _note("Pick Trends in the top bar. Each plot draws its y1 (left axis) and y2 (right axis, "
-                  "dashed) values against X. Click a point to make its file the Model shown."),
             html.Div(_tick("tr_common", "common x axis (set by plot 1)", st.get("tr_common")), id="tr_common_box"),
             _tip("tr_common_box", "Every plot uses plot 1's X, and zooming x in one zooms them all."),
             html.Div(_tick("tr_file_on", "plot from a file (e.g. results.txt)", st.get("tr_file_on")), id="tr_file_on_box"),
@@ -464,6 +488,7 @@ def trends_section(st):
                                           placeholder="blank: results.txt beside the .inp"),
                                 dbc.Button("Browse…", id="tr_browse", size="sm", color="secondary", outline=True)],
                                size="sm", className="rp-ig")]),
+            _fold("tr_plots", "Plots", [
             html.Div([dbc.InputGroup([dbc.InputGroupText("plots"),
                                       dbc.Input(id="tr_n", type="number", min=1, max=TREND_MAX, step=1,
                                                 value=st.get("tr_n") or 4, debounce=True, size="sm")],
@@ -474,7 +499,7 @@ def trends_section(st):
                                      size="sm", className="rp-ig", style={"width": "124px"})],
                      id="tr_grid", className="rp-bar"),
             _tip("tr_grid", f"Up to {TREND_MAX} plots, 1-6 per row."),
-            *rows)])
+            *rows]))])
 
 
 def register_trends(rapp, ask_open_paths):
@@ -503,7 +528,9 @@ def register_trends(rapp, ask_open_paths):
         src = source_of(st, len(items))
         table, status = None, ""
         if src == "riet":
-            status = f"From the {len(items)} .riet files listed under Multiple patterns (ticked ones)"
+            status = f"From the {len(items)} files listed under Multiple patterns (ticked ones)"
+            if items and not any(it["path"].lower().endswith(FIT_EXT) for it in items):
+                status += ". None is a Rietveld fit, so there are no refined values to plot"
         else:
             f = results_path(st, rapp.ds, [it["path"] for it in items])
             table = read_table(f)
@@ -529,7 +556,7 @@ def register_trends(rapp, ask_open_paths):
                          for v, k in zip((p["x"], p["y1"], p["y2"]), ids[i])]
             res += [_opts(xo), x, on and i > 0, _opts(yo), y1, _opts(yo), y2]
         n = max(1, min(int(n or 4), TREND_MAX))
-        res += [{"margin": "6px 0 2px", "display": "block" if i < n else "none"} for i in range(TREND_MAX)]
+        res += [{"margin": "10px 0 2px", "display": "block" if i < n else "none"} for i in range(TREND_MAX)]
         # the status line only in Trends, or when a results file is being set up (it says what was read)
         tree = getattr(rapp, "nmf", None) and rapp.nmf.clusters.tree_on()       # (the clusters' tree is drawn instead)
         quiet = (view != "trends" or tree) and ctx.triggered_id not in ("tr_file", "tr_file_on")

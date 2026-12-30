@@ -143,6 +143,7 @@ Z_MATRIX_KW_RE = re.compile(r"\bz_matrix\b")
 
 
 def line_of(text, pos):
+    """The 1-indexed line that offset pos of text is on."""
     return text.count("\n", 0, pos) + 1
 
 
@@ -174,10 +175,12 @@ def find_z_matrix_spans(text):
 
 
 def _in_any_span(pos, spans):
+    """Whether pos lies in any of the (start, end) spans; the end is outside."""
     return any(s <= pos < e for s, e in spans)
 
 
 class Node:
+    """One parameter or equation of the file; refs: the node_ids of what its equation uses."""
     def __init__(self, node_id, display, kind, line, expr=None, fixed=False, scoped=False):
         self.node_id = node_id       # unique key, e.g. "b1#3" for the 3rd 'local b1'
         self.display = display       # human label, e.g. "b1" or "beq (site D1)"
@@ -507,6 +510,8 @@ def resolve_reference(display_name, by_display_name, ref_line):
 
 
 def build_graph(inp_file, run_number=0):
+    """Find every parameter and equation in the expanded file and link them. Returns ({node_id: Node}, the
+    macro-expansion warnings, the expanded text without comments and strings)."""
     expanded, warnings = expand_file(inp_file, run_number=run_number)
     clean = cis.strip_comments_and_strings(expanded)
 
@@ -569,6 +574,7 @@ def relabel_autonamed(all_nodes, clean_text):
 
 
 def render_dependent_tree(all_nodes, out, max_depth=25):
+    """Append to out, as text, each equation with what it depends on below it."""
     dependents = sorted(
         (n for n in all_nodes.values() if n.kind == "dependent"),
         key=lambda nd: (nd.line, nd.display),
@@ -585,6 +591,7 @@ def render_dependent_tree(all_nodes, out, max_depth=25):
 
 
 def render_independent_tree(all_nodes, out, max_depth=25):
+    """Append to out, as text, each independent parameter with the equations that use it below it."""
     # reverse edges: independent/fixed node -> dependents that reference it
     reverse = {}
     for node in all_nodes.values():
@@ -607,11 +614,13 @@ def render_independent_tree(all_nodes, out, max_depth=25):
 
 
 def _format_root(node):
+    """A top-level line of the text trees: name, tag and line number."""
     tag = _tag(node)
     return f"{node.display}{tag}  (line {node.line})"
 
 
 def _tag(node):
+    """What a node is, in brackets (refined, fixed, dependent), with an equation's text."""
     if node.kind == "independent":
         return " [independent, refined]" if not node.fixed else " [fixed]"
     if node.kind == "fixed_constant":
@@ -695,6 +704,7 @@ def _tag_kind(node):
 
 
 def _node_json(node):
+    """A node as the page's scripts take it, no children yet."""
     return {
         "display": node.display,
         "tag": _tag_kind(node),
@@ -763,6 +773,7 @@ def _children_json(node, all_nodes, visited, depth, max_depth, rendered):
 
 
 def build_dependent_tree_json(all_nodes, max_depth=25):
+    """render_dependent_tree's tree as nested dicts for the page."""
     dependents = sorted(
         (n for n in all_nodes.values() if n.kind == "dependent"),
         key=lambda nd: (nd.line, nd.display),
@@ -808,6 +819,7 @@ def _dependents_json(node, all_nodes, reverse, visited, depth, max_depth, render
 
 
 def build_independent_tree_json(all_nodes, max_depth=25):
+    """render_independent_tree's tree as nested dicts for the page."""
     reverse = {}
     for node in all_nodes.values():
         for ref_id in node.refs:
@@ -1056,6 +1068,8 @@ document.getElementById('search').addEventListener('input', (e) => {{
 
 
 def build_html(all_nodes, inp_file, clean, max_depth=25):
+    """The self-contained page with both trees and the counts; a parameter made afresh in a for loop counts once
+    each time round."""
     tree1 = build_dependent_tree_json(all_nodes, max_depth=max_depth)
     tree2 = build_independent_tree_json(all_nodes, max_depth=max_depth)
     ndependent = sum(1 for n in all_nodes.values() if n.kind == "dependent")
@@ -1097,6 +1111,7 @@ def build_html(all_nodes, inp_file, clean, max_depth=25):
 
 
 def main():
+    """The command line: print the trees, or write them as text or (for a .html name) as a page."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("inp_file")
     parser.add_argument("-o", "--output", help="write the report to this file instead of stdout")

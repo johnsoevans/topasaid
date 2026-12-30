@@ -49,6 +49,8 @@ PLOT_PATTERN_CALL = re.compile(r'(' + PLOT_MACRO + r'Pattern)\(\s*"([^"]*)"\s*\)
 # Template
 # ==========================================================================
 class Template:
+    """The verification template: its text split at the placeholder str, and the names in that block to rename
+    for each phase."""
     def __init__(self, path: Path = sm.TEMPLATE):
         if not path.exists():
             raise SystemExit(f"No verification template at {path}. Make it once with /topasaid-build "
@@ -80,6 +82,7 @@ class Template:
 
     @staticmethod
     def _declared(lines):
+        """The parameter names declared in lines, to be made different for each phase."""
         names = set()
         for ln in lines:
             code = ln.split("'")[0]
@@ -99,6 +102,7 @@ class Template:
         return names
 
     def _adp(self):
+        """How the template treats ADPs: ('fixed', None) or ('shared', the parameter's name)."""
         m = re.search(r"'[ \t]*ADP:[ \t]*(fixed|shared)[ \t]*([A-Za-z_]\w*)?", self.text)
         if m:
             return m.group(1), (m.group(2) if m.group(1) == "shared" else None)
@@ -109,6 +113,7 @@ class Template:
         return "fixed", None
 
     def phase_lines(self, suffix: str, riet: str) -> list[str]:
+        """The placeholder's lines for one phase: names given _suffix, the plot macro writing to riet."""
         out = []
         for ln in self.kept:
             parts = re.split(r'("[^"]*")', ln)
@@ -190,6 +195,7 @@ def apply_values(block, vals):
 
 
 def first_reflection_tth(conn, eids, lam):
+    """The lowest 2theta at which any of the entries has a reflection, or None."""
     import library as L
     ds = [ref["d"].max() for e in eids if (ref := L.entry_reflections(conn, e)) is not None]
     dmax = float(max(ds)) if ds else None
@@ -249,6 +255,7 @@ def str_blocks(text):
 
 
 def keep_phases(stems):
+    """A transform (text to text) that removes every str block but those named."""
     stems = set(stems)
     def tf(text):
         for name, s, e in reversed(str_blocks(text)):
@@ -295,6 +302,7 @@ def trial_form(stem, cell_range):
 
 
 def append_phase(block):
+    """A transform that adds a str block after the last one."""
     def tf(text):
         blocks = str_blocks(text)
         at = blocks[-1][2] if blocks else len(text)
@@ -303,6 +311,7 @@ def append_phase(block):
 
 
 def compose(*fs):
+    """One transform that applies fs in turn."""
     def tf(text):
         for f in fs:
             text = f(text)
@@ -311,6 +320,7 @@ def compose(*fs):
 
 
 def set_scales(text, scales: dict):
+    """text with the refined scales of the phases in scales ({name: value}) set."""
     for name, s, e in reversed(str_blocks(text)):
         if name in scales:
             blk = re.sub(r"(\bscale\s+@\s*)[-\d.eE+]+", lambda m: f"{m.group(1)}{scales[name]:.6g}", text[s:e])

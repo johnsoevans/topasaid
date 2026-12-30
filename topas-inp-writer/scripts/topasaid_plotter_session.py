@@ -33,7 +33,7 @@ from dash import ClientsideFunction, html, Input, no_update, Output, State
 from plot_library import is_tick_file, lib_specs, LibPhase
 from topasaid_plotter_data import model_entries
 from topasaid_plotter_figure import DEFAULTS, is_on
-from topasaid_plotter_ui import (_bar, _btn, _check, _dialog, _sub, _tip, ask_open_paths, PANEL_KEYS)
+from topasaid_plotter_ui import (_bar, _btn, _check, _dialog, _fold, _sub, _tip, ask_open_paths, PANEL_KEYS)
 
 SESSION_FORMAT = 1
 SESSION_JSON = "session.json"
@@ -53,6 +53,7 @@ def is_session(path):
 
 
 def _norm(p):
+    """path as an absolute path to compare (normcase)."""
     return os.path.normcase(os.path.abspath(p))
 
 
@@ -85,6 +86,7 @@ class _Packer:
         return rel
 
     def rel(self, path):
+        """The zip path of a file already added, or None."""
         return self.files.get(_norm(path)) if path else None
 
 
@@ -106,11 +108,11 @@ def write_stick_file(lp, path):
 
 
 class Session:
+    """The sessions part of RietApp: write_session makes the zip, open_session restores one."""
     # ---- the panels' groups --------------------------------------------------------------------
     def session_section(self):
         """Save / Export's Session group."""
-        return html.Div([
-            _sub("Session"),
+        return _fold("save_session", "Session", [
             _bar(_btn("Save session…", "session_save"),
                  html.Div(_check("session_sticks", "include the library entries as sticks", True),
                           id="session_sticks_box")),
@@ -203,6 +205,7 @@ class Session:
                       "scale": {key_rel(k): v for k, v in m["scale"].items() if key_rel(k)},
                       "color": {key_rel(k): v for k, v in m["color"].items() if key_rel(k)},
                       "manip": {key_rel(k): v for k, v in self.manip.items() if key_rel(k)}},
+            "labels": [dict(lb, key=key_rel(lb["key"])) for lb in self.labels if key_rel(lb["key"])],
             "scores": {sp(k): v for k, v in self.lib_scores.items()},
             "alts": [sp(k) for k in self.lib_alts],
             "lib_sticks": stick_files, "panel": panel,
@@ -226,6 +229,7 @@ class Session:
 
     @staticmethod
     def plotter_version():
+        """The first line of the skill's version.txt, or ''."""
         try:
             with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "version.txt"),
                       encoding="utf-8") as fh:
@@ -308,6 +312,7 @@ class Session:
         bad = [os.path.basename(p) for p in paths if not os.path.isfile(p)]
         self.picked.update(models=model_entries(paths) or None, folder=None, cleared=False, gone=set(),
                            waiting=False)
+        self.drop_job()
         self.mp_reset()
         self.mp_cache.clear()
         self.ds.open(shown)
@@ -318,6 +323,7 @@ class Session:
         m["color"].update({key_ab(x): v for x, v in (mm.get("color") or {}).items()})
         self.manip.update({key_ab(x): v for x, v in (mm.get("manip") or {}).items()})
         self.mn_geo = (s.get("mn_geom") or "bb", float(s.get("mn_radius") or 217.5))
+        self.lb_restore([dict(lb, key=key_ab(lb.get("key"))) for lb in session.get("labels") or []])
         if getattr(self, "nmf", None):                          # the NMF run (in development)
             self.nmf.session_in(session.get("nmf"), ab, key_ab)
         self.lib_mem.update(on=set(s["lib_on"]), scale=dict(s["lib_scale"]),      # in place: the callbacks
@@ -331,6 +337,7 @@ class Session:
         self.st.update(s)
         self.last_dir = os.path.dirname(os.path.abspath(zpath))
         panel = session.get("panel")
+        panel = "display" if panel in ("style", "phases") else panel     # panels now part of Display and style
         self.start["panel"] = panel if panel in PANEL_KEYS else None
         if fell:
             notes.append(f"{len(fell)} library entr{'y' if len(fell) == 1 else 'ies'} not in this library, "
@@ -344,6 +351,7 @@ class Session:
 
     # ---- callbacks ------------------------------------------------------------------------------
     def session_callbacks(self):
+        """The Save session… and Open session… buttons, and the page's reload after one is opened."""
         app = self.app
 
         @app.callback(Output("export_status", "children", allow_duplicate=True),
@@ -380,6 +388,7 @@ class Session:
                 return f"No file dialog here ({e}); paste the zip's path in the box under Open…", no_update
             if not got:
                 return no_update, no_update
+            self.remember_dir(got[0], keep=True)
             return self.open_session_now(got[0])
 
         app.clientside_callback(ClientsideFunction("tplot", "reload_page"),

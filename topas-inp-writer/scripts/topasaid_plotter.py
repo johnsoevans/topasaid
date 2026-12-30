@@ -46,13 +46,14 @@ except ImportError as _e:
 
 from read_riet import FIT_EXT, fnum
 from topasaid_plotter_figure import (axis_to_y, build_figure, cell_text, colors_text, DEFAULTS,
-                                     export_settings, FigureBuilder, file_title, fmt_esd, is_on, lib_colors,
+                                     export_settings, figure_parts, FigureBuilder, file_title, fmt_esd, is_on, lib_colors,
                                      MM2PX, MP_SOFT_CAP,
                                      MultiFigureBuilder, name_number, parse_colors, phase_color_map, PRESETS,
-                                     setting, with_title)
+                                     setting, style_step, with_title)
 from topasaid_plotter_export import export_figure, find_browser
 from topasaid_plotter_trends import build_trends_figure, register_trends, results_path, source_of
-from plot_library import lib_dir_of, LIB_ENV, lib_specs, load_lib_file, PEAKS_SUFFIX, STICK_EXTS
+from plot_library import (last_folder, lib_dir_of, LIB_ENV, lib_specs, load_lib_file, PEAKS_SUFFIX, save_last_folder,
+                          STICK_EXTS)
 from topasaid_plotter_data import (choose_input, Dataset, extend_models, find_models, folder_files,
                                    load_settings, model_entries, parse_set)
 from topasaid_plotter_ui import (_swatch, active_in, ask_open_paths, ASSETS, COLOUR_KEYS, colour_pair, CONTROLS,
@@ -65,6 +66,7 @@ from topasaid_plotter_searchmatch import SearchMatch
 from topasaid_plotter_save import SaveExport
 from topasaid_plotter_session import is_session, Session
 from topasaid_plotter_database import Database
+from topasaid_plotter_labels import Labels
 # not used here: imported so tests can keep calling them as topasaid_plotter.<name>
 from read_riet import find_outputs, Pattern, riet_header  # noqa: F401
 from plot_library import (_composition, conditions_text, lib_catalog, lib_current, LIB_MIN_FRAC, lib_shown,
@@ -73,10 +75,10 @@ from topasaid_plotter_data import DATA_EXTS, MAX_MODELS, riet_files, save_settin
 from topasaid_plotter_ui import manual_text  # noqa: F401
 
 
-class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session, Database):
+class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session, Database, Labels):
     """The live plot: the side panels of controls and the figure, for one Dataset (which a Model
-    switch or an Open replaces in place). The mixins hold the page (layout, Open / import, Display,
-    Phases and Style panels), the Manipulate, Multiple patterns, Search match / Peak search / Rietveld set up,
+    switch or an Open replaces in place). The mixins hold the page (layout, Open / import, Display
+    and settings and Phases panels), the Manipulate, Multiple patterns, Search match / Peak search / Rietveld set up,
     Save / export and session parts; this class the state, files, models and figure. Callbacks run
     one at a time (self.lock), except those that wait for a file dialog or a PDF render."""
 
@@ -141,10 +143,23 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         # box zoom picked rows (restored when the zoom is undone)
         self.surface = {"rows": [], "y": [], "axis": "yaxis", "map_n": 1, "before": None}
         self.sent_sig = None                        # draw_sig of the last drawing sent to the page
+        # overlay / waterfall: the last figure sent whole (figure_step): its id, the settings it was drawn
+        # with (step_key), its parts (figure_parts) and the order of its patterns' traces
+        self.base, self.base_n = None, 0
+        self.mp_order, self.mp_raised, self.mp_lie = [], [[], []], []
         self.mp_cols = {}                           # item key -> colour in the last drawing (its rows' boxes)
         self.preloading = None                      # the thread reading the listed files ahead (preload)
         self.fit_wait = []                          # fits Run in Claude will write (await_fit)
         self.view_s = None                          # the settings last drawn, for a view in a new tab
+        self.view_ver = None                        # ... the data's version then
+        self.page_n = 0                             # ... the loads of the plotter's page
+        self.view_n = 0                             # ... up at each update: such a tab asks for it (viewrev)
+        # labels put on the plot (topasaid_plotter_labels.py): the labels; what a new one looks like (as the last
+        # one set); the drawing on screen they are clicked on; the rows the page has
+        self.labels, self.lb_count = [], 0
+        self.lb_new = {"color": None, "align": "center", "rot": False}
+        self.lb_view, self.lb_sent = None, None
+        self.tab_file = None                        # ... the results file a Trends tab shows
         self.exports = {}                           # export jobs the page renders (export_routes)
         # Clusters and NMF (in development, not released): the panel and hooks exist only when
         # topasaid_plotter_nmf.py is here and switched on (topasaid_plotter_ui.nmf_on); else None
@@ -187,6 +202,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         self.multi_callbacks()
         self.library_callbacks()
         self.peaks_callbacks()
+        self.labels_callbacks()
         self.powder_callbacks()
         self.scoring_callbacks()
         self.save_callbacks()
@@ -200,6 +216,8 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             self.nmf.callbacks()
 
     def run(self, port, open_browser, idle_exit=IDLE_EXIT_MIN, url_file=None):
+        """Start the server at port, with the idle-exit watch, the warm-up and the browser window; url_file: a
+        file the URL is written to. Returns when the server stops."""
         url = f"http://127.0.0.1:{port}/"
         if url_file:                                # for a caller that started us in the background
             with open(url_file, "w", encoding="utf-8") as f:
@@ -271,16 +289,21 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         return (find_models(ds.riet) if ds.riet else []), False
 
     def open_home(self):
-        """Where the open dialogs start: the last folder opened from, else the file shown's folder
-        (else the working folder)."""
-        return self.last_dir if self.last_dir and os.path.isdir(self.last_dir) else self.ds.home
+        """Where the open dialogs start: the last folder opened from, else the file shown's folder, else
+        the folder last picked in an earlier session (else the working folder)."""
+        if self.last_dir and os.path.isdir(self.last_dir):
+            return self.last_dir
+        return self.ds.home if self.ds.source else last_folder() or self.ds.home
 
-    def remember_dir(self, path):
-        """Note where an open came from (a folder, or a file's folder) for the next dialog."""
+    def remember_dir(self, path, keep=False):
+        """Note where an open came from (a folder, or a file's folder) for the next dialog; keep: and
+        for the next session (picked in a dialog)."""
         path = os.path.abspath(path)
         d = path if os.path.isdir(path) else os.path.dirname(path)
         if os.path.isdir(d):
             self.last_dir = d
+            if keep:
+                save_last_folder(d)
 
     def take_new(self, new):
         """New files a rescan found join the Model list; when Open folder found the folder empty
@@ -294,6 +317,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         return None
 
     def model_note(self):
+        """The note about the Model list: how many files, and from where."""
         models, mine = self.models_now()
         folder = self.picked["folder"]
         kept = "; ←/→ keys step. Zoom, phase choices and PXRD library entries are kept."
@@ -339,19 +363,21 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 s[k] = self.st.get(k, DEFAULTS[k])
         return s
 
-    def figure(self, s, thin=True, show_sel=True):
+    def figure(self, s, thin=True, show_sel=True, order=None):
         """(figure, {item key: colour}, note) for settings s: overlay / waterfall of the ticked
         patterns when view asks for it and there are two or more, else the single plot.
         thin=False: every point (a file the server writes: PDF, HTML). show_sel=False: an export
         (save.py): no dashed boxes round the surface rows selected in the list (the selection's
         colours, mp_focus, are drawn), and the screen's state (the click maps, wf, eff_view) is
-        left as the screen drew it."""
+        left as the screen drew it. order: overlay / waterfall, the pattern keys in the order to add
+        their traces (a step from a drawing already on the page: figure_step)."""
         screen = thin and show_sel
         if screen:
             self.wf = None                      # waterfall steps for the middle-button drag (cursor_info)
             self.mp_trace_keys = {}             # overlay / waterfall: trace -> pattern key (click to pick)
             self.mp_drawn = []                  # overlay / waterfall: pattern keys in the order drawn (Shift-click)
             self.eff_view = "single"            # the view drawn (dim_state, cursor_info)
+            self.lb_view = None                 # single, overlay, waterfall: what a click is placed on (lb_find)
         if s.get("view") == "trends":             # a grid of values: the .riet files or a results file
             cur = self.mp_current(s.get("pattern"))
             if self.nmf and self.nmf.clusters.tree_on():        # the clusters' tree and map
@@ -381,7 +407,8 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                           "v": name_number(it["path"], var) if var != "order" else None} for it in on]
                 if self.nmf:                    # NMF fits, colours by component, sorted
                     drawn = self.nmf.adjust(drawn, s)
-                mb = MultiFigureBuilder(drawn, s, thin)
+                mb = MultiFigureBuilder(drawn, dict(s, _labels=self.lb_of()), thin)
+                mb.order_like = order
                 fig = mb.build()
                 if self.nmf:                    # the waterfall's proportion bars
                     self.nmf.decorate(fig, mb, s)
@@ -391,7 +418,9 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 drawn_keys = [it["key"] for it in mb.items]          # in the order drawn
                 if screen and s.get("view") in ("overlay", "waterfall"):
                     self.mp_trace_keys = dict(mb.trace_keys)
+                    self.lb_view = mb
                     self.mp_drawn = drawn_keys
+                    self.mp_order, self.mp_raised, self.mp_lie = mb.order_keys, mb.raised, mb.lie
                 if screen and s.get("view") == "surface":     # the screen's map: row i -> pattern
                     self.surface["rows"] = drawn_keys
                     self.surface["y"] = list(map(float, mb.row_y))
@@ -414,13 +443,16 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         fig = self.nmf.single_figure(key, self.picked_obs(s, key), thin) if self.nmf else None
         if fig is not None:                         # the pattern's NMF fit
             return fig, {}, note
-        return build_figure(self.ds, self.picked_obs(s, key), thin), {}, note
+        fb = FigureBuilder(self.ds, with_title(self.ds, self.picked_obs(s, key)), thin)
+        if screen:
+            self.lb_view = fb
+        return fb.build(), {}, note
 
     def picked_obs(self, s, key):
-        """Single view: settings s with the pattern's subtract and scale (mn_view), and the observed colour
-        picked for it in the pattern list (item key), if one was; else Style's Observed colour. Ycalc
+        """Single view: settings s with the pattern's labels, its subtract and scale (mn_view), and the observed colour
+        picked for it in the pattern list (item key), if one was; else the Observed colour set. Ycalc
         keeps its own colour."""
-        s = self.mn_view(s, key)
+        s = dict(self.mn_view(s, key), _lb_key=key, _labels=self.lb_of(key))
         c = self.multi["color"].get(key)
         return dict(s, obs_color=c) if c else s
 
@@ -466,6 +498,8 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         return rest[0], None
 
     def files_callbacks(self):
+        """Open / import and the top bar: opening, stepping through and deleting files (navigate), the Pattern
+        arrows, the file dialogs, and the 2 s look for changed and new files (watch_files)."""
         app, ds, picked = self.app, self.ds, self.picked
 
         @app.callback(Output("version", "data"), Output("status", "children"), Output("pattern", "options"),
@@ -508,7 +542,9 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             def clear_all():                            # empty list and an empty plot
                 picked.update(models=None, folder=None, cleared=True, gone=set(), waiting=False)
                 self.mp_reset()
+                self.lb_restore()
                 self.fit_wait.clear()
+                self.drop_job()
                 if self.nmf:
                     self.nmf.clear()
                 try:
@@ -650,7 +686,10 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 paths = ask_open_paths(self.open_home(), folder=folder)
             except Exception as e:                      # noqa: BLE001 - no Tk on this machine
                 return {"error": f"No file dialog here ({e}); paste a path instead."}
-            return {"paths": paths, "folder": folder, "t": time.time()} if paths else no_update
+            if not paths:
+                return no_update
+            self.remember_dir(paths[0], keep=True)
+            return {"paths": paths, "folder": folder, "t": time.time()}
 
         @app.callback(Output("reload_req", "data"), Input("tick", "n_intervals"), State("watch", "value"),
                       State("rescan", "value"), State("view", "value"), State("tr_file_on", "value"),
@@ -714,6 +753,8 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
 
     # ---- callbacks: phases, style, zoom and the figure -------------------------------------------
     def view_callbacks(self):
+        """The figure (update) and what sets it: the phase rows, the style preset, the colour boxes, the zoom
+        and range boxes, and the page's own scripts for the readout, clicks, drags and greyed controls."""
         app, ds, st = self.app, self.ds, self.st
 
         @app.callback(Output("phases", "options"), Output("phases", "value"), Output("colors", "value"),
@@ -781,11 +822,21 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         @app.callback(Output("zoom", "data"), Output("x_min", "value"), Output("x_max", "value"),
                       Output("y_min", "value"), Output("y_max", "value"),
                       Input("graph", "relayoutData"), Input("xunit", "value"),
-                      Input("x_min", "value"), Input("x_max", "value"), State("zoom", "data"),
-                      State("auto_y", "value"), State("yscale", "value"), State("view", "value"),
+                      Input("x_min", "value"), Input("x_max", "value"), Input("auto_y", "value"),
+                      Input("view", "value"), State("zoom", "data"), State("yscale", "value"),
                       prevent_initial_call=True)
-        def on_zoom(rd, unit, xmin, xmax, zoom, auto_y, ysc, view):
+        def on_zoom(rd, unit, xmin, xmax, auto_y, view, zoom, ysc):
+            """The zoom and the range boxes, from a zoom on the plot, the X boxes, the X axis' unit, Y max
+            switched on (a zoomed y would hide it) or a change of view."""
             trig = ctx.triggered_id
+            if trig in ("auto_y", "view"):
+                z = dict(zoom or {})
+                # a y zoomed in the waterfall means nothing in the other views, nor theirs in it
+                if (is_on(auto_y) if trig == "auto_y" else
+                        "y" in z and view != "trends" and (z.get("y_view") == "waterfall") != (view == "waterfall")):
+                    z.pop("y", None)
+                    return z, no_update, no_update, None, None
+                return (no_update,) * 5
             if trig == "xunit":                   # x boxes are in the old units: clear them
                 return {"unit": unit}, None, None, no_update, no_update
             if view == "trends":                  # its x is not the patterns': the page keeps the zoom
@@ -800,7 +851,9 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                     return (z,) + (no_update,) * 4
                 return (no_update,) * 5
             z, boxes = zoom_from_relayout(rd, z, is_on(auto_y), ysc)
-            if view == "surface":                 # its y zoom picks rows (surface_rows), not counts
+            if z is not None and "yaxis.range[0]" in (rd or {}):
+                z["y_view"] = view
+            if view == "surface":                 # its y zoom picks rows (surface_pick), not counts
                 if z is not None:
                     z.pop("y", None)
                 boxes[2:] = [KEEP, KEEP]
@@ -818,15 +871,15 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
 
         @app.callback(Output("graph", "figure"), Output("graph", "style"), Output("lib_status", "children"),
                       Output("mp_note", "children"), Output("cursor_info", "data"), Output("dim_state", "data"),
-                      Output("row_colours", "data"),
+                      Output("row_colours", "data"), Output("fig_step", "data"),
                       Input("version", "data"), Input("zoom", "data"),
                       Input({"type": "lib_tick", "key": ALL}, "value"),
                       Input({"type": "lib_fac", "key": ALL}, "value"), Input("show_ph", "value"),
                       Input({"type": "mp_tick", "key": ALL}, "value"),
                       Input({"type": "mp_fac", "key": ALL}, "value"),
                       Input("colour_range", "data"), Input("mp_selection", "data"), Input("plot_size", "data"),
-                      Input("mn_rev", "data"), *[Input(c, "value") for c in CONTROLS], State("cursor_info", "data"))
-        def update(ver, zoom, _t, _f, show_ph, _mt, _mf, colour, selection, size, _mn, *vals):
+                      Input("mn_rev", "data"), Input("lb_rev", "data"), *[Input(c, "value") for c in CONTROLS], State("cursor_info", "data"))
+        def update(ver, zoom, _t, _f, show_ph, _mt, _mf, colour, selection, size, _mn, _lb, *vals):
             """The plot, and with it the rows' colours (row_colours: painted by rows.js). No Output here
             is one per row: the tick boxes are Inputs, one per row, and before a callback that can set
             them runs, Dash's page code follows every tick box through this callback to every Output
@@ -851,7 +904,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 if fired == {"mp_selection.data"} and view != "surface" and not (
                         focus and (len(before) > 1 or len(self.mp_selected) > 1)):
                     raise PreventUpdate
-            if "colour_range.data" in fired and colour and colour.get("list") != "ph":   # (phases: colors)
+            if "colour_range.data" in fired and colour and colour.get("list") in ("mp", "lib"):   # (phases: colors)
                 lib = colour.get("list") == "lib"           # the entries list (else the pattern list)
                 cmap, table = (self.lib_mem["color"], self.lib_keys) if lib else (self.multi["color"], self.mp_keys)
                 keys = colour.get("keys")
@@ -868,15 +921,17 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             self.mp_sel(ctx.inputs_list[5], ctx.inputs_list[6], {i["key"] for i in trig if i.get("type") == "mp_tick"})
             self.mp_seen(ctx.inputs_list[5], ctx.inputs_list[6])
             self.mn_geo = (s.get("mn_geom") or "bb", setting(s, "mn_radius"))
-            self.view_s = s
+            self.view_s, self.view_ver = s, ver
+            self.view_n += 1
             sw = self.fit_window(s, size)
             key = repr(sorted((k, repr(v)) for k, v in sw.items()))
             if (fired and all('"lib_tick"' in f or '"lib_fac"' in f for f in fired)
-                    and key == self.drawn_key):
+                    and key == self.drawn_key and shown and shown.get("sig") == self.sent_sig):
                 # Only boxes of the entries list fired and nothing drawn changed: new rows have
                 # arrived (their boxes fire as new inputs, e.g. after a scoring run, whose list
                 # change was drawn already). Keep the figure; send the entries' colours.
-                return (no_update,) * 6 + (self.row_colours(s),)
+                # (Not when the page has yet to show that drawing: this call makes it drop the reply that brings it.)
+                return (no_update,) * 6 + (self.row_colours(s), no_update)
             sig = self.draw_sig(sw, ver)
             if (shown and shown.get("sig") == sig == self.sent_sig and "colour_range.data" not in fired
                     and not any('"lib_' in f for f in fired)):
@@ -884,13 +939,17 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 # (another may be on its way to the page): the boxes of new rows, or
                 # Trends' defaults, fired. Keep it (rows.js paints the new rows' colour boxes)
                 raise PreventUpdate
-            fig, cols, note = self.figure(sw)
+            fig, cols, note, step = self.figure_step(sw, shown)
             self.drawn_key, self.mp_cols, self.sent_sig = key, cols, sig
             self.preload()
-            return (fig, {"width": f"{fig.layout.width}px", "height": f"{fig.layout.height}px"},
+            size_px = {"width": f"{fig.layout.width}px", "height": f"{fig.layout.height}px"}
+            return (no_update if step else fig, no_update if step else size_px,
                     "; ".join(self.library_status(s)), note, self.cursor_info(s, sig),
-                    {"view": self.eff_view, "on": active_in(s, self.eff_view)}, self.row_colours(s))
+                    {"view": self.eff_view, "on": {**active_in(s, self.eff_view), **self.rietveld_dims()}}, self.row_colours(s),
+                    step or no_update)
 
+        app.clientside_callback(ClientsideFunction("tplot", "step"), Output("fig_step_done", "data"),
+                                Input("fig_step", "data"))
         app.clientside_callback(ClientsideFunction("tplot", "row_colours"), Output("row_colours_done", "data"),
                                 Input("row_colours", "data"))
 
@@ -931,17 +990,42 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             return s
         return dict(s, width_mm=max(size["w"], 200) / MM2PX, height_mm=max(size["h"], 150) / MM2PX)
 
-    def draw_sig(self, s, ver):
+    def figure_step(self, s, shown):
+        """The drawing for the page: figure(s), and what to change in the figure the page has, or None
+        when the page needs the new one whole: (figure, colours, note, step).
+        Overlay and waterfall: showing another pattern changes only a few line widths or colours (and
+        which curve lies on top), so just those are sent and tplot.step (callbacks.js) applies them;
+        sending and drawing 80 patterns again takes a second or two. The step is worked out from the
+        figure last sent whole (self.base), whatever steps came between; the page must still have that
+        one (shown, its cursor_info, names it)."""
+        multi, base = s.get("view") in ("overlay", "waterfall"), self.base
+        key = self.draw_sig(s, None, step=True) if multi else None
+        if multi and base and shown and shown.get("base") == base["id"] and key == base["key"]:
+            fig, cols, note = self.figure(s, order=base["order"])
+            step = style_step(base["parts"], figure_parts(fig)) if self.eff_view == s["view"] else None
+            if step is not None:
+                return fig, cols, note, dict(step, base=base["id"], top=self.mp_raised, lie=self.mp_lie, t=time.time())
+        fig, cols, note = self.figure(s)
+        self.base = None
+        if multi and self.eff_view == s["view"]:
+            self.base_n += 1
+            self.base = {"id": f"{os.getpid()}-{self.base_n}", "key": key, "order": self.mp_order,
+                         "parts": figure_parts(fig)}
+        return fig, cols, note, None
+
+    def draw_sig(self, s, ver, step=False):
         """What a drawing depends on, as a short text: the settings (Trends' own only in Trends), the
-        data (version), and the pattern list's and Manipulate's state."""
+        data (version), and the pattern list's and Manipulate's state. step: without what changes when
+        another pattern is shown (figure_step)."""
         import hashlib
-        s = {k: v for k, v in s.items() if s.get("view") == "trends" or not k.startswith("tr_")}
+        s = {k: v for k, v in s.items() if (s.get("view") == "trends" or not k.startswith("tr_"))
+             and not (step and k in ("pattern", "phases", "colors"))}
         m, view = self.multi, s.get("view")
-        sel = self.mp_selected if view == "surface" or is_on(s.get("mp_focus")) else ()
+        sel = self.mp_selected if not step and (view == "surface" or is_on(s.get("mp_focus"))) else ()
         what = (ver, sorted((k, repr(v)) for k, v in s.items()), sorted(m["off"]), sorted(m["hidden"]),
                 sorted(m["scale"].items()), sorted(m["color"].items()), sorted(sel), self.mn_geo,
                 sorted((k, sorted(v.items())) for k, v in self.manip.items()),
-                self.nmf.sig() if self.nmf else None)
+                self.nmf.sig() if self.nmf else None, None if step else self.labels)
         return hashlib.md5(repr(what).encode("utf-8")).hexdigest()
 
     def cursor_info(self, s, sig=None):
@@ -954,7 +1038,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             return None
         key = self.mp_current(s.get("pattern"))
         m = self.mn_get(key)
-        return {"sig": sig, "axis": p.axis,
+        return {"sig": sig, "axis": p.axis, "base": self.base["id"] if self.base else None,
                 # the move button (move.js): the shown pattern's list key, its shift and scale, and the
                 # library entries' trace groups, which stay where they are
                 "cur": self.mp_key(key), "still": [lp.name for lp in self.ds.library(s)],
@@ -1047,6 +1131,8 @@ def _new_dash(**kw):
 
 def run_app(ds, st, port, open_browser, idle_exit=IDLE_EXIT_MIN, folder=None, rescan=False, files=None,
             url_file=None, session=None):
+    """Make the app for ds with settings st, open the session zip if one was given, and serve it until it is
+    stopped."""
     app = RietApp(ds, st, folder=folder, rescan=rescan, files=files)
     if session:                                   # a session zip on the command line
         print("topasaid_plotter: " + app.open_session(session))
@@ -1105,6 +1191,7 @@ def open_in_browser(url):
 
 
 def free_port(start):
+    """The first free port from start on (50 tried); SystemExit if none is."""
     for p in range(start, start + 50):
         with socket.socket() as s:
             try:
@@ -1116,6 +1203,7 @@ def free_port(start):
 
 
 def main():
+    """The command line: list, export, or start the app (the module's docstring has examples)."""
     # a console or pipe that cannot show a character (cp1252 and the ◀ ▶ or Å of the help) gets '?'
     # rather than a crash
     for stream in (sys.stdout, sys.stderr):

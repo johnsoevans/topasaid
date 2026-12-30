@@ -83,6 +83,7 @@ DEFAULT_DISCLAIMER = (
 
 
 def _set_cell_shading(cell, hex_color):
+    """Give a table cell a background colour ('RRGGBB')."""
     shd = cell._tc.get_or_add_tcPr().makeelement(qn("w:shd"), {
         qn("w:val"): "clear", qn("w:color"): "auto", qn("w:fill"): hex_color,
     })
@@ -115,6 +116,7 @@ def _add_hyperlink(paragraph, url, text):
 
 
 def _add_table(doc, header, rows):
+    """Add a centred table with a shaded, bold header row, and a small gap after it; returns the table."""
     table = doc.add_table(rows=1, cols=len(header))
     table.style = "TopasAIdTable"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER

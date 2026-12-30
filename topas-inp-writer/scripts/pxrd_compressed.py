@@ -180,6 +180,7 @@ def cif_file(folder, rel, zips=(CIF_ZIP, ADDED_CIF_ZIP)) -> str:
 # Element masks
 # --------------------------------------------------------------------------
 def formula_elements(formula) -> set:
+    """The set of elements in a formula."""
     return {e for e, _ in _FORMULA_RE.findall(formula or "") if e in EL_INDEX}
 
 
@@ -205,15 +206,18 @@ def masks_of(formulas) -> np.ndarray:
 # The library in memory
 # --------------------------------------------------------------------------
 def _pack(a: np.ndarray, level=9) -> tuple[str, str, bytes]:
+    """An array as (dtype, shape, compressed bytes), to store in the database."""
     a = np.ascontiguousarray(a)
     return a.dtype.str, json.dumps(list(a.shape)), zlib.compress(a.tobytes(), level)
 
 
 def _unpack(dtype, shape, data) -> np.ndarray:
+    """The array that _pack stored."""
     return np.frombuffer(zlib.decompress(data), np.dtype(dtype)).reshape(json.loads(shape))
 
 
 def _texts(a: np.ndarray) -> list[str]:
+    """The list of texts stored as one array of UTF-8 bytes, a line each."""
     return a.tobytes().decode("utf-8").split("\n") if a.size else []
 
 
@@ -247,12 +251,14 @@ class Row:
         return self.lib.value(k, self.i)
 
     def get(self, k, default=None):
+        """The value of column k, or default if there is no such column."""
         try:
             return self[k]
         except KeyError:
             return default
 
     def keys(self):
+        """The column names."""
         return self.KEYS
 
     def __contains__(self, k):
@@ -266,6 +272,8 @@ class Row:
 
 
 class CompressedLib:
+    """A compressed library file read into memory: the entries' data as arrays, one element an entry, and all
+    their lines end to end. Get one with load()."""
     _cache: dict = {}
 
     @classmethod
@@ -324,18 +332,22 @@ class CompressedLib:
     # ---- per-entry values -------------------------------------------------
     @property
     def index(self) -> dict:
+        """{entry_id: entry number}, made when first asked for."""
         if self._index is None:
             self._index = {e: i for i, e in enumerate(self.ids)}
         return self._index
 
     def stem(self, i) -> str:
+        """Entry i's stem: its id and, if it has one, its suffix."""
         s = self.stem_suffix[i]
         return f"{self.ids[i]}_{s}" if s else self.ids[i]
 
     def label(self, i) -> str:
+        """Entry i's label, else its stem's suffix."""
         return self.label_text[i] or self.stem_suffix[i]
 
     def value(self, k, i):
+        """Column k of entry i, as the full library's entries table would give it."""
         if k == "entry_id":
             return self.ids[i]
         if k == "formula":
@@ -369,6 +381,7 @@ class CompressedLib:
         raise KeyError(k)
 
     def row(self, i) -> Row:
+        """Entry i as a Row, which reads like a row of the full library's entries table."""
         return Row(self, i)
 
     def rows_with(self, elements) -> list[Row]:
@@ -384,9 +397,11 @@ class CompressedLib:
         return cif_file(self.folder, rel, (self.meta.get("cif_zip") or CIF_ZIP,))
 
     def uniaxial(self) -> np.ndarray:
+        """Which entries are flagged uniaxial (a boolean array)."""
         return (self.flags & F_UNIAXIAL) != 0
 
     def organic(self) -> np.ndarray:
+        """Which entries are flagged organic (a boolean array)."""
         return (self.flags & F_ORGANIC) != 0
 
     # ---- lines ------------------------------------------------------------
@@ -400,9 +415,11 @@ class CompressedLib:
         return starts + np.arange(n.sum())
 
     def d_of(self, li) -> np.ndarray:
+        """The d spacings (A) of lines li."""
         return 1.0 / (self.q[li].astype(np.float64) * QSTEP)
 
     def i0_of(self, li) -> np.ndarray:
+        """The relative intensities of lines li, 1 the strongest."""
         return 10.0 ** (-self.icode[li].astype(np.float64) * (LOG_DECADES / 255.0))
 
     def l_of(self, i) -> np.ndarray | None:
@@ -452,6 +469,7 @@ class CompressedLib:
         return out
 
     def describe(self) -> str:
+        """One line: the file's name, its entries and lines, and the limits it was made with."""
         m = self.meta
         return (f"compressed library {os.path.basename(self.path)}: {self.n} entries "
                 f"({int(self.organic().sum())} organic), {int(self.n_lines.sum())} lines, "

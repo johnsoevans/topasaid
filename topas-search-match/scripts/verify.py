@@ -87,6 +87,8 @@ def template_mismatch(text, inst):
 # Session state
 # ==========================================================================
 class Session:
+    """One pattern's verification: its screen, instrument, template and library, and the state saved between
+    commands (state)."""
     def __init__(self, screen_path, template=None):
         import library as L
         self.screen_path = Path(screen_path).resolve()
@@ -128,9 +130,11 @@ class Session:
         self.slots = {s["slot"]: s for s in self.screen["shortlist"]}
 
     def save(self):
+        """Write the state to its file."""
         self.state_path.write_text(json.dumps(self.state, indent=1))
 
     def entry(self, eid):
+        """An entry as a dict: the screen's, else from the library; stops if it is in neither."""
         for s in self.screen["shortlist"]:
             for e in [s["representative"]] + s["alternatives"]:
                 if e["entry_id"] == eid:
@@ -165,6 +169,8 @@ class Session:
 
 
 def run_and_check(runner, label):
+    """Run a VariantRunner and check the syntax of its .inp files (failures are printed); returns {name:
+    result}."""
     res = runner.run()
     inps = sorted(Path(runner.workdir).glob(f"v_{runner.stem}_*.inp"))
     bad = {p: v for p, v in sm.check_syntax(inps).items() if v[0] == "FAIL"}
@@ -174,6 +180,7 @@ def run_and_check(runner, label):
 
 
 def out_text(r):
+    """The text of a result's .out file, '' if there is none."""
     return Path(r["out"]).read_text(encoding="utf-8", errors="replace") if r.get("out") else ""
 
 
@@ -802,6 +809,7 @@ def weak_phase_lines(S: Session, acc):
 
 
 def write_report(S: Session):
+    """The report command: copy the best model to final/, and write the report and a job.json for the wizard."""
     acc = S.state.get("accept")
     if not acc or "final" not in acc:
         raise SystemExit("No completed accept run: run 'verify.py accept' first.")
@@ -933,6 +941,7 @@ def write_report(S: Session):
 
 
 def main(argv=None):
+    """The command line: rank, combos, po, accept or report."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("rank", "combos", "po", "accept", "report"):

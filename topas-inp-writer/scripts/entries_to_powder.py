@@ -5,12 +5,16 @@ Only the library's stored d-spacings and intensities (I_no_scale_pks) are used: 
 - Radiation, monochromator angle and slits: an instrument of instrument_descriptions.toml.
 - Peak shape: TCHZ and simple axial values of topas-search-match's instrument.toml (its general shape).
 - Sample: a Lorentzian size (nm; TOPAS CS_L) and a Gaussian strain (TOPAS Strain_G: FWHM = c tan(theta), deg).
-- Range: the x points given, cut to the 2theta range over which the entry's lines are known.
+- Range: the x points given, cut to the 2theta range over which the entry's lines are known, or to the x min
+  and x max asked for (the points then go on at the same step where they end too soon).
 
 Every peak is TOPAS's: the TCHZ pseudo-Voigt of each emission line convoluted with the size and strain
 (exactly: a sum of two Voigts) and with circles_conv of Simple_Axial_Model (by quadrature). The emission
 lines' own widths (lh) are left out, as TOPAS does for a pseudo-Voigt peak_type.
 No background and no noise; the highest point is TOP counts.
+
+A peak list is different (calculate_list): its heights are measured ones, so no LP, one peak per listed position
+(no Ka2: a list from data may hold the Ka2 peaks already), its top at that position and height.
 """
 import math
 import os
@@ -143,37 +147,97 @@ def calculate(phase, x, inst, size, strain):
     return y * (TOP / y.max())
 
 
+def list_tth(phase, lam):
+    """A peak list's 2theta positions at wavelength lam (NaN: out of reach). x_in is in d, or in 2theta at the
+    list's own wavelength (none given: lam)."""
+    if not phase.is_d and (not phase.lam or abs(phase.lam / lam - 1) < 1e-4):
+        return np.array(phase.x_in, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        d = phase.x_in if phase.is_d else phase.lam / (2 * np.sin(np.radians(phase.x_in) / 2))
+        s = lam / (2 * d)
+        return np.where((s > 0) & (s < 0.9999), np.degrees(2 * np.arcsin(np.clip(s, 0, 1))), np.nan)
+
+
+def calculate_list(tth, height, x, inst, size, strain):
+    """The pattern of a peak list at the 2theta points x, highest point TOP: one peak for each tth, its top there
+    and its height as given (before overlap)."""
+    inside = (tth >= x[0]) & (tth <= x[-1])
+    if not inside.any() or not height[inside].max() > 0:
+        raise ValueError("no peaks in the range")
+    y = np.zeros_like(x)
+    keep = (tth > max(x[0] - 5, 0)) & (tth < min(x[-1] + 5, 180)) & (height > MIN_REL * height[inside].max())
+    for t, h in zip(tth[keep], height[keep]):
+        w = peak_widths(t, inst["tchz"], inst["wavelength"], size, strain)
+        fwhm = w[0] + w[2] + w[3]
+        near = t + fwhm * np.linspace(-2, 2, 801)       # the axial divergence moves the top by less than a FWHM
+        one = np.zeros_like(near)
+        add_peak(near, one, t, 1.0, w, inst["axial"])
+        k = int(one.argmax())
+        add_peak(x, y, 2 * t - near[k], h / one[k], w, inst["axial"])
+    if not y.max() > 0:
+        raise ValueError("no peaks in the range")
+    return y * (TOP / y.max())
+
+
 def file_name(phase, size, strain):
     """<formula>_<entry>_L<size>_G<strain>.xy; no other dots, as TOPAS cuts names at the first one."""
     num = lambda v: f"{v:.6f}".rstrip("0").rstrip(".").replace(".", "p")            # noqa: E731
-    formula = (phase.display.split() or [compact_formula(phase.formula)])[0]       # the label's: ZnO, not OZn
+    formula = "" if phase.peaks else (phase.display.split() or [compact_formula(phase.formula)])[0]    # the label's: ZnO, not OZn
     stem = "_".join(t for t in (formula, phase.id) if t)
     return re.sub(r"[^A-Za-z0-9_-]+", "_", stem)[:90] + f"_L{num(size)}_G{num(strain)}.xy"
 
 
-def write_patterns(phases, x, lib_dir, folder, inst, size, strain):
+def reach_to(x, lo, hi):
+    """x (ascending) carried on at its end steps to lo and hi (None: that end as it is)."""
+    if len(x) < 2:
+        return x
+    parts = [x]
+    if lo is not None and lo < x[0]:
+        dx = float(np.median(np.diff(x[:20])))
+        parts.insert(0, x[0] - dx * np.arange(int((x[0] - lo) / dx + 1e-6), 0, -1))
+    if hi is not None and hi > x[-1]:
+        dx = float(np.median(np.diff(x[-20:])))
+        parts.append(x[-1] + dx * np.arange(1, int((hi - x[-1]) / dx + 1e-6) + 1))
+    return np.concatenate(parts)
+
+
+def write_patterns(phases, x, lib_dir, folder, inst, size, strain, lam=None, xmin=None, xmax=None):
     """One .xy file in folder for each LibPhase, at the points of x (None: the instrument file's range
-    and step) within the entry's known range. Returns ([path], [message for each entry left out])."""
+    and step) within the entry's known range, or from xmin to xmax (either
+    may be None). lam: the wavelength of x, for the positions of a peak list (None: the instrument's).
+    Returns ([path], [message for each entry left out])."""
     if x is None:
         n = int(round((inst["sim_max"] - inst["sim_min"]) / inst["sim_step"]))
         x = inst["sim_min"] + inst["sim_step"] * np.arange(n + 1)
-    x = np.unique(np.asarray(x, dtype=float))
+    x = reach_to(np.unique(np.asarray(x, dtype=float)), xmin, xmax)
     x = x[(x > 0) & (x < 180)]
     os.makedirs(folder, exist_ok=True)
     paths, bad = [], []
     tth_of = lambda d: math.degrees(2 * math.asin(min(inst["wavelength"] / (2 * d), 1.0)))      # noqa: E731
     for ph in phases:
         try:
-            hi, lo = known_range(lib_dir, ph, inst)
-            tail = 1.0 if is_tick_file(ph.spec) else 1e-6       # a stick file: room for its first and last peak
-            xs = x[(x >= tth_of(hi) - tail) & (x <= tth_of(lo) + tail)]
+            if ph.peaks:
+                tth = list_tth(ph, lam or inst["wavelength"])
+                if not np.isfinite(tth).any():
+                    raise ValueError("its peaks are outside the range")
+                first, last = np.nanmin(tth), np.nanmax(tth)
+            else:
+                hi, lo = known_range(lib_dir, ph, inst)
+                first, last = tth_of(hi), tth_of(lo)
+            tail = 1.0 if ph.peaks or is_tick_file(ph.spec) else 1e-6      # a file: room for its first and last peak
+            start = first - tail if xmin is None else xmin - 1e-6
+            end = last + tail if xmax is None else xmax + 1e-6
+            xs = x[(x >= start) & (x <= end)]
             if len(xs) < 10:
                 raise ValueError("its lines are outside the range")
-            y = calculate(ph, xs, inst, size, strain)
+            y = calculate_list(tth, ph.i0, xs, inst, size, strain) if ph.peaks else calculate(ph, xs, inst, size, strain)
         except ValueError as e:
             bad.append(f"{ph.id}: {e}")
             continue
         path = os.path.join(folder, file_name(ph, size, strain))
+        k, base = 2, path
+        while ph.peaks and path in paths:                       # lists of the same name from two folders
+            path, k = f"{base[:-3]}_{k}.xy", k + 1
         note = f"{NO_BKG_MARK}: {ph.label}; {inst['name']}; CS_L {size:g} nm, Strain_G {strain:g} (TopasAId Entries to Powder)"
         np.savetxt(path, np.column_stack([xs, y]), fmt=["%.6f", "%.4f"], header=note, comments="", encoding="utf-8")
         paths.append(path)

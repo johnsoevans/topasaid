@@ -127,9 +127,9 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   `topasaid_plotter_data.py` (Dataset, the Model list's files, settings files),
   `topasaid_plotter_ui.py` (panel widgets, the panel list, file dialogs, the manual), and the
   app's mixins `topasaid_plotter_page.py` (the layout: top bar, icon rail, panels, status area;
-  the Open / import, Display, Rietveld phases and Style panels), `topasaid_plotter_multi.py`
-  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Peak search, Rietveld
-  set up), `topasaid_plotter_manipulate.py` (Manipulate pattern: shifts, scale, Align), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
+  the Open / import and Display and style panels), `topasaid_plotter_multi.py`
+  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Find Peaks, Entry to powder, Rietveld
+  set up), `topasaid_plotter_labels.py` (labels put on the plot), `topasaid_plotter_manipulate.py` (Manipulate pattern: shifts, scale, Align), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
   (session zips). `scripts/topasaid_plotter_assets/` holds the page's JavaScript and CSS,
   Bootstrap and Bootstrap Icons, which Dash serves (the page needs no internet): copy it with
   the scripts. Needs `dash-bootstrap-components` 2.x besides plotly and dash.
@@ -155,9 +155,9 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   Rietveld job). Imported by `topasaid_plotter.py`; not run on its own.
 - `scripts/get_database.py`, `scripts/topasaid_plotter_database.py`: the plotter's Settings → Download
   database: the list of databases, the checked download (no Dash), and the panel and pop-up. Not run on their own.
-- `scripts/entries_to_powder.py`: PXRD library entries as calculated `.xy` patterns (the plotter's
+- `scripts/entries_to_powder.py`: PXRD library entries, stick files and peak lists as calculated `.xy` patterns (the plotter's
   Entry to powder), from the stored d and I with a TCHZ + simple axial shape, `CS_L` size and
-  `Strain_G` strain; no TOPAS run. Needs numpy, scipy and topas-search-match (its peak shape). Not run on its own.
+  `Strain_G` strain (a peak list: one peak at each listed position and height); no TOPAS run. Needs numpy, scipy and topas-search-match (its peak shape). Not run on its own.
 - `scripts/read_riet.py`: reads a `.riet` (`Pattern.from_riet`: x, Yobs, Ycalc, weights, R values,
   per-phase curve, reflections, wt%, cell) and finds the `.riet` files an `.inp` writes
   (`find_outputs`). Needs numpy only; `topasaid_plotter.py` imports it, and scripts that need the
