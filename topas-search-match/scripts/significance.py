@@ -18,7 +18,7 @@ is measured against the pattern's own noise and misfit:
     residual of the model without it: lines that support it, lines expected to be
     clear that are absent (contradicted).
   * own lines: supported line groups where the other phases of the model give less than
-    OVERLAP_FRACTION of the phase's line at its core: every phase needs one (SM19a).
+    OVERLAP_FRACTION of the phase's line at its core: every phase needs one.
   * lod3: the wt% at which the phase would reach z = 3 on this pattern.
   * prefilter: a phase's matched-filter z on a model's residual from its library
     sticks (no TOPAS run), over a cell-scale grid: decides which candidates get a
@@ -316,11 +316,12 @@ class Prefilter:
             best = max(best, float(z.max()))
         return best
 
-    def best_entries(self, conn, entries, least, top, key):
+    def best_entries(self, conn, entries, least, top, key, peaks=None):
         """The top entries of a large list, [(z, cell scale, entry_id)] best first: z of least or more, and only
         the best of each key(entry). The same as z_entries of them all, but the entries are taken in
-        order of their z_bounds, until none left could get in, and those that z_binned rules out are passed over."""
-        pk = entry_peaks(conn, [e["entry_id"] for e in entries], self.inst)
+        order of their z_bounds, until none left could get in, and those that z_binned rules out are passed over.
+        peaks: {entry_id: (d, rel)} instead of conn's (a compressed library's)."""
+        pk = entry_peaks(conn, [e["entry_id"] for e in entries], self.inst) if peaks is None else peaks
         entries = [e for e in entries if e["entry_id"] in pk]
         limit = self.z_bounds([pk[e["entry_id"]] for e in entries]) / BOUND_MARGIN
         best = {}

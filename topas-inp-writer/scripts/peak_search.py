@@ -288,6 +288,68 @@ def search(x, y, *, bkg_window=2.0, sig_mult=5.0, smooth_pts=9, min_width_pts=3,
     return cands, smooth_pts, strip_from
 
 
+# Extra lines of a copper tube, wavelengths in A (as topas-search-match's scoring.py)
+CU_KA1, CU_KA2 = 1.540598, 1.544426
+TUBE_LINES = {"Cu Kb": 1.39222, "W La": 1.47642}
+TUBE_MAX = 0.1          # an extra line's height is at most this fraction of its Ka peak's ...
+TUBE_SPREAD = 2.5       # ... and at most this many times the fraction the strong peaks allow
+TUBE_TOL = 0.04         # deg 2theta, and at least 1.5 steps: how far it may be from its expected place
+
+
+def is_cu(lam):
+    """Whether lam (A) is copper Ka: Ka1, Ka2 or their mean."""
+    return bool(lam) and abs(lam / CU_KA1 - 1) < 0.003
+
+
+def tube_lines(x, y, cands, smooth_pts=9, bkg_window=2.0, bkg_percentile=10):
+    """The candidates of search() that are Cu Kb or W La lines of a stronger Cu Ka peak:
+    {index in cands: (name in TUBE_LINES, 2theta of that Ka peak)}. For copper data.
+
+    A tube gives every reflection the same extra lines, at the same fraction of its Ka peak. So a peak is
+    one only if it is (1) where Bragg's law puts the line of a stronger peak, (2) at most TUBE_MAX of
+    that peak, and (3) no higher than the pattern allows: the data at the expected places of the strongest
+    peaks' lines give the largest fraction possible, and a real peak that happens to lie at such a
+    place is usually above it. An extra line under a stronger real peak is not found (the peak stays)."""
+    from scipy.signal import savgol_filter
+    if not cands:
+        return {}
+    step = float(np.median(np.diff(x)))
+    if smooth_pts >= 5:
+        y = savgol_filter(y, smooth_pts + (smooth_pts % 2 == 0), 3)
+    bkg = rolling_percentile_bkg(y, step, bkg_window, pct=bkg_percentile)
+    net, noise = y - bkg, np.sqrt(np.maximum(bkg, 1.0))
+    pos = np.array([c[0] for c in cands])
+    high = np.array([c[1] - c[2] for c in cands])
+    tol = max(TUBE_TOL, 1.5 * step)
+
+    def moved(p, lam, lam_to):
+        """2theta of a peak at p (wavelength lam) for the wavelength lam_to."""
+        return 2 * np.degrees(np.arcsin(np.minimum(np.sin(np.radians(p / 2)) * lam_to / lam, 1.0)))
+
+    # the Ka peaks, strongest first, without the Ka2 half of a resolved doublet
+    ka = [i for i in np.argsort(-high) if high[i] > 0 and not np.any(
+        (np.abs(moved(pos, CU_KA1, CU_KA2) - pos[i]) <= tol) & (high[i] < 0.8 * high) & (pos < pos[i] - step))]
+    hits = {}                                   # candidate: [(misfit, name, Ka peak)]
+    for name, lam in TUBE_LINES.items():
+        # the top of an unresolved doublet lies between Ka1 and the weighted mean
+        lo, hi = moved(pos, (2 * CU_KA1 + CU_KA2) / 3, lam) - tol, moved(pos, CU_KA1, lam) + tol
+        ratio, used = TUBE_MAX, 0
+        for i in ka:
+            a, b = np.searchsorted(x, [lo[i], hi[i]])
+            if a == 0 or b >= len(x) or used == 8:
+                continue
+            k = a + int(np.argmax(net[a:b]))
+            if 3 * noise[k] > 0.02 * high[i]:   # too weak to say anything about the fraction
+                break
+            ratio, used = min(ratio, (max(net[k], 0.0) + 2 * noise[k]) / high[i]), used + 1
+        for i in ka:
+            for k in np.where((pos >= lo[i]) & (pos <= hi[i]) & (high < min(TUBE_MAX, TUBE_SPREAD * ratio) * high[i]))[0]:
+                expected = ratio * high[i]
+                hits.setdefault(int(k), []).append((abs(np.log(max(high[k], 1e-9) / expected)), name, int(i)))
+    found = {k: min(h) for k, h in hits.items()}
+    return {k: (name, float(pos[i])) for k, (_, name, i) in found.items() if i not in found}
+
+
 PEAKS_SUFFIX = "_peaks.txt"
 PEAKS_HEADER = "# peaks from peak_search.py"
 
@@ -299,9 +361,10 @@ def peaks_path(pattern_path):
 
 
 def peaks_text(cands, *, source, step, smooth_used, sig_mult, strip_from=None, i_ratio=0.5,
-               wavelength=None):
+               wavelength=None, removed=()):
     """The peak file: '#' header (source pattern, wavelength if known, search settings,
-    column names), then one row per peak: pos2th height localbkg area flank."""
+    column names), then one row per peak: pos2th height localbkg area flank.
+    removed: (name, Ka peak's 2theta, candidate) of the tube_lines left out, a '# removed' line each."""
     import os
     lines = [PEAKS_HEADER, f"# source {os.path.abspath(source)}"]
     if wavelength:
@@ -318,6 +381,9 @@ def peaks_text(cands, *, source, step, smooth_used, sig_mult, strip_from=None, i
         "#   (use AREA as I in load xo I { }; flank < ~0.02 next to a much stronger",
         "#    line is probably tail structure of that line -- inspect, do not auto-drop)",
     ]
+    lines += [f"# removed {name.replace(' ', '_')} {c[0]:.4f} {c[1]:.2f} {c[2]:.2f} {ka:.4f}" for name, ka, c in removed]
+    if removed:
+        lines.append("#   (each removed: line, pos2th, height, localbkg, pos2th of its Ka peak)")
     fl = flank_ratios(cands) if cands else []
     lines += [f"{p:10.4f}  {h:10.2f}  {b:10.2f}  {a:12.3f}  {r:8.4f}"
               for (p, h, b, a), r in zip(cands, fl)]

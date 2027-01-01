@@ -6,7 +6,8 @@
 // a click on a row (not its tick or scale box) shows that pattern / entry (row_pick) and selects
 // it; Shift-click selects the block from there, Ctrl-click adds or removes one row; Esc clears;
 // Invert selection (mp_invert, lib_invert; Ctrl+I over the list) selects the rows not selected.
-// Ticking or unticking a box of a selected row sets every selected row the same (tick_range).
+// Ticking or unticking a box of a selected row sets every selected row the same (tick_range; the
+// pattern list, whose rows and boxes are patterns.js's, does it there).
 // Colours: a row's colour box (either list), or Colour selected… (patterns), opens the browser's
 // colour picker for the row (or every selected row); Auto colours clears them (colour_range, with
 // the list). A row's ✕ takes it (or every selected row) off its list (row_delete). Clicks on the
@@ -44,9 +45,11 @@
   };
   var paint = function () {
     for (var id in lists) {
+      var chosen = {};
+      sel[id].forEach(function (k) { chosen[k] = true; });
       var cols = (window._rpColours || {})[lists[id]];       // (not the phases list: the server sets its boxes)
       rows(id).forEach(function (r) {
-        r.classList.toggle('rp-sel', sel[id].indexOf(r.dataset.key) >= 0);
+        r.classList.toggle('rp-sel', !!chosen[r.dataset.key]);
         if (cols) { fill(r, cols[r.dataset.key] || ''); }
         if (id === 'mp_rows') {                    // a cluster's number, over the colour box (plotter.css)
           var sw = r.querySelector('[id*="_sw"]'), tag = ((window._rpColours || {}).tag || {})[r.dataset.key];
@@ -128,7 +131,7 @@
   document.addEventListener('click', function (e) {
     var t = e.target;
     if (t.closest('#mp_colour_sel')) { choose('mp', sel.mp_rows.slice(), swatchOf('mp_rows', sel.mp_rows[0]), e); return; }
-    if (t.closest('#mp_colour_auto')) {
+    if (t.closest('#mp_colour_auto, #mp_colour_auto2')) {
       dc().set_props('colour_range', {data: {list: 'mp', keys: sel.mp_rows.length ? sel.mp_rows.slice() : null,
                                              colour: null, t: Date.now()}});
       return;
@@ -162,7 +165,7 @@
   });
   document.addEventListener('change', function (e) {
     var t = e.target, id = where(t);
-    if (!id || id === 'lb_rows' || t.type !== 'checkbox') { return; }
+    if (!id || id === 'lb_rows' || id === 'mp_rows' || t.type !== 'checkbox') { return; }   // (mp_rows: patterns.js)
     var r = t.closest('[data-key]');
     if (r && sel[id].length > 1 && sel[id].indexOf(r.dataset.key) >= 0) {
       dc().set_props('tick_range', {data: {list: lists[id], keys: sel[id].slice(), on: t.checked, t: Date.now()}});

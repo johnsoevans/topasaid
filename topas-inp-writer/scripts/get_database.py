@@ -6,15 +6,23 @@ plotter. The files themselves are attached to a GitHub release (database/README.
 
 A database goes in its own folder, ROOT/<id>_<version>/, under a temporary name until its size and
 checksum are right. Nothing that exists is overwritten. No Dash here: the plotter's Settings panel
-(topasaid_plotter_database.py) shows it.
+(topasaid_plotter_database.py) shows it. From a terminal, or for Claude:
+
+    python get_database.py                          # what is on offer, and the default library now
+    python get_database.py inorganic [--to FOLDER]  # download it (default folder ~/topasaid_database)
+
+The database becomes the default library of the plotter and of search-match's screen, unless
+another one is saved already: --default then replaces it.
 
 $TOPASAID_DATABASES: another databases.json (a path or address), for testing.
 """
+import argparse
 import hashlib
 import json
 import os
 import re
 import shutil
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -26,9 +34,9 @@ LIST_URL = "https://raw.githubusercontent.com/johnsoevans/topasaid/master/databa
 LIST_ENV = "TOPASAID_DATABASES"
 AGENT = {"User-Agent": "TopasAId-plotter"}
 USUAL = (                       # shown when the list cannot be read: id, name, entries, bytes, can be picked
-    ("inorganic", "Inorganic", 59_314, 6_160_384, True),
-    ("all", "Inorganic and organic", 479_974, 47_513_600, True),
-    ("cifs", "Inorganic and organic, with CIFs", 479_974, 1_826_600_000, False))
+    ("inorganic", "Inorganic", 59_295, 6_291_456, True),
+    ("all", "Inorganic and organic", 479_953, 48_300_032, True),
+    ("cifs", "Inorganic and organic, with CIFs", 479_953, 1_826_600_000, False))
 TIMEOUT = 30                    # s without an answer
 CHUNK = 256 * 1024
 
@@ -39,7 +47,7 @@ class Failed(Exception):
 
 def default_root():
     """The folder offered for the databases: ~/topasaid_database."""
-    return os.path.join(os.path.expanduser("~"), "topasaid_database")
+    return PC.database_root()
 
 
 def size_text(n):
@@ -191,3 +199,73 @@ class Download(threading.Thread):
                 except OSError:
                     pass
         return path
+
+
+# --------------------------------------------------------------------------
+# Command line
+# --------------------------------------------------------------------------
+def show_list(rows, default):
+    """Print the databases on offer and the default library."""
+    for d in rows:
+        n = f"{d['entries']:,} entries, " if isinstance(d.get("entries"), int) else ""
+        size = size_text(d["bytes"]) if isinstance(d.get("bytes"), int) else "size not known"
+        print(f"{d.get('id')}: {d.get('name')} {d.get('version', '')} ({n}{size})"
+              + ("" if d["available"] else ", not available yet"))
+    print(f"Default library now: {default or 'none'}")
+
+
+def main(argv=None):
+    """The command line; returns the exit code."""
+    from plot_library import default_lib_dir, set_default_lib_dir
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("id", nargs="?", help="the database to download (none: list them)")
+    ap.add_argument("--to", metavar="FOLDER", default=default_root(),
+                    help="keep it in a folder of its own in here (default %(default)s)")
+    ap.add_argument("--default", action="store_true", help="make it the default library even if another is saved")
+    a = ap.parse_args(argv)
+    saved = default_lib_dir()
+    if saved and not os.path.exists(saved):
+        print(f"The saved default library has gone: {saved}")
+        saved = ""
+    try:
+        rows = read_list()
+        if not a.id:
+            show_list(rows, saved)
+            return 0
+        d = next((d for d in rows if d.get("id") == a.id), None)
+        if d is None or not d["available"]:
+            raise Failed(f"{a.id}: " + ("not available yet." if d else "no such database.")
+                         + " On offer: " + (", ".join(d["id"] for d in rows if d["available"]) or "none") + ".")
+        root = check_root(a.to)
+    except Failed as e:
+        print(f"Nothing was downloaded. {e}", file=sys.stderr)
+        return 1
+    print(f"Downloading {d.get('name', a.id)} {d['version']} ({size_text(d['bytes'])}) to {root}", flush=True)
+    job = Download(d, root)
+    job.start()
+    try:
+        while job.is_alive():
+            job.join(0.5)
+    except KeyboardInterrupt:
+        job.stop()
+        job.join()
+    if job.error:
+        print("Stopped: nothing was installed." if job.error == "stopped" else job.error, file=sys.stderr)
+        return 1
+    print(f"{'Already there' if job.existed else 'Installed'}: {job.path}")
+    if saved and not a.default and os.path.normcase(os.path.abspath(saved)) != os.path.normcase(job.path):
+        print(f"The default library is still {saved}. To use this one: --lib \"{job.path}\", or run this again with --default.")
+    else:
+        try:
+            set_default_lib_dir(job.path)
+            print("It is now the default library of the plotter and of search-match's screen.")
+        except OSError as e:
+            print(f"It could not be made the default library ({e}): give it with --lib.")
+    env = os.environ.get("TOPAS_SEARCH_LIB", "").strip()
+    if env:
+        print(f"Note: $TOPAS_SEARCH_LIB is set, and search-match uses that first: {env}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

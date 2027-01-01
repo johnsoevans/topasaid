@@ -204,13 +204,14 @@ class Session:
             "multi": {"off": keys_rel(m["off"]), "hidden": keys_rel(m["hidden"]), "seen": keys_rel(m["seen"]),
                       "scale": {key_rel(k): v for k, v in m["scale"].items() if key_rel(k)},
                       "color": {key_rel(k): v for k, v in m["color"].items() if key_rel(k)},
-                      "manip": {key_rel(k): v for k, v in self.manip.items() if key_rel(k)}},
+                      "manip": {key_rel(k): v for k, v in self.manip.items() if key_rel(k)},
+                      "offs": {key_rel(k): v for k, v in self.lib_offs.items() if key_rel(k)}},
             "labels": [dict(lb, key=key_rel(lb["key"])) for lb in self.labels if key_rel(lb["key"])],
             "scores": {sp(k): v for k, v in self.lib_scores.items()},
             "alts": [sp(k) for k in self.lib_alts],
             "lib_sticks": stick_files, "panel": panel,
         }
-        if nmf:                                                 # the NMF run (in development)
+        if nmf:                                                 # the NMF run
             session["nmf"] = nmf
         try:
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -322,9 +323,12 @@ class Session:
         m["scale"].update({key_ab(x): v for x, v in (mm.get("scale") or {}).items()})
         m["color"].update({key_ab(x): v for x, v in (mm.get("color") or {}).items()})
         self.manip.update({key_ab(x): v for x, v in (mm.get("manip") or {}).items()})
+        self.lib_offs.update({key_ab(x): v for x, v in (mm.get("offs") or {}).items()})
+        self.use_off = False                                    # (mn_load ticks the box where one is applied)
+        self.leg_off.clear()
         self.mn_geo = (s.get("mn_geom") or "bb", float(s.get("mn_radius") or 217.5))
         self.lb_restore([dict(lb, key=key_ab(lb.get("key"))) for lb in session.get("labels") or []])
-        if getattr(self, "nmf", None):                          # the NMF run (in development)
+        if getattr(self, "nmf", None):                          # the NMF run
             self.nmf.session_in(session.get("nmf"), ab, key_ab)
         self.lib_mem.update(on=set(s["lib_on"]), scale=dict(s["lib_scale"]),      # in place: the callbacks
                             color=dict(s["lib_color"]))                           # hold this dict
@@ -335,6 +339,12 @@ class Session:
         self.last_run = None
         self.st.clear()
         self.st.update(s)
+        old = (session.get("nmf") or {}).get("opts") or {}      # before Colour by: the panel's own settings
+        if "colour" in old and getattr(self, "nmf", None):
+            if old.get("cl_colour") and self.nmf.clusters.res is not None:
+                self.st.update(mp_colour_by="clusters", mp_shade="on")
+            elif old["colour"] != "none" and self.nmf.res is not None:
+                self.st.update(mp_colour_by="nmf_main" if old["colour"] == "dominant" else "nmf_mixed", mp_shade="on")
         self.last_dir = os.path.dirname(os.path.abspath(zpath))
         panel = session.get("panel")
         panel = "display" if panel in ("style", "phases") else panel     # panels now part of Display and style

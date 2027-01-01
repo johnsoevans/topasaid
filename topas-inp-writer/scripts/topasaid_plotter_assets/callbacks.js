@@ -5,6 +5,11 @@
 window.dash_clientside = Object.assign({}, window.dash_clientside);
 window.dash_clientside.tplot = {
   // The colours of the lists' rows, one value for all of them: rows.js paints the colour boxes.
+  // The pattern list's rows and their state from the server: drawn by patterns.js.
+  pattern_list: function (rows, state) {
+    window._rpPatterns(rows, state);
+    return window.dash_clientside.no_update;
+  },
   row_colours: function (c) {
     window._rpColours = c || {};
     if (window._rpPaint) { window._rpPaint(); }
@@ -360,6 +365,38 @@ window.dash_clientside.tplot = {
             cls((show || []).indexOf('bkg') >= 0, on.show !== false && !sub), cls(sub, on.bkg),
             cls(!!phases && phases !== 'none', on.ph_mode), cls(theme === 'dark')];
   },
+  // The icons for what is drawn and for many patterns. calc and legend set what the view shown has: Multiple
+  // patterns' Show and Names in overlay and waterfall, else Plot options.
+  tools_more: function() {
+    var a = Array.prototype.slice.call(arguments, 8), no = window.dash_clientside.no_update, out = [no, no, no, no, no, no, no];
+    var trig = window.dash_clientside.callback_context.triggered_id.replace('tool_', ''), show = a[1] || [], ph = a[2] || [];
+    var view = (a[8] || {}).view, multi = view === 'overlay' || view === 'waterfall';
+    var flip = function (v) { return show.indexOf(v) >= 0 ? show.filter(function (x) { return x !== v; }) : show.concat(v); };
+    var say = function (t) { var r = document.getElementById('cursor_readout'); if (r) { r.textContent = t; } };
+    if (trig === 'obs') {
+      if (a[0] !== 'off') { window._rpObs = a[0]; }
+      out[0] = a[0] === 'off' ? window._rpObs || 'line' : 'off';
+    } else if (trig === 'calc' && multi) { out[3] = a[3] === 'calc' ? 'obs' : 'calc';
+    } else if (trig === 'legend' && multi) { out[4] = a[4] === 'off' ? 'auto' : 'off';
+    } else if (trig === 'hkl') {                             // ticks, sticks, none (from both together: none)
+      out[2] = !ph.length ? ['ticks'] : ph.length === 1 && ph[0] === 'ticks' ? ['sticks'] : [];
+      say('hkl: ' + (out[2][0] || 'none'));
+    } else if (trig === 'focus') { out[5] = !(a[5] === true || (Array.isArray(a[5]) && a[5].length > 0));
+    } else if (trig === 'colour') {
+      var o = a[7] || [], i = (o.map(function (x) { return x.value; }).indexOf(a[6]) + 1) % Math.max(o.length, 1);
+      if (o.length) { out[6] = o[i].value; say('colour by: ' + o[i].label); }
+    } else { out[1] = flip(trig); }
+    return out;
+  },
+  tools_more_mark: function(obs, show, ph, mpShow, names, focus, by, state) {
+    var on = (state && state.on) || {}, view = state && state.view, multi = view === 'overlay' || view === 'waterfall';
+    var cls = function (lit, works) { return 'rp-ruler' + (lit ? ' active' : '') + (works === false ? ' rp-off' : ''); };
+    var has = function (v) { return (show || []).indexOf(v) >= 0; };
+    return [cls(obs !== 'off', on.obs), cls(multi ? mpShow === 'calc' : has('calc'), multi || on.show), cls(has('diff'), on.show),
+            cls(has('pie'), on.show), cls(multi ? names !== 'off' : has('legend'), multi || on.show),
+            cls((ph || []).length > 0, on.ph_show), cls(focus === true || (Array.isArray(focus) && focus.length > 0), on.m_focus),
+            cls(!!by && by !== 'auto', on.m_by)];
+  },
   // The Phases as icon: the drop-down's next choice, from the current one; the readout line names it.
   phases_next: function(_n, mode, options) {
     var vals = options.map(function (o) { return o.value; }), i = (vals.indexOf(mode) + 1) % vals.length;
@@ -417,6 +454,21 @@ window.dash_clientside.tplot = {
   score_box: function(a, b, c) {
     return (a || b || c) ? [{}, 'Scoring: starting…', 0] : [window.dash_clientside.no_update,
       window.dash_clientside.no_update, window.dash_clientside.no_update];
+  },
+
+  // Single view: a legend entry clicked on or off. The server keeps it for the next drawings (leg_off).
+  legend: function(rd) {
+    var gd = document.querySelector('#graph .js-plotly-plot'), out = {on: [], off: []}, seen = {};
+    if (!rd || !gd || !gd.data || !window._rpInfo || window._rpInfo.view !== 'single') {
+      return window.dash_clientside.no_update;
+    }
+    gd.data.forEach(function (t) {
+      if (t.legendgroup && !(t.legendgroup in seen)) {
+        seen[t.legendgroup] = 1;
+        out[t.visible === 'legendonly' ? 'off' : 'on'].push(t.legendgroup);
+      }
+    });
+    return out;
   },
 
   // New (model_clear) empties the Search match chemistry box too.

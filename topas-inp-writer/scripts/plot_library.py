@@ -383,8 +383,8 @@ CHEMISTRY_HELP = (
     "Search by id, formula, name or chemistry.\n"
     "The top 200 are listed but more are stored in memory for the search.\n"
     "Ca F: contains Ca and F, others allowed (CaF2, Ca5(PO4)3F)\n"
-    "Ca-F: made only of Ca and F (Ca, CaF2)\n"
-    "Ca+F: exactly Ca and F (CaF2 or CaF)\n"
+    "Ca-F-O: made only of Ca, F, O (Ca, CaF2, CaO)\n"
+    "Ca+F: Ca and F (CaF2 or CaF)\n"
     "CaF2: that specific composition\n"
     "Parts separated by spaces must all hold:\n"
     "!Pb or not Pb: no Pb\n"
@@ -681,8 +681,8 @@ class LibPhase:
         self.m = np.asarray(m, dtype=int)[o]
         self.i0 = np.asarray(i0, dtype=float)[o]          # I_no_scale_pks
         first = [s.split(";")[0].split() for s in self.hkl]
-        self.h, self.k, self.l = (np.array([int(float(f[i])) if len(f) == 3 else 0 for f in first], dtype=int)
-                                  for i in range(3))
+        self.h, self.k, self.l = np.array([f if len(f) == 3 else (0, 0, 0) for f in first],
+                                          dtype=float).reshape(-1, 3).astype(int).T
         self.lam = lam                                    # simulation wavelength, if known
         self.lp = dict(lp or NO_LP)
         self.wt = self.wt_esd = None
@@ -803,16 +803,17 @@ class LibPhase:
 
 
 PEAKS_SUFFIX = "_peaks.txt"         # peak_search.py's output; Read or find peaks (folder) takes only these
+TUBE_NAMES = {"Cu Kb": "Cu Kβ", "W La": "W Lα"}      # peak_search.TUBE_LINES, as shown
 PEAK_OWN_TOL = 0.01                 # a peak file's heights within 1% (+1 count) of Yobs: from this pattern
 
 
 def read_peak_file(path):
     """A peak list -> dict(x, I, height, bkg, is_d, lam, source). Accepted layouts ('#' lines are
-    comments; '# wavelength x', '# source path' and a '# d' line are read):
+    comments; '# wavelength x', '# source path', a '# d' line and '# removed' lines are read):
       peak_search.py:  pos2th height localbkg area flank  -> I = height - localbkg (net height)
       2θ I  (or d I after a '# d' line)
       2θ    (or d): every peak the same height."""
-    meta, rows, ps_layout, is_d = {}, [], False, False
+    meta, rows, ps_layout, is_d, removed = {}, [], False, False, []
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             s = line.strip()
@@ -825,6 +826,13 @@ def read_peak_file(path):
                     ps_layout = True
                 if re.fullmatch(r"d(\s+i)?", low):
                     is_d = True
+                parts = body.split()
+                if len(parts) == 6 and parts[0] == "removed":       # peak_search.tube_lines, left out of the list
+                    try:
+                        removed.append((parts[1].replace("_", " "), *map(float, parts[2:])))
+                    except ValueError:
+                        pass
+                    continue
                 parts = body.split(None, 1)
                 if len(parts) == 2 and parts[0].lower() in ("wavelength", "source", "shift"):
                     meta[parts[0].lower()] = parts[1].strip()
@@ -845,7 +853,8 @@ def read_peak_file(path):
     else:
         inten = np.array([r[1] if len(r) >= 2 else 1.0 for r in rows])
     return dict(x=x, I=np.clip(inten, 0.0, None), height=height, bkg=bkg, is_d=is_d,
-                lam=fnum(meta.get("wavelength")), source=meta.get("source", ""), shift=meta.get("shift", ""))
+                lam=fnum(meta.get("wavelength")), source=meta.get("source", ""), shift=meta.get("shift", ""),
+                removed=removed)
 
 
 def is_peak_file(path):
@@ -891,11 +900,27 @@ class PeakPhase(LibPhase):
         self.wt = self.wt_esd = None
         self.own = False
         self.xo, self.I, self.rel, self.y = np.full(n, np.nan), np.zeros(n), np.zeros(n), np.zeros(0)
+        self.tube = ""                                  # what the lines are, in a list tube_lists() makes
+        self.removed = p["removed"]
 
     @property
     def label(self):
         """The name shown in the list and legend."""
         return self.id
+
+    def tube_lists(self):
+        """The Cu Kβ and W Lα lines Find peaks left out of this list, a PeakPhase each, to draw them."""
+        out = []
+        for name in sorted({r[0] for r in self.removed}):
+            q = copy.copy(self)
+            x, height, bkg, q.ka = np.array(sorted(r[1:] for r in self.removed if r[0] == name)).T
+            n = len(x)
+            q.tube, q.removed = TUBE_NAMES.get(name, name), []
+            q.id, q.name = f"{q.tube} (removed)", f"{self.name} {name}"
+            q.x_in, q.height, q.i0 = x, height, np.clip(height - bkg, 0.0, None)
+            q.hkl, q.m, q.h, q.k, q.l = [""] * n, np.ones(n, dtype=int), *[np.zeros(n, dtype=int)] * 3
+            out.append(q)
+        return out
 
     def placed(self, pat):
         """A copy on pat's x axis: 2θ as given (converted through d when the file's wavelength
@@ -954,18 +979,26 @@ class PeakPhase(LibPhase):
         return float(np.mean(np.abs(yo - h) <= PEAK_OWN_TOL * np.abs(h) + 1.0)) >= 0.8
 
 
-def find_peaks_file(pat, sig_mult=5.0):
+def find_peaks_file(pat, sig_mult=5.0, remove=()):
     """Peak search (peak_search.py, its defaults but sig_mult) of pattern pat's Yobs; writes
-    <stem>_peaks.txt next to the pattern's file, overwriting an older one. Returns (path, n peaks)."""
+    <stem>_peaks.txt next to the pattern's file, overwriting an older one. remove: names in
+    peak_search.TUBE_LINES, the lines to leave out of the list. Returns (path, n peaks, what was removed, as text)."""
     import peak_search as ps
     if not getattr(pat, "has_obs", False) or getattr(pat, "yobs", None) is None:
         raise ValueError("no observed pattern to search")
     if not pat.file:
         raise ValueError("the pattern has no file to write the peaks beside")
     cands, smooth, strip_from = ps.search(pat.x, pat.yobs, sig_mult=sig_mult)
-    step = float(np.median(np.diff(pat.x)))
+    step, removed, note = float(np.median(np.diff(pat.x))), [], ""
+    if remove and not (pat.axis == "2theta" and ps.is_cu(pat.lam)):
+        note = "; nothing removed: the pattern's wavelength is not Cu Kα"
+    elif remove:
+        tube = {k: v for k, v in ps.tube_lines(pat.x, pat.yobs, cands).items() if v[0] in remove}
+        removed = [(name, ka, cands[k]) for k, (name, ka) in sorted(tube.items())]
+        cands = [c for k, c in enumerate(cands) if k not in tube]
+        note = "; removed " + ", ".join(f"{sum(r[0] == n for r in removed)} {TUBE_NAMES[n]}" for n in remove)
     text = ps.peaks_text(cands, source=pat.file, step=step, smooth_used=smooth, sig_mult=sig_mult,
-                         strip_from=strip_from, wavelength=pat.lam if pat.axis == "2theta" else None)
+                         strip_from=strip_from, wavelength=pat.lam if pat.axis == "2theta" else None, removed=removed)
     move = getattr(pat, "_shift", None)               # Manipulate's: the positions are the shifted ones
     if move:
         line = "# shift " + " ".join(str(v) for v in move)
@@ -973,7 +1006,7 @@ def find_peaks_file(pat, sig_mult=5.0):
     path = ps.peaks_path(pat.file)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
-    return path, len(cands)
+    return path, len(cands), note
 
 
 def load_lib_file(path):

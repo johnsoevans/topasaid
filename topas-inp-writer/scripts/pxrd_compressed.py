@@ -12,6 +12,9 @@ suffix), space-group index into sg_list, cell (a b c al be ga, float16: display 
 uniaxial a/c split only), T (K) and P (kPa)
 (float32, NaN unknown), flags (bit 0 organic, bit 1 uniaxial), element bit mask (two uint64:
 ELEMENTS order), n_dup (entries of the master folded into this one as close duplicates), n_lines.
+Optional, for semiquant.py: rir = strongest I0 / (cell mass x cell volume), stored as log10 (float16, 0.4 %; NaN
+unknown), which makes the relative intensities absolute, for equal weights. Not the published I/Ic. Files made
+before 31 Dec 2026 have none.
 Per line, entries one after another, d descending: q = 1/d in steps of QSTEP (uint16, stored as
 differences within each entry), I0 = the line's summed i_no_scale_pks (no Lorentz-polarisation:
 re-applied for the pattern's instrument) as a uint8 log code relative to the entry's strongest
@@ -133,6 +136,21 @@ def added_folder(path) -> str:
     return os.path.splitext(os.path.abspath(str(path)))[0] + "_added"
 
 
+def database_root() -> str:
+    """The usual folder of downloaded databases (get_database.py): ~/topasaid_database."""
+    return os.path.join(os.path.expanduser("~"), "topasaid_database")
+
+
+def zip_places(folder, name=CIF_ZIP) -> tuple:
+    """Where a compressed library's CIF zip may be, the first choice first: beside the library, in the folder
+    above, in database_root(), beside another database there (one zip can serve them all)."""
+    folder, root = os.path.abspath(str(folder)), database_root()
+    places = [folder, os.path.dirname(folder), root]
+    if os.path.isdir(root):
+        places += sorted(e.path for e in os.scandir(root) if e.is_dir())
+    return tuple(dict.fromkeys(os.path.join(d, name) for d in places))
+
+
 _zips: dict = {}
 
 
@@ -157,7 +175,7 @@ def close_zip(path):
 def cif_file(folder, rel, zips=(CIF_ZIP, ADDED_CIF_ZIP)) -> str:
     """Absolute path of a library CIF (rel: 'cif/<stem>.cif') in a library folder: the loose file
     when it exists, else extracted there from the first of zips that holds it (so each CIF is read
-    from the zip once). A CIF in none gives the path anyway: the caller's open reports it missing."""
+    from the zip once). zips: names in the folder, or whole paths. A CIF in none gives the path anyway: the caller's open reports it missing."""
     path = os.path.abspath(os.path.join(str(folder), rel))
     if os.path.exists(path):
         return path
@@ -200,6 +218,14 @@ def masks_of(formulas) -> np.ndarray:
     for k, f in enumerate(formulas):
         out[k] = element_mask(formula_elements(f))
     return out
+
+
+def cell_volume(a, b, c, al, be, ga) -> float:
+    """The volume of a cell (A, degrees; a missing angle is 90); NaN without its lengths."""
+    if not (a and b and c):
+        return float("nan")
+    x, y, z = np.cos(np.radians([v or 90.0 for v in (al, be, ga)]))
+    return float(a * b * c * np.sqrt(max(1 - x * x - y * y - z * z + 2 * x * y * z, 0.0)))
 
 
 # --------------------------------------------------------------------------
@@ -325,6 +351,7 @@ class CompressedLib:
             uni = (self.flags & F_UNIAXIAL) != 0
             self.l_off = np.full(self.n, -1, np.int64)  # start of each uniaxial entry's l values
             self.l_off[uni] = np.concatenate([[0], np.cumsum(self.n_lines[uni])[:-1]]) if uni.any() else []
+        self.rir = 10.0 ** arr["rir"].astype(np.float64) if "rir" in arr else None      # semi-quant
         self._index = None
         self.added = self.meta.get("added") or {}       # {entry id: fingerprint} of entries added here
         self.left_out = _texts(arr["left_out"]) if "left_out" in arr else []
@@ -390,11 +417,11 @@ class CompressedLib:
 
     def cif_file(self, i) -> str:
         """Absolute path of entry i's CIF (cif_file): in the side folder for an added entry, else
-        beside the library, in the zip its meta names."""
+        beside the library, from the zip its meta names (zip_places)."""
         rel = self.value("cif_path", i)
         if self.ids[i] in self.added:
             return cif_file(added_folder(self.path), rel)
-        return cif_file(self.folder, rel, (self.meta.get("cif_zip") or CIF_ZIP,))
+        return cif_file(self.folder, rel, zip_places(self.folder, self.meta.get("cif_zip") or CIF_ZIP))
 
     def uniaxial(self) -> np.ndarray:
         """Which entries are flagged uniaxial (a boolean array)."""

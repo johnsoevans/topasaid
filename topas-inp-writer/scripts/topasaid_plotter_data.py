@@ -9,9 +9,11 @@
 """
 
 import copy
+import filecmp
 import json
 import os
 import re
+import shutil
 
 from read_riet import find_outputs, FIT_EXT, Pattern, riet_header, xdd_files
 from read_pattern import header_wavelength
@@ -24,7 +26,7 @@ from plot_library import (default_lib_dir, is_tick_file, LIB_DEFAULT_KEY, lib_sp
 # File kinds (the .riet reader, Phase and Pattern are in read_riet.py)
 # --------------------------------------------------------------------------
 KINDS = {".inp": "inp", FIT_EXT: "fit"}              # anything else is a plain pattern
-MAX_MODELS = 300
+MAX_MODELS = 2000            # the most files the Model list holds (model_entries, extend_models)
 
 
 def file_kind(path):
@@ -78,18 +80,37 @@ def model_label(path, name=None):
             + (f", Rwp {rwp:.3f})" if rwp is not None else ")"))
 
 
+class FileList(list):
+    """A Model list that knows how many files did not fit in it (left; at most MAX_MODELS are held)."""
+    def __init__(self, items=(), left=0):
+        super().__init__(items)
+        self.left = left
+
+
+def left_count(models):
+    """How many files did not fit in the Model list models (0 for a plain list)."""
+    return getattr(models, "left", 0)
+
+
+def left_text(models):
+    """'700 more files not listed ...' when some did not fit in the Model list models, else ''."""
+    n = left_count(models)
+    return f"{n} more file{'s' if n > 1 else ''} not listed: the list holds at most {MAX_MODELS}" if n else ""
+
+
 def model_entries(paths):
-    """[{'path', 'label'}] for the readable .riet files and plain patterns among paths (at most
-    MAX_MODELS); labels are paths relative to the files' common folder."""
-    paths = [os.path.abspath(p) for p in paths if is_model_file(p)][:MAX_MODELS]
+    """[{'path', 'label'}] (a FileList) for the readable .riet files and plain patterns among paths,
+    at most MAX_MODELS; labels are paths relative to the files' common folder."""
+    paths = [os.path.abspath(p) for p in paths if is_model_file(p)]
+    left, paths = max(len(paths) - MAX_MODELS, 0), paths[:MAX_MODELS]
     if not paths:
-        return []
+        return FileList()
     try:
         base = os.path.commonpath([os.path.dirname(p) for p in paths])
     except ValueError:                                  # different drives
         base = None
     out = [{"path": p, "label": model_label(p, os.path.relpath(p, base) if base else p)} for p in paths]
-    return [m for m in out if m["label"]]
+    return FileList([m for m in out if m["label"]], left)
 
 
 def extend_models(models, paths):
@@ -103,30 +124,47 @@ def extend_models(models, paths):
     except ValueError:                                  # different drives
         base0 = base = None
     if base is None or base != base0:
-        return model_entries(old + list(paths))
+        out = model_entries(old + list(paths))
+        out.left += left_count(models)
+        return out
     room = max(MAX_MODELS - len(models), 0)
-    new = [os.path.abspath(p) for p in paths if is_model_file(p)][:room]
-    out = [{"path": p, "label": model_label(p, os.path.relpath(p, base))} for p in new]
-    return list(models) + [m for m in out if m["label"]]
+    new = [os.path.abspath(p) for p in paths if is_model_file(p)]
+    out = [{"path": p, "label": model_label(p, os.path.relpath(p, base))} for p in new[:room]]
+    return FileList(list(models) + [m for m in out if m["label"]], left_count(models) + max(len(new) - room, 0))
+
+
+def copy_to_list(path, have):
+    """A copy of path to list beside it: <stem>_copy.<ext>, _copy2, ... in the same folder (what is kept for a
+    pattern - ticks, shift, colour - goes by its file's path, so one file cannot be listed twice). have: the
+    paths listed (normcase). A copy already there is used again when it holds the same and is not listed."""
+    stem, ext = os.path.splitext(os.path.abspath(path))
+    stem, n = re.sub(r"_copy\d*$", "", stem), 1
+    while True:
+        new = f"{stem}_copy{n if n > 1 else ''}{ext}"
+        if os.path.normcase(new) not in have:
+            if not os.path.exists(new):
+                shutil.copyfile(path, new)
+                return new
+            if filecmp.cmp(path, new, shallow=False):
+                return new
+        n += 1
 
 
 def riet_files(folder, recursive=False, keep=None):
-    """The .riet files in folder (and, if recursive, its subfolders), sorted, at most MAX_MODELS.
+    """The .riet files in folder (and, if recursive, its subfolders), sorted: all of them.
     keep: another test of the file name (folder_files: the plain patterns)."""
     keep = keep or (lambda f: file_kind(f) == "fit")
     if not recursive:
         try:
             return [os.path.join(folder, f) for f in sorted(os.listdir(folder), key=natural_key)
-                    if keep(f)][:MAX_MODELS]
+                    if keep(f)]
         except OSError:
             return []
     out = []
     for root, dirs, files in os.walk(folder):
         dirs.sort(key=natural_key)
         out += [os.path.join(root, f) for f in sorted(files, key=natural_key) if keep(f)]
-        if len(out) >= MAX_MODELS:
-            break
-    return out[:MAX_MODELS]
+    return out
 
 
 def natural_key(name):
@@ -139,7 +177,7 @@ PLOTTER_FILES = (MANIPULATED, "nmf_components", "_nmf")      # name endings of .
 
 
 def folder_files(folder, recursive=False):
-    """What Open folder lists: the .riet files, else (none there) the plain patterns (DATA_EXTS),
+    """What Open folder lists (model_entries keeps the first MAX_MODELS): the .riet files, else (none there) the plain patterns (DATA_EXTS),
     leaving out files the plotter wrote (PLOTTER_FILES) unless the folder holds nothing else."""
     out = riet_files(folder, recursive)
     if out:

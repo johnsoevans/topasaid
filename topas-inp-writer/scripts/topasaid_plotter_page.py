@@ -177,6 +177,9 @@ class Page:
                                     "Edit the labels in Peak search and labels. Click again or press Esc to stop.",
                                     target="label_btn", placement="bottom", delay=TIP_DELAY, trigger=TIP_TRIGGER,
                                     className="rp-tip"),
+                        *self.plot_tools(),
+                        # what Manipulate pattern has done to the pattern shown (mn_load)
+                        html.Div(id="mn_applied", className="rp-applied"),
                         html.Div(id="cursor_readout", className="rp-readout",
                                  title="The point under the mouse, in 2θ, d and Q.\n"
                                        "Measure: click two points (a third click starts again). In overlay, "
@@ -185,9 +188,7 @@ class Page:
                                        "Shift-click selects a block, Ctrl-click adds one. Right-click a pattern to "
                                        "untick it.\n"
                                        "Mouse wheel: pans x (roll away: to the left). Shift + wheel: zooms x (roll "
-                                       "away: narrower)."),
-                        # what Manipulate pattern has done to the pattern shown (mn_load)
-                        html.Div(id="mn_applied", className="rp-applied"), *self.plot_tools()]),
+                                       "away: narrower).")]),
                     dcc.Graph(id="graph", config={"displaylogo": False, "responsive": False,
                                                   "toImageButtonOptions": {"format": "svg"}})]),
                 self.help_panel()]),
@@ -195,6 +196,12 @@ class Page:
             dcc.Store(id="cursor_info"),
             dcc.Store(id="drag_hook"),
             dcc.Store(id="mp_click"),
+            dcc.Store(id="leg_click"),                  # single view: the legend groups shown and hidden (tplot.legend)
+            dcc.Store(id="mp_data"),                    # the pattern list: its rows, their state (patterns.js draws them),
+            dcc.Store(id="mp_state"),
+            dcc.Store(id="mp_done"),
+            dcc.Store(id="mp_edit"),                    # ... the boxes changed on the page,
+            dcc.Store(id="mp_rev"),                     # ... and a stamp: ticks or scales have changed
             dcc.Store(id="tick_range"),
             dcc.Store(id="row_pick"),
             dcc.Store(id="row_delete"),
@@ -223,6 +230,7 @@ class Page:
             dcc.Store(id="mn_key"),                     # ... the pattern its boxes show
             dcc.Store(id="mn_edited"),
             dcc.Store(id="open_req"),
+            dcc.ConfirmDialog(id="open_ask"),           # opening more than ASK_ABOVE patterns
             dcc.Store(id="reload_req"),
             dcc.Store(id="export_req"),
             dcc.Store(id="export_img"),
@@ -233,19 +241,32 @@ class Page:
 
     @staticmethod
     def plot_tools():
-        """The icons at the right of the line above the plot: the most used settings, also in the panels.
-        tplot.tools switches the setting, tplot.tools_mark shows which are on (or do nothing here)."""
-        tools = [("auto_y", "rp-i rp-i-ymax", "Y max = Yobs max in view: rescale y at each zoom, to the highest observed "
-                  "point shown. Off: a zoom keeps the y range you drew."),
-                 ("bkg", "rp-i rp-i-bkg", "Show the background (single view)."),
-                 ("sub", "rp-i rp-i-sub", "Subtract the background from every pattern. The files are not changed."),
-                 ("phases", "bi bi-gem", "Step to the next way of drawing Rietveld phases."),
-                 ("theme", "bi bi-circle-half", "Light / dark.")]
+        """The settings' icons, after the three tools at the left of the line above the plot, in groups: what is drawn;
+        Rietveld extras; many patterns; the view. All are also in the panels. tplot.tools switches the setting,
+        tplot.tools_mark shows which are on (or do nothing here). tick_all is an action, not a setting: Multiple
+        patterns' own Tick all (mp_tick_all)."""
+        groups = [
+            [("obs", "rp-i rp-i-obs", "Show the observed data."),
+             ("calc", "rp-i rp-i-calc", "Show the calculated curve. Overlay and waterfall: Yobs, or Yobs + Ycalc."),
+             ("diff", "rp-i rp-i-diff", "Show the difference (single view)."),
+             ("bkg", "rp-i rp-i-bkg", "Show the background (single view)."),
+             ("sub", "rp-i rp-i-sub", "Subtract the background from every pattern. The files are not changed.")],
+            [("hkl", "rp-i rp-i-hkl", "Step through hkl ticks, sticks, none (single view)."),
+             ("phases", "bi bi-gem", "Step to the next way of drawing Rietveld phases."),
+             ("pie", "bi bi-pie-chart", "Show the wt% pie (single view)."),
+             ("legend", "bi bi-list-ul", "Show the legend. Overlay and waterfall: the pattern names.")],
+            [("tick_all", "bi bi-check2-square", "Tick all the patterns in the list, as Tick all in Multiple patterns."),
+             ("focus", "bi bi-highlighter", "Grey all but the pattern shown and the selected ones (Shift-click or Ctrl-click "
+              "to select)."),
+             ("colour", "bi bi-palette", "Step to the next Colour by: what the patterns are coloured by.")],
+            [("auto_y", "rp-i rp-i-ymax", "Y max = Yobs max in view: rescale y at each zoom, to the highest observed "
+              "point shown. Off: a zoom keeps the y range you drew."),
+             ("theme", "bi bi-circle-half", "Light / dark.")]]
         return [html.Div(className="rp-tools", children=[
             c for key, icon, tip in tools for c in (
                 html.Button(html.I(className=icon), id="tool_" + key, className="rp-ruler", **{"aria-label": tip}),
                 dbc.Tooltip(tip, target="tool_" + key, placement="bottom", delay=RAIL_DELAY, trigger=TIP_TRIGGER,
-                            className="rp-tip"))])]
+                            className="rp-tip"))]) for tools in groups]
 
     def top_bar(self):
         """One row: the name and 'Models:' over the rail and panel (the colon at the plot's left
@@ -354,7 +375,7 @@ class Page:
                 "peaks": self.peaks_section, "search": self.library_section,
                 "trends": lambda: trends_section(self.st), "save": self.save_section,
                 "rietveld": self.rietveld_section, "settings": self.settings_section}
-        if self.nmf:                                    # in development (topasaid_plotter_nmf.py)
+        if self.nmf:                                    # (topasaid_plotter_nmf.py)
             body["nmf"] = self.nmf.section
         return [html.Div(id="panel_" + k, className="rp-panel", style=None if k == first else {"display": "none"},
                          children=[html.Div(html.Span(title, id="ptitle_" + k), className="rp-panel-title"),
@@ -396,6 +417,16 @@ class Page:
                                 *[Output("tool_" + k, "className") for k in ("auto_y", "bkg", "sub", "phases", "theme")],
                                 Input("auto_y", "value"), Input("show", "value"), Input("bkg_mode", "value"),
                                 Input("phase_mode", "value"), Input("theme", "value"), Input("dim_state", "data"))
+        new = ("obs", "calc", "diff", "pie", "legend", "hkl", "focus", "colour")
+        kept = (("obs_mode", "value"), ("show", "value"), ("show_ph", "value"), ("mp_show", "value"), ("mp_labels", "value"),
+                ("mp_focus", "value"), ("mp_colour_by", "value"))
+        app.clientside_callback(ClientsideFunction("tplot", "tools_more"),
+                                *[Output(*k, allow_duplicate=True) for k in kept],
+                                *[Input("tool_" + k, "n_clicks") for k in new], *[State(*k) for k in kept],
+                                State("mp_colour_by", "options"), State("dim_state", "data"), prevent_initial_call=True)
+        app.clientside_callback(ClientsideFunction("tplot", "tools_more_mark"),
+                                *[Output("tool_" + k, "className") for k in new],
+                                *[Input(*k) for k in kept], Input("dim_state", "data"))
         app.clientside_callback(ClientsideFunction("tplot", "phases_next"), Output("phase_mode", "value"),
                                 Input("tool_phases", "n_clicks"), State("phase_mode", "value"),
                                 State("phase_mode", "options"), prevent_initial_call=True)
@@ -488,7 +519,8 @@ class Page:
             _tip("open_dir", "Open every " + FIT_EXT + " file in a folder in the Model list. If there are none, "
                  ".xy, .xye and .raw patterns are opened."),
             html.Div(_check("open_add", "add to the Model list (don't replace it)", False), id="open_add_box"),
-            _tip("open_add_box", "Ticked: Add files to the Model list.\n"
+            _tip("open_add_box", "Ticked: Add files to the Model list. A file that is listed already is added again as a "
+                                 "copy, <name>_copy, written beside it (when it is the only file picked).\n"
                                  "Unticked: Replace the current models."),
             _sub("Keep up to date"),
             _bar(_btn("Refresh", "refresh"), _tick("watch", "auto-reload on change", True)),

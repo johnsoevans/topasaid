@@ -1,6 +1,6 @@
 # instrument.toml -- the skill's default instrument and its general peak shape.
 #
-# Three things describe an instrument (SKILL.md "The instrument", rule SM10):
+# Three things describe an instrument (SKILL.md "The instrument"):
 #
 # 1. Radiation, monochromator (LP) angle, offset correction: an entry of
 #    topas-inp-writer's scripts/instrument_descriptions.toml, named by `entry`

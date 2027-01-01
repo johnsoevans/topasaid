@@ -115,6 +115,7 @@ Open only what's relevant.
 - `29-indexing-workflow-conventions.md` — **read for any peak-search/peak-fitting/indexing/Pawley session.** Same kind of file and same no-external-citation rule; two sequences, `(FI…)` peak fitting and `(IN…)` indexing.
 - `30-modulated-structures.md` — **V9 only.** Modulation vectors, superspace symmetry (`mod_tau`, symbols, CIF operators), displacive/occupancy/ADP/moment modulation, crenel/sawtooth/Legendre, one str per satellite order, single-crystal files, twins, extinction, msCIF, messages.
 - `31-electron-diffraction.md` — **V9 only.** Dynamical 3D ED from PETS2: `#inp_from_cif_pets`, `ed_crystal`/`xdd_ed`, beam selection, Bethe potentials, thickness, absorption, partial charges, frame orientation, `ed_invert_hand`, `r_f`, messages.
+- `35-multivariate-conventions.md` — **read for a large set of patterns, or any question of which patterns are alike or what changes along a series, before the phases are known.** Clustering and NMF (`scripts/cluster_patterns.py`, `scripts/nmf_patterns.py`): which to use and how to read the results. To identify the phases of a large set and refine every pattern, go on to topas-search-match's `references/large-sets.md`. Rules `(MV…)`, same no-external-citation rule.
 
 **Worked examples:**
 - `example_inp_files/example_inp_files_index.md` — bundled, no `TOPAS_DIR` needed; check first.
@@ -158,6 +159,8 @@ Open only what's relevant.
 | a spherical-harmonics series as a pole figure or 3D surface | `plot_sh_sphere.py` — **keep its "not extensively tested" banner** |
 | a plot of an XY(E) file, or a quick look at a fit's `.riet` while working | `plot_xy.py` (see "Run and plot" below) |
 | a final, multiphase or publication Rietveld plot, any search-match plot, phase contributions, stick (phase-ID) ticks or a wt% pie | `topasaid_plotter.py` + the `Rietveld_Plot_` macros in `topasaid_macros.inc` — setup in `references/34-rietveld-plotting.md` |
+| many patterns sorted into groups of similar ones, or a typical pattern of each | `cluster_patterns.py`, following `references/35-multivariate-conventions.md` |
+| the components of a series of patterns (NMF), or how their amounts change | `nmf_patterns.py`, following the same file |
 | the final report as `.docx` | `build_report_docx.py` — don't hand-format a `.docx` or use `pandoc` |
 | "fix columns", or aligned `site` lines | `fix_columns.py` |
 | a `.inp` reindented "hierarchically" | `format_inp_hierarchy.py` |
@@ -249,6 +252,8 @@ Both verified by running `tc.exe`:
 To debug, compare `iters 0` Rwp of an explicit all-atom `P1` version against the reduced version: if they agree, the bug is shared (e.g. `scale`), not the orbit reduction.
 
 ## Converting a CIF file to `str` format
+
+**No CIF for a phase?** Look in the user's PXRD library first: `python scripts/get_cif.py "ZnO"` lists its entries, `python scripts/get_cif.py cod_1011259 --to FOLDER` copies a CIF.
 
 **Use `python scripts/cif_to_str.py input.cif`**, not a hand mapping or `cif1.exe`. It derives constraints from the CIF's `_symmetry_equiv_pos_as_xyz` loop, per coordinate:
 

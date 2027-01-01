@@ -7,7 +7,7 @@ scoring.py -- the Python screen: rank library entries against one observed patte
 
 LIB is the full library (its folder, or its pxrd_library.sqlite) or a compressed one
 (pxrd_library_compressed.sqlite from compress_library.py, or a folder holding only that file);
-default $TOPAS_SEARCH_LIB, else the plotter's default library, else ~/topasaid/pxrd_library. verify.py needs a full-library screen.
+default $TOPAS_SEARCH_LIB, else the plotter's default library, else ~/topasaid/pxrd_library. verify.py takes either.
 
 PATTERN is .xy, .xye or Bruker .raw (read by topas-inp-writer's
 peak_search.load_pattern, with a timeout; a .raw is copied into the work
@@ -38,8 +38,8 @@ Steps:
      the same picks in every test so far, not guaranteed;
   3. look-alikes are grouped by peak-list similarity (one slot, ranked
      alternatives; representative = an entry the user flagged preferred,
-     else measured nearest the sample temperature
-     among the near-best);
+     else, among the near-best, one whose CIF has thermal
+     parameters, measured near the sample temperature);
   4. iterative residual subtraction (best group's peaks explained, everything
      re-scored on what is left), 3 rounds;
   5. wide-cell pass: if more than WIDE_TRIGGER of the peak area is still
@@ -77,6 +77,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -294,8 +295,17 @@ def chemistry_ok(parts, els, formula):
     return any(PL.chemistry_matches(p, els, comp=comp) for p in parts)
 
 
+_LOADED = {}                # load_candidates(keep=True): the last search's candidates, and its arguments
+
+
+def left_out(row, leave_out, no_organic):
+    """Whether the user's choices leave an entry out of the search: named (leave_out: ids), or organic
+    (no_organic; smcommon.is_organic, so hydrated carbonates stay)."""
+    return row["entry_id"] in leave_out or (no_organic and sm.is_organic(row["formula"]))
+
+
 def load_candidates(conn, inst, elements=None, require=None, excluded=None, include_molecular=False,
-                    entry_ids=None, chemistry=None):
+                    entry_ids=None, chemistry=None, leave_out=(), no_organic=False, keep=False):
     """Entries whose chemistry fits. An entry with no formula has unknown
     chemistry: it is searched only when the search names no elements at all
     (every structure), and otherwise logged in `excluded`, never dropped silently.
@@ -303,13 +313,30 @@ def load_candidates(conn, inst, elements=None, require=None, excluded=None, incl
     include_molecular. entry_ids: only these entries (the chemistry filters still apply).
     chemistry: a query in the plotter's syntax (parse_chemistry), as well as elements/require.
     The peaks are the merged peaks for inst (library.merged_for: stored, or computed when the
-    pattern's instrument is not the library's)."""
+    pattern's instrument is not the library's).
+    leave_out, no_organic: entries not to search (left_out). keep: keep the candidates in memory for the
+    next call with the same arguments (many patterns of one kind: large_set.py)."""
     import library as L
+    if keep:
+        key = (conn.execute("PRAGMA database_list").fetchone()[2], inst["hash"], *(repr(v) for v in (
+            elements, require, include_molecular, entry_ids, chemistry, sorted(leave_out), no_organic)))
+        if _LOADED.get("key") != key:
+            _LOADED.clear()
+            ex = []
+            got = load_candidates(conn, inst, elements, require, ex, include_molecular, entry_ids, chemistry,
+                                  leave_out, no_organic)
+            _LOADED.update(key=key, cands=got, excluded=ex)
+        if excluded is not None:
+            excluded += _LOADED["excluded"]
+        return list(_LOADED["cands"])
+    leave_out = set(leave_out)
     parts = parse_chemistry(chemistry)
     rows = conn.execute("SELECT * FROM entries WHERE status = 'ok'").fetchall()
     if entry_ids is not None:
         keep = set(entry_ids)
         rows = [r for r in rows if r["entry_id"] in keep]
+    if leave_out or no_organic:
+        rows = [r for r in rows if not left_out(r, leave_out, no_organic)]
     keep_rows = []
     for r in rows:
         els = set(L.parse_formula(r["formula"] or ""))
@@ -333,7 +360,8 @@ def load_candidates(conn, inst, elements=None, require=None, excluded=None, incl
             continue
         keep_rows.append(r)
     mp = L.merged_for(conn, [r["entry_id"] for r in keep_rows], inst)
-    return [dict(row=dict(r), d=mp[r["entry_id"]][1], I=mp[r["entry_id"]][2])
+    folder = Path(conn.execute("PRAGMA database_list").fetchone()[2]).parent      # for has_thermal
+    return [dict(row=dict(r), d=mp[r["entry_id"]][1], I=mp[r["entry_id"]][2], folder=folder)
             for r in keep_rows if r["entry_id"] in mp]
 
 
@@ -1456,8 +1484,8 @@ def is_preferred(m):
 def group(scored, obs, sample_t, tick=None, cache=None, best_only=False, limit=None):
     """Greedy grouping of entries whose stick patterns look alike: best score first, each joins
     the first group whose leader (best member) it resembles, else leads a new one. An entry the
-    user flagged preferred (library.py prefer) is its group's representative; otherwise the
-    near-best member measured nearest the sample temperature. tick: called as tick(what, done,
+    user flagged preferred (library.py prefer) is its group's representative; otherwise
+    _choose_reps picks it among the near-best members. tick: called as tick(what, done,
     total), what = 'patterns' (smearing the sticks) then 'look-alikes' (grouping); it may raise
     to stop. cache: a dict kept by the caller for one pattern, holding each entry's smeared
     pattern between calls. best_only: return only the best group (the first: its leader has the
@@ -1541,8 +1569,31 @@ def group(scored, obs, sample_t, tick=None, cache=None, best_only=False, limit=N
     return groups
 
 
+NEAR_T = 30.0               # K: an entry measured this near the sample temperature counts as at it
+
+
+def has_thermal(cand):
+    """smcommon.thermal_in_cif of a candidate, read once; False when its CIF cannot be read."""
+    if "thermal" not in cand:
+        row = cand["row"]
+        try:
+            f = sm.cif_file(cand["folder"], row["cif_path"]) if "folder" in cand else row.lib.cif_file(row.i)
+            cand["thermal"] = sm.thermal_in_cif(Path(f).read_text(encoding="utf-8", errors="replace"))
+        except (OSError, AttributeError, TypeError):
+            cand["thermal"] = False
+    return cand["thermal"]
+
+
+def _compound(row):
+    """An entry's elements and space group: the entries that agree are taken as one compound."""
+    return frozenset(sm.parse_formula(row["formula"] or "")), re.sub(r"\s+", "", (row["sg"] or "").split(":")[0]).lower()
+
+
 def _choose_reps(groups, sample_t):
-    """Each group's score (its leader's) and representative (see group)."""
+    """Each group's score (its leader's) and representative: a preferred entry, else of the members
+    scoring within 20% of the best, those of the compound of the one nearest the sample temperature (no
+    temperature given, or within NEAR_T, counts as at it), and of these the first whose CIF has
+    thermal parameters above zero: an entry without them is often old, or its atoms are not refined."""
     for g in groups:
         top = g["members"][0]["score"]
         g["score"] = top
@@ -1551,10 +1602,14 @@ def _choose_reps(groups, sample_t):
             g["rep"] = max(pref, key=lambda m: m["score"])
             continue
         near = [m for m in g["members"] if m["score"] >= top - 0.2 * abs(top)]
+
         def tkey(m):
             t = m["cand"]["row"]["temperature"]
-            return (abs((t if t is not None else 293.0) - sample_t), -m["score"])
-        g["rep"] = min(near, key=tkey)
+            return (0.0 if t is None else max(0.0, abs(t - sample_t) - NEAR_T), -m["score"])
+        near.sort(key=tkey)
+        kind = _compound(near[0]["cand"]["row"])
+        same = [m for m in near if _compound(m["cand"]["row"]) == kind]
+        g["rep"] = same[0] if len(same) == 1 else next((m for m in same if has_thermal(m["cand"])), same[0])
     return groups
 
 
@@ -1798,7 +1853,8 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
            shortlist=20, rounds=3, echo=True, include_molecular=False,
            xy=None, entry_ids=None, write=True, readonly=False, sig_mult=None, progress=None,
            parallel=True, instrument=None, slits=None, wavelength=None, fixed=None, round_done=None,
-           quick=False, chemistry=None, keep_workers=False):
+           quick=False, chemistry=None, keep_workers=False, leave_out=(), no_organic=False, keep_library=False,
+           analogues=True):
     """The screen. keep_workers: keep the worker processes for the next screen of the same
     library (the plotter: saves starting them each Score; close_workers() stops them).
     chemistry: a query in the plotter's search syntax (parse_chemistry; with or instead of
@@ -1819,7 +1875,11 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
     returns False the rounds end there and the wide-cell pass is skipped (Stop after this round).
     quick: score only the entries ranked highest by an approximate score (quick_scores): much
     faster on a large library, usually the same picks, but not guaranteed; the report then says
-    how many entries were scored (key 'quick')."""
+    how many entries were scored (key 'quick').
+    leave_out, no_organic: entries not to search (left_out); the report says so (key 'left_out'), and
+    verify.py's weak-phase sweep leaves them out too. keep_library: keep a full library's candidates in
+    memory for the next pattern searched in the same way. analogues: False: no analogue search when the
+    main phase is missing (it reads the whole library)."""
     workers = None
     if parallel:
         workers = _KEPT.get(str(lib)) if keep_workers else None
@@ -1833,7 +1893,8 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
     try:
         return _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
                        include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers,
-                       sm.load_instrument(instrument, slits, wavelength), fixed, round_done, quick, chemistry)
+                       sm.load_instrument(instrument, slits, wavelength), fixed, round_done, quick, chemistry,
+                       set(leave_out), no_organic, keep_library, analogues)
     finally:
         if workers is not None and not keep_workers:
             workers.close()
@@ -1841,7 +1902,8 @@ def screen(pattern, lib, elements=None, require=None, out=None, sample_t=293.0,
 
 def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, echo,
             include_molecular, xy, entry_ids, write, readonly, sig_mult, progress, workers, inst,
-            fixed=None, round_done=None, quick=False, chemistry=None):
+            fixed=None, round_done=None, quick=False, chemistry=None, leave_out=frozenset(), no_organic=False,
+            keep_library=False, want_analogues=True):
     """The work of screen(), which documents the arguments; inst: the instrument, loaded; workers: the worker
     processes, or None. Returns the report."""
     lib = Path(lib)
@@ -1850,8 +1912,11 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
     if clib is None and lib.is_file():   # the master given as its file: the rest works on its folder
         lib = lib.parent
     if clib is None and not (lib / sm.DB_NAME).is_file():   # open_db would create an empty one
-        raise SystemExit(f"No library in {lib}: build one with library.py fetch / import_cifs.py, "
-                         "or pass --lib LIB (or set TOPAS_SEARCH_LIB).")
+        raise SystemExit(f"No library in {lib}. Either:\n"
+                         "  - pass --lib LIB (or set TOPAS_SEARCH_LIB), if you have one;\n"
+                         "  - download a ready-made one (COD inorganic entries, 6 MB; 'all' for organic too, 48 MB):\n"
+                         f'      python "{sm.TIW_SCRIPTS / "get_database.py"}" inorganic\n'
+                         "  - build your own with library.py fetch / import_cifs.py.")
     import library as L
     # the library's stored intensities stay for the default instrument; another instrument's
     # are computed in memory (load_candidates, uniaxial_form)
@@ -1882,7 +1947,10 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
     cands, excluded = [], []
     loaded = (compressed_candidates(clib, inst, elements, require, excluded, include_molecular, entry_ids, chemistry)
               if clib is not None else
-              load_candidates(conn, inst, elements, require, excluded, include_molecular, entry_ids, chemistry))
+              load_candidates(conn, inst, elements, require, excluded, include_molecular, entry_ids, chemistry,
+                              leave_out, no_organic, keep_library))
+    if clib is not None and (leave_out or no_organic):
+        loaded = [c for c in loaded if not left_out(c["row"], leave_out, no_organic)]
     if clib is not None and loaded:      # the same test from the library's array (no per-row reads)
         with np.errstate(invalid="ignore"):
             hp = clib.P[np.array([c["row"].i for c in loaded], dtype=np.intp)] > HIGH_PRESSURE_KPA
@@ -1896,7 +1964,7 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
             continue
         cands.append(c)
     cands = cold_organics(cands, sample_t, clib)
-    if quick is None:                        # automatic (SM12a)
+    if quick is None:                        # automatic
         quick = len(cands) > QUICK_AUTO
     if not elements and not chemistry and len(cands) > WIDE_SEARCH:   # no chemistry: few-line chance matches
         obs.full_lines = FULL_LINES_WIDE
@@ -2340,7 +2408,7 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
                 return []
             others = compressed_candidates(clib, inst, entry_ids=[clib.ids[i] for i in np.flatnonzero(ok)])
         else:
-            others = [c for c in load_candidates(conn, inst)
+            others = [c for c in load_candidates(conn, inst, leave_out=leave_out)
                       if c["row"]["entry_id"] not in searched and not organic_row(c["row"])]
         items = [(c["row"]["entry_id"], c) for c in others if not high_pressure(c["row"])]
         if not items:
@@ -2363,7 +2431,7 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
                             "probably not in the library (import its CIF, or see the analogues and cell below)")
             left = active & (obs.satellite == "")
             index = index_cubic(obs.pos[left], area0[left], obs.lam)
-            analogues = find_analogues()
+            analogues = find_analogues() if want_analogues else []
         else:                            # the plotter: only the entries it gave were scored
             warnings.append(f"{100 * frac:.0f}% of the observed peak area is unexplained: a main phase is "
                             "probably not among the entries scored (try other chemistry, or import its CIF)")
@@ -2446,6 +2514,8 @@ def _screen(pattern, lib, elements, require, out, sample_t, shortlist, rounds, e
                   satellites=sats, excluded=excluded,
                   suggest_satellite_lines=len(sats) >= 3, wide_pass=wide_note, warnings=warnings,
                   cubic_index=index, analogues=[entry(g["rep"]) for g in analogues])
+    if leave_out or no_organic:
+        report["left_out"] = dict(organic=bool(no_organic), entries=sorted(leave_out))
     if quick:
         report["quick"] = dict(scored=quick_n, note="quick screen: only the entries ranked highest by an "
                                "approximate score were scored (the same picks as the full screen in tests)")
@@ -2465,6 +2535,10 @@ def print_report(rep):
     """Print a screen's report: the shortlist, satellite lines, exclusions and what is unexplained."""
     print(f"{Path(rep['pattern']).name}: {rep['n_observed']} observed peaks, "
           f"{rep['n_candidates']} library candidates, {len(rep['satellites'])} satellite lines")
+    if rep.get("left_out"):
+        lo = rep["left_out"]
+        print("Left out of the search, as asked: " + " and ".join(
+            (["organic entries"] if lo["organic"] else []) + ([f"{len(lo['entries'])} named entries"] if lo["entries"] else [])))
     if rep.get("quick"):
         print(rep["quick"]["note"] + " (" + ", ".join(f"{k}: {v}" for k, v in rep["quick"]["scored"].items()) + ")")
     print(f"{'slot':>4} {'score':>7} {'rnd':>3}  {'representative':<28} {'formula':<16} {'sg':<12} "
@@ -2528,6 +2602,9 @@ def main(argv=None):
     ap.add_argument("--slits", choices=("fixed", "variable"), help="divergence slits of the pattern")
     ap.add_argument("--wavelength", type=float, help="λ in Å, for an instrument entry that needs one "
                     "(Synchrotron)")
+    ap.add_argument("--no-organic", action="store_true",
+                    help="leave organic entries out (C and H, fewer than 3 O per C): an inorganic sample whose elements include C and H")
+    ap.add_argument("--leave-out", metavar="FILE", help="a file of entry ids not to search (one a line, # comments)")
     ap.add_argument("--quick", action="store_true",
                     help="quick screen whatever the size (default: quick above QUICK_AUTO candidates)")
     ap.add_argument("--exact", action="store_true",
@@ -2536,7 +2613,7 @@ def main(argv=None):
     screen(a.pattern, sm.lib_dir(a.lib, work=False, saved=True), a.elements, a.require, a.out, a.sample_t, a.shortlist, a.rounds,
            include_molecular=a.include_molecular, instrument=a.instrument, slits=a.slits,
            wavelength=a.wavelength, quick=True if a.quick else False if a.exact else None,
-           chemistry=a.chemistry)
+           chemistry=a.chemistry, no_organic=a.no_organic, leave_out=sm.read_ids(a.leave_out))
 
 
 if __name__ == "__main__":

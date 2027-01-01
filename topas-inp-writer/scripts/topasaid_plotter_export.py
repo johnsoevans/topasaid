@@ -235,6 +235,9 @@ def mpl_export(fig, path, st):
             continue
         if tr.type == "bar":                        # the sticks' invisible hover areas
             continue
+        n_handles = len(handles)
+        if tr.visible == "legendonly" and not tr.showlegend:     # clicked off in the legend
+            continue
         ax = axes.get(tr.yaxis or "y", first)
         x = np.array([np.nan if v is None else v for v in tr.x], dtype=float)
         y = np.array([np.nan if v is None else v for v in tr.y], dtype=float)
@@ -261,6 +264,9 @@ def mpl_export(fig, path, st):
                          mew=0.5, label=lab)
             if lab:
                 handles.append((tr.legendrank or 1000, h))
+        if tr.visible == "legendonly":              # listed greyed, as Plotly does
+            for _, h in handles[n_handles:]:
+                h.set_alpha(0.4)
     for key, ax in axes.items():
         la = getattr(L, "yaxis" + key[1:])
         xa = getattr(L, "xaxis" + key[1:])

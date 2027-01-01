@@ -61,6 +61,7 @@ class Labels:
         return _fold("labels", "Labels", [
             _note("Turn on the label button above the plot and click on peaks. Alt-click: exactly where you click."),
             _note("Several rows at once: Shift-click or Ctrl-click anywhere on them, then change one."),
+            _bar(_btn("Clear labels", "lb_clear"), _btn("Convert to peaks entry", "lb_peaks"), cls="rp-fill"),
             html.Div(id="lb_rows", style=LIST_BOX,
                      title="Tick to show; colour; x; y (counts); text (blank: the position); justify; rotate; delete.\n"
                            "(Shift- or Ctrl-) click a row's dots to select it."),
@@ -69,11 +70,9 @@ class Labels:
             _tick("lb_circle", "draw a circle at each point", st["lb_circle"]),
             _row("Circle size", _num("lb_circle_pt", st["lb_circle_pt"], 0.5, "92px", unit="pt", min=0)),
             _row("Circle colour", _colour("lb_circle_color", st["lb_circle_color"])),
-            _bar(_btn("Convert to peaks entry", "lb_peaks"), _btn("Clear labels", "lb_clear"), cls="rp-fill"),
             _tip("lb_peaks", "Write the ticked labels of the pattern shown to <stem>_labels" + PEAKS_SUFFIX + ", and to the "
                  "entries list (Search Match and Entries)."),
             _tip("lb_clear", "Remove every label of every pattern."),
-            _note("Font and size: Display and style, Text."),
         ])
 
     def lb_pats(self):
@@ -172,6 +171,34 @@ class Labels:
                                 exact=bool(c.get("alt"))))
         return None
 
+    def lb_from_peaks(self, text, ldir, pidx):
+        """The peaks of the ticked peak lists as labels of the pattern shown, beside those already there: the lists
+        found in it or, if none is, every one ticked. Returns the status text."""
+        pat = self.pattern_at(pidx)
+        if pat is None or not pat.has_obs:
+            return "Peaks to labels: no observed pattern shown"
+        lists = [p.placed(pat) for p in self.ds.library({"lib_ids": text, "lib_dir": ldir})
+                 if p.peaks and p.spec in self.lib_mem["on"]]
+        if not lists:
+            return "Peaks to labels: tick a peak list first (Find peaks or Read file… adds one, ticked)"
+        own = [p for p in lists if p.match_own(pat)]
+        key, new, same = self.pattern_key(min(pidx or 0, len(self.ds.patterns) - 1)), 0, 0
+        near = 0.5 * float(np.median(np.diff(pat.x)))
+        have = [lb["x"] for lb in self.labels if lb["key"] == key]
+        for p in own or lists:
+            for j in np.where(np.isfinite(p.xo) & (p.xo >= pat.x[0]) & (p.xo <= pat.x[-1]))[0]:
+                x = float(x_in_file(pat, p.xo[[j]])[0])
+                if any(abs(x - v) < near for v in have):
+                    same += 1
+                    continue
+                y = float(p.height[j]) if own else float(np.interp(p.xo[j], pat.x, pat.yobs))
+                self.labels.append(dict(self.lb_new, id=self.lb_id(), key=key, x=x, y=y, text=None, on=True, exact=False,
+                                        rot=True))      # up the page: many, and often close together
+                have.append(x)
+                new += 1
+        return (f"{new} peak{'s' if new != 1 else ''} added to the labels"
+                + (f"; {same} had a label already" if same else ""))
+
     def lb_change(self, e, unit):
         """An edit of a row (labels.js, rows.js): {keys: label ids, field, value}."""
         field, v, ids = e.get("field"), e.get("value"), set(e.get("keys") or ())
@@ -235,14 +262,16 @@ class Labels:
 
     # ---- callbacks ----------------------------------------------------------------------------------
     def labels_callbacks(self):
-        """Clicks on the plot, edits of the rows, Clear labels, and Convert to peaks entry."""
+        """Clicks on the plot, Peaks to labels, edits of the rows, Clear labels, and Convert to peaks entry."""
         app = self.app
         self.sync_colour("lb_circle_color")
 
         @app.callback(Output("lb_rev", "data"), Output("lb_rows", "children"), Output("lb_status", "children"),
                       Input("lb_click", "data"), Input("lb_edit", "data"), Input("lb_clear", "n_clicks"),
-                      State("xunit", "value"), State("lb_xy", "value"), prevent_initial_call=True)
-        def lb_act(click, edit, _c, unit, xy):
+                      Input("pk_to_labels", "n_clicks"),
+                      State("xunit", "value"), State("lb_xy", "value"), State("lib_ids", "value"),
+                      State("lib_dir", "value"), State("pattern", "value"), prevent_initial_call=True)
+        def lb_act(click, edit, _c, _p, unit, xy, text, ldir, pidx):
             """Every change of the labels: the rows at once, the plot through lb_rev."""
             trig, note = ctx.triggered_id, None
             if trig == "lb_click" and click:
@@ -251,6 +280,8 @@ class Labels:
                     return no_update, no_update, note
             elif trig == "lb_edit" and edit:
                 self.lb_change(edit, unit or "native")
+            elif trig == "pk_to_labels":
+                note = self.lb_from_peaks(text, ldir, pidx)
             elif trig == "lb_clear":
                 note = f"{len(self.labels)} label{'s' if len(self.labels) != 1 else ''} removed"
                 self.labels.clear()

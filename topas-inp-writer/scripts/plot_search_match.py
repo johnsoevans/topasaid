@@ -276,11 +276,12 @@ class ScoreJob:
     score_entries. again: what More rounds needs to repeat the run (the app keeps it once the job
     is done). prepare: work to do first, in the thread, so the box and Stop are there at once (the
     library search and Find peaks): called with the job, it sets specs, first, note, quick ... on it;
-    a JobRefused it raises ends the job with that message."""
+    a JobRefused it raises ends the job with that message. before: rounds done by the runs this one goes on
+    from (More rounds), added to the round numbers shown."""
 
     def __init__(self, pat, lib_dir, specs, sig_mult=None, first=(), note="", button="score", best=None, keep=(),
-                 rounds=3, fixed=(), again=None, quick=False, instrument=None, slits=None, prepare=None):
-        self.prepare = prepare
+                 rounds=3, fixed=(), again=None, quick=False, instrument=None, slits=None, prepare=None, before=0):
+        self.prepare, self.before = prepare, before
         self.pat, self.lib_dir, self.specs, self.sig_mult = pat, lib_dir, list(specs), sig_mult
         self.best, self.keep, self.rounds, self.fixed, self.again = best, list(keep), rounds, list(fixed), again
         self.quick, self.instrument, self.slits = quick, instrument, slits
@@ -325,6 +326,9 @@ class ScoreJob:
         """The screen's progress: update label, frac and the timing log; False stops the screen."""
         if not self.marks or self.marks[-1][0] != stage:
             self.marks.append((stage, time.time() - self.t0))
+        if self.before and stage.startswith("round "):   # the screen counts from 1
+            n, _, rest = stage[6:].partition(" ")
+            stage = f"round {int(n) + self.before} {rest}".rstrip()
         self.label = f"{stage}: {done}/{total}"
         self.frac = min(max(done / total, 0.0), 1.0) if total else 0.0
         return not self._stop

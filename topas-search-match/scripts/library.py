@@ -33,7 +33,7 @@ exceeds it is rejected): the Thresholds table of references/search-match-convent
   library.py list [--status ok] [--elements Zn O]
   library.py show ENTRY_ID
   library.py prefer ENTRY_ID [--note TEXT]  flag the user's preferred entry for a phase: the
-                                          screen takes it as its slot's representative (SM11)
+                                          screen takes it as its slot's representative
   library.py prefer --off ENTRY_ID        clear the flag (the note stays)
   library.py prefer --list                preferred entries and every note
   library.py note ENTRY_ID [TEXT]         set an entry's note, shown wherever the entry is
@@ -54,7 +54,7 @@ exceeds it is rejected): the Thresholds table of references/search-match-convent
                                           stay marked in the stored searches, so not refetched
   library.py check-adp [--dry-run]        reject stored entries that fail the ADP check
                                           (ADP_MAX_BEQ)
-  library.py rename-stems [--dry-run]     give every entry the stem SM7 prescribes (IUPAC
+  library.py rename-stems [--dry-run]     give every entry the standard stem (IUPAC
                                           element order, reduced when Z = 1), renaming its
                                           files; lists every entry in stem_renames.csv
   library.py labels [--dry-run]           set every entry's display label from its CIF
@@ -1010,7 +1010,7 @@ def check_adp(conn, lib: Path, dry_run=False) -> list:
 
 
 def rename_stems(conn, lib: Path, dry_run=False) -> tuple[list[dict], Path]:
-    """Give every entry the stem SM7 now prescribes (smcommon.file_stem from its formula and Z),
+    """Give every entry the present standard stem (smcommon.file_stem from its formula and Z),
     renaming its cif/ file (and a failed entry's .str) to match, and write each element symbol of
     the stored formula in its proper case. Every entry is listed, changed or not, in a CSV in the
     library folder (stem_renames.csv; stem_renames_dry_run.csv with dry_run, which changes
@@ -1659,6 +1659,28 @@ def cod_matches(conn, systems, args):
     return found, set(high_p), counts
 
 
+def local_cif(clib, eid):
+    """The path of a compressed library's entry's CIF when it is on this computer (loose or in a zip), else None."""
+    i = clib.index.get(eid)
+    path = clib.cif_file(i) if i is not None else None
+    return path if path and Path(path).is_file() else None
+
+
+def screen_cifs(path):
+    """{COD number: CIF path} of the entries on a screen's shortlist whose CIFs are on this computer already."""
+    sc = json.loads(Path(path).read_text(encoding="utf-8"))
+    clib = None
+    if sc.get("library_kind") == "compressed" and Path(sc["library"]).exists():
+        clib = sm.PC.CompressedLib.load(sm.PC.resolve(sc["library"])[0])
+    out = {}
+    for s in sc["shortlist"]:
+        for e in (s["representative"], *s["alternatives"]):
+            p = local_cif(clib, e["entry_id"]) if clib else e.get("cif_path")
+            if e["entry_id"].startswith("cod_") and p and Path(p).is_file():
+                out[e["entry_id"][4:]] = p
+    return out
+
+
 def download(conn, lib, todo, found, pause):
     """Download and ingest the COD CIFs in todo; a failed download is retried by the next fetch."""
     outcomes = {}
@@ -1681,6 +1703,10 @@ def fetch(conn, lib, inst, args, base=None):
     ones (asking above --confirm-above) and process them. base: the CompressedLib being added to
     (open_target): its entries, and those its master had but it leaves out, are not downloaded
     (a left-out one is when named with --cod-ids)."""
+    local = {}
+    if getattr(args, "screen", None):
+        local = screen_cifs(args.screen)
+        args.cod_ids = [*(args.cod_ids or []), *screen_cod_ids(args.screen)]
     allowed = set(args.elements or [])
     for p in args.precursors or []:
         allowed |= set(parse_formula(p))
@@ -1700,27 +1726,48 @@ def fetch(conn, lib, inst, args, base=None):
     if base is not None:
         cached |= base.index.keys() | (set(base.left_out) - {f"cod_{i}" for i in pinned})
     todo = [i for i in found if f"cod_{i}" not in cached]
+    here = [i for i in todo if i in local]                # CIFs on this computer already: not downloaded
+    todo = [i for i in todo if i not in local]
     n_hp = 0 if args.include_high_pressure else len(high_p - pinned)
     skips = ([f"{counts['organic']} organic"] if counts["organic"] else []) + \
             ([f"{n_hp} high-pressure"] if n_hp else [])
     print(f"{'-'.join(sorted(allowed)) or 'pinned'}: {len(found)} COD matches"
           + (f" ({', '.join(skips)} skipped)" if skips else "")
-          + f", {len(found) - len(todo)} already in the library"
-          + (" or left out of it" if base is not None and base.left_out else "") + f", {len(todo)} to download "
+          + f", {len(found) - len(todo) - len(here)} already in the library"
+          + (" or left out of it" if base is not None and base.left_out else "")
+          + (f", {len(here)} with their CIFs on this computer" if here else "") + f", {len(todo)} to download "
             f"(about {len(todo) * (args.pause + 0.6) / 60:.0f} min)"
           + ("; --include-high-pressure to keep the high-pressure ones" if n_hp else ""))
     if args.dry_run:
         return
+    for i in here:
+        ingest(conn, lib, Path(local[i]).read_bytes(), f"{i}.cif", "cod", "cod")
     if len(todo) > args.confirm_above and not args.yes:
         ans = ""
         if sys.stdin and sys.stdin.isatty():
             ans = input(f"Download {len(todo)} CIFs from COD? [y/N] ").strip().lower()
         if ans != "y":
             print(f"Not downloading: more than {args.confirm_above} new files. Re-run with --yes to go ahead.")
+            if here:
+                process(conn, lib, inst, batch=args.batch)
             return
     if todo:
         download(conn, lib, todo, found, args.pause)
     process(conn, lib, inst, batch=args.batch)
+
+
+def screen_cod_ids(path):
+    """The COD numbers on a screen's shortlist (scoring.py's JSON), representatives and alternatives.
+    The entries from elsewhere (the user's own CIFs) are named: they cannot be fetched."""
+    try:
+        slots = json.loads(Path(path).read_text(encoding="utf-8"))["shortlist"]
+        ids = [e["entry_id"] for s in slots for e in (s["representative"], *s["alternatives"])]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit(f"Cannot read a shortlist from {path}: {e}")
+    own = [i for i in ids if not i.startswith("cod_")]
+    if own:
+        print("Not COD entries, so not fetched (import their CIFs with import_cifs.py): " + ", ".join(own))
+    return list(dict.fromkeys(i[4:] for i in ids if i.startswith("cod_")))
 
 
 # ==========================================================================
@@ -1799,6 +1846,9 @@ def main(argv=None):
     f.add_argument("--exclude", nargs="*", default=[])
     f.add_argument("--precursors", nargs="*", default=[])
     f.add_argument("--cod-ids", nargs="*", default=[])
+    f.add_argument("--screen", metavar="SCREEN.json",
+                   help="also the COD entries on this screen's shortlist, with their alternatives: after a screen "
+                        "with a compressed library, to have them in a full one for verify.py")
     f.add_argument("--dry-run", action="store_true")
     f.add_argument("--yes", action="store_true")
     f.add_argument("--confirm-above", type=int, default=sm.threshold("CONFIRM_ABOVE"))

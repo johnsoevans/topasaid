@@ -48,8 +48,8 @@ import pxrd_compressed as PC  # noqa: E402  (topas-inp-writer)
 TC_TIMEOUT = 600          # default seconds for one tc.exe run
 DB_NAME = "pxrd_library.sqlite"   # inside the library folder (pxrd_library/ by convention)
 # compress_library.py's output is for the screen, the plotter and for adding entries (write_target)
-COMPRESSED_ONLY = ("a compressed library serves scoring.py, the plotter, import_cifs.py and library.py "
-                   "fetch / process only; verify.py and the other library.py commands need a full library "
+COMPRESSED_ONLY = ("of the library.py commands, only fetch and process (and import_cifs.py) work on a "
+                   "compressed library; the others need a full library "
                    "(" + DB_NAME + " and its folder). The entries added to a compressed library are in a "
                    "full library of their own, the folder FILE_added beside it")
 
@@ -61,6 +61,32 @@ def cif_file(lib, rel) -> Path:
     """Absolute path of a CIF of a full library, extracted from its zip if need be
     (pxrd_compressed.cif_file)."""
     return Path(PC.cif_file(lib, rel))
+
+
+def read_ids(path) -> set:
+    """The entry ids in a file: the first word of each line, # starting a comment; none without a file."""
+    out = set()
+    for line in Path(path).read_text(encoding="utf-8").splitlines() if path else ():
+        s = line.split("#")[0].strip()
+        if s:
+            out.add(s.split()[0].split(",")[0])
+    return out
+
+
+_NUMBER = re.compile(r"-?\d*\.?\d+(?:[eE][-+]?\d+)?")
+
+
+def thermal_in_cif(text):
+    """Whether a CIF's text gives any atom a thermal parameter (U or B) above zero."""
+    for loop in re.split(r"(?m)^\s*loop_", text):
+        head = re.findall(r"(?m)^\s*(_atom_site_\S+)", loop)
+        cols = [i for i, h in enumerate(head) if re.search(r"_(U|B)_(iso|equiv|11)|aniso_(U|B)_11", h)]
+        for ln in loop.splitlines() if cols else ():
+            w = ln.split()
+            if len(w) == len(head) and not w[0].startswith("_") \
+                    and any((m := _NUMBER.match(w[i])) and float(m[0]) > 0 for i in cols):
+                return True
+    return False
 
 
 # --------------------------------------------------------------------------
@@ -159,7 +185,7 @@ def write_target(arg: str | None) -> tuple[Path, Path | None]:
 
 
 # --------------------------------------------------------------------------
-# Formulas and names (SM7)
+# Formulas and names
 # --------------------------------------------------------------------------
 # The IUPAC 2005 element sequence (Red Book, Table VI), most electropositive first: the order of
 # the elements in an entry's name. Identical to pymatgen's Element.iupac_ordering (ascending),
@@ -228,7 +254,7 @@ def _count_text(n: float) -> str:
 
 
 def formula_name(formula: str | None, z: float | None = None) -> str | None:
-    """The formula part of an entry's name (SM7), from its formula sum and Z:
+    """The formula part of an entry's name, from its formula sum and Z:
     1. Z = 1 (the formula is the whole cell) and whole-number counts: divide by their greatest
        common divisor ('O192 Si96' -> SiO2); otherwise the counts stay as the CIF gives them;
     2. order: Hill (C, H, then alphabetical) for organics (is_organic), else the IUPAC sequence
@@ -263,7 +289,7 @@ def formula_tag(formula: str | None, z: float | None = None) -> str:
 
 
 def file_stem(entry_id: str, formula: str | None, z: float | None = None) -> str:
-    """An entry's file stem and phase_name: '<entry id>_<formula_tag>' (SM7)."""
+    """An entry's file stem and phase_name: '<entry id>_<formula_tag>'."""
     return f"{entry_id}_{formula_tag(formula, z)}"
 
 

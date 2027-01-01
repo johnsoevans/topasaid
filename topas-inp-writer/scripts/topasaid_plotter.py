@@ -52,17 +52,19 @@ from topasaid_plotter_figure import (axis_to_y, build_figure, cell_text, colors_
                                      setting, style_step, with_title)
 from topasaid_plotter_export import export_figure, find_browser
 from topasaid_plotter_trends import build_trends_figure, register_trends, results_path, source_of
-from plot_library import (last_folder, lib_dir_of, LIB_ENV, lib_specs, load_lib_file, PEAKS_SUFFIX, save_last_folder,
+from plot_library import (is_tick_file, last_folder, lib_current, lib_dir_of, LIB_ENV, lib_specs, load_lib_file, PEAKS_SUFFIX, save_last_folder,
                           STICK_EXTS)
-from topasaid_plotter_data import (choose_input, Dataset, extend_models, find_models, folder_files,
-                                   load_settings, model_entries, parse_set)
-from topasaid_plotter_ui import (_swatch, active_in, ask_open_paths, ASSETS, COLOUR_KEYS, colour_pair, CONTROLS,
+from topasaid_plotter_data import (choose_input, copy_to_list, Dataset, extend_models, FileList, find_models, folder_files,
+                                   is_model_file, left_count, left_text, load_settings, model_entries, parse_set)
+from topasaid_plotter_ui import (_swatch, active_in, ASK_ABOVE, ask_open_paths, ASSETS, COLOUR_KEYS, colour_pair, CONTROLS,
                                  IDLE_EXIT_MIN, IDLE_POLL_S, load_status, MULTI_VIEWS, NMF_ON, pattern_box_style, PHASE_SHOW,
                                  read_row_boxes, RESCAN_S, RESCAN_SETTLE_S, short_key, step, STYLE_KEYS)
 from topasaid_plotter_page import Page
 from topasaid_plotter_manipulate import Manipulate
+from topasaid_plotter_colours import Colours
 from topasaid_plotter_multi import MultiPatterns
 from topasaid_plotter_searchmatch import SearchMatch
+from topasaid_plotter_semiquant import SemiQuant, SQ_ON
 from topasaid_plotter_save import SaveExport
 from topasaid_plotter_session import is_session, Session
 from topasaid_plotter_database import Database
@@ -75,7 +77,7 @@ from topasaid_plotter_data import DATA_EXTS, MAX_MODELS, riet_files, save_settin
 from topasaid_plotter_ui import manual_text  # noqa: F401
 
 
-class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session, Database, Labels):
+class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SemiQuant, SaveExport, Session, Database, Labels):
     """The live plot: the side panels of controls and the figure, for one Dataset (which a Model
     switch or an Open replaces in place). The mixins hold the page (layout, Open / import, Display
     and settings and Phases panels), the Manipulate, Multiple patterns, Search match / Peak search / Rietveld set up,
@@ -105,6 +107,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             self.start_folder(*folder)
         elif files:
             models = model_entries(files)
+            models.left += left_count(files)
             self.picked["models"] = models or None
             self.start["note"] = f"{len(models)} files opened together (◀ ▶ under Model)" if models else None
         # ticks, scale factors and picked colours of the library entries, by entry; the rows are
@@ -121,8 +124,15 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         self.lib_alts = set()                       # look-alikes (slot alternatives) from Score
         self.lib_fits = {}                          # entry -> (cell scale, displacement) from Score ...
         self.lib_fits_for = None                    # ... of this pattern: (item key, its shift: mn_sig)
+        # the displacement Score found for each pattern: item key -> {"h": the height with it, "base": the kind and
+        # height without it, "best": its phase}; use_off: 'apply the best phase's offset to the data' is ticked
+        self.lib_offs, self.use_off = {}, False
+        # legend entries clicked off (single view): legend group -> its library entry, or None for a curve or a
+        # refined phase
+        self.leg_off = {}
         self.job = None                             # the scoring thread and its progress
         self.last_run = None                        # the last finished scoring run, for More rounds
+        self.pk_found = set()                       # the peak files Find peaks wrote
         self.rows_sent = None                       # (lib_ids, lib_dir) whose rows the scoring tick sent
         self.drawn_key = None                       # the settings last drawn on screen (update)
         # Multiple patterns: item key ('<file>|<pattern number>') -> unticked, scale; hidden = deleted
@@ -137,11 +147,15 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         # and, with mp_focus, the patterns drawn in colour (two or more)
         self.mp_selected = set()
         self.mp_keys, self.mp_cache, self.mp_errors = {}, {}, []
-        self.mp_sent = None                         # (rows, pattern shown) the page has (mp_list)
+        self.model_ids = {}                         # the Models box's value -> path (model_id)
+        self.mp_sent = None                         # the rows the page has (mp_list)
+        self.mp_cur = None                          # the pattern shown (its row is the bold one)
+        self.mp_ack = {}                            # page -> its last edit of the list counted (mp_edit)
         # surface view: the pattern of each row drawn, their y, the map's y axis, the number of map
         # traces (2 with mp_focus: grey, then the coloured rows) and the ticks as they were before a
         # box zoom picked rows (restored when the zoom is undone)
         self.surface = {"rows": [], "y": [], "axis": "yaxis", "map_n": 1, "before": None}
+        self.big_req = None                         # an Open of a great many files, until it is confirmed
         self.sent_sig = None                        # draw_sig of the last drawing sent to the page
         # overlay / waterfall: the last figure sent whole (figure_step): its id, the settings it was drawn
         # with (step_key), its parts (figure_parts) and the order of its patterns' traces
@@ -161,9 +175,10 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         self.lb_view, self.lb_sent = None, None
         self.tab_file = None                        # ... the results file a Trends tab shows
         self.exports = {}                           # export jobs the page renders (export_routes)
-        # Clusters and NMF (in development, not released): the panel and hooks exist only when
-        # topasaid_plotter_nmf.py is here and switched on (topasaid_plotter_ui.nmf_on); else None
         self.nmf = None
+        self.colours = Colours(self)                # what the multi views' patterns are coloured by
+        # Clusters and NMF: the panel and hooks; None when its files are missing or it is switched
+        # off (topasaid_plotter_ui.nmf_on)
         if NMF_ON:
             from topasaid_plotter_nmf import NmfPanel
             self.nmf = NmfPanel(self)
@@ -200,11 +215,13 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         self.page_callbacks()
         self.manipulate_callbacks()
         self.multi_callbacks()
+        self.colours.callbacks()
         self.library_callbacks()
         self.peaks_callbacks()
         self.labels_callbacks()
         self.powder_callbacks()
         self.scoring_callbacks()
+        self.semiquant_callbacks()
         self.save_callbacks()
         self.session_callbacks()
         self.rietveld_callbacks()
@@ -320,19 +337,29 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         """The note about the Model list: how many files, and from where."""
         models, mine = self.models_now()
         folder = self.picked["folder"]
-        kept = "; ←/→ keys step. Zoom, phase choices and PXRD library entries are kept."
+        left = left_text(models)
+        kept = (f" ({left})" if left else "") + "; ←/→ keys step. Zoom, phase choices and PXRD library entries are kept."
         if mine:
             where = (f" in {folder[0]}" + (" and its subfolders" if folder[1] else "")
                      if folder else " opened together")
             return f"{len(models)} files{where}{kept}"
         return f"The {FIT_EXT} files in this folder{kept}"
 
+    def model_id(self, path):
+        """The Models box's value for a file. Not its path: Dash's drop-down makes an index of every piece
+        of every value on each new list (7 s for 1000 paths), and typing in the box searches it. So six
+        characters nobody types, always the same ones for a path."""
+        import hashlib
+        k = "".join(chr(0xE000 + b) for b in hashlib.md5(path.encode("utf-8")).digest()[:6])
+        self.model_ids[k] = path
+        return k
+
     def model_state(self):
         """Model drop-down options, value, visibility and note for the file shown."""
         models, _ = self.models_now()
         own = os.path.normcase(os.path.abspath(self.ds.model_file or ""))
-        val = next((m["path"] for m in models if os.path.normcase(m["path"]) == own), None)
-        return ([{"label": m["label"], "value": m["path"]} for m in models], val,
+        val = next((self.model_id(m["path"]) for m in models if os.path.normcase(m["path"]) == own), None)
+        return ([{"label": m["label"], "value": self.model_id(m["path"]), "title": m["path"]} for m in models], val,
                 {"display": "block" if len(models) > 1 else "none"}, self.model_note())
 
     def lib_key(self, spec):
@@ -355,9 +382,16 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         s["show"] = [v for v in (s.get("show") or []) if v not in PHASE_SHOW] + list(show_ph or [])
         s["lib_on"], s["lib_scale"] = self.lib_sel(ticks, facs, changed)
         s["lib_color"] = dict(self.lib_mem["color"])
+        self.colours.settings(s)
         # (not a setting:) where Score matched each entry, for the pattern scored, as shifted then
         at = self.mp_current(s.get("pattern")) if self.lib_fits else None
         s["lib_fit"] = dict(self.lib_fits) if at and self.lib_fits_for == (at, self.mn_sig(at)) else {}
+        # (nor this:) the legend entries clicked off; a library entry's is forgotten once it is not drawn at all
+        if self.leg_off:
+            drawn = (set(s["lib_on"]) | {lib_current(s)}) & set(lib_specs(s))
+            self.leg_off = {g: sp for g, sp in self.leg_off.items() if sp is None or sp in drawn}
+        s["_leg_off"] = sorted(self.leg_off)
+        s["_sq"] = self.sq_drawn(s)                 # (nor this:) semi-quant, the estimate's pie
         for k, v in s.items():
             if v in (None, "") and DEFAULTS.get(k) not in (None, ""):
                 s[k] = self.st.get(k, DEFAULTS[k])
@@ -405,10 +439,11 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                           "selected": screen and it["key"] in self.mp_selected,
                           "picked": it["key"] in self.mp_selected,
                           "v": name_number(it["path"], var) if var != "order" else None} for it in on]
-                if self.nmf:                    # NMF fits, colours by component, sorted
+                drawn, bar = self.colours.apply(drawn, s)
+                if self.nmf:                    # NMF fits, sorted by component or cluster
                     drawn = self.nmf.adjust(drawn, s)
                 mb = MultiFigureBuilder(drawn, dict(s, _labels=self.lb_of()), thin)
-                mb.order_like = order
+                mb.order_like, mb.cbar = order, bar
                 fig = mb.build()
                 if self.nmf:                    # the waterfall's proportion bars
                     self.nmf.decorate(fig, mb, s)
@@ -520,10 +555,14 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             take patterns off the list (Delete unticked, a row's ✕, Delete this), list the new files of
             the folder (Rescan folder, or auto-rescan: watch_files), or clear everything (New). With
             'add to the Model list' ticked, an open adds to it."""
-            trig, target, keep, fit_note = ctx.triggered_id, None, (no_update,) * 11, None
+            trig, target, keep, fit_note, copied = ctx.triggered_id, None, (no_update,) * 11, None, None
+            model = self.model_ids.get(model)
             adding = is_on(add_v) and trig in ("open_req", "open_path")
             before = [m["path"] for m in self.models_now()[0]] if adding else []
-            snap, fold0, wait0 = picked["models"], picked["folder"], picked["waiting"]
+            if adding and not before and ds.model_file:     # one pattern on its own is no list yet
+                before = [ds.model_file]
+            left0 = left_count(self.models_now()[0]) if adding else 0
+            snap, fold0, wait0, clear0 = (picked[k] for k in ("models", "folder", "waiting", "cleared"))
 
             def say(msg, sticks=None):
                 """Only the status line changes (and stick files join the library list)."""
@@ -544,6 +583,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 self.mp_reset()
                 self.lb_restore()
                 self.fit_wait.clear()
+                self.leg_off.clear()
                 self.drop_job()
                 if self.nmf:
                     self.nmf.clear()
@@ -584,7 +624,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                     os.path.normcase(model) != os.path.normcase(os.path.abspath(ds.model_file or "")):
                 target = model
             elif trig in ("model_prev", "model_next"):
-                target = step([o["value"] for o in opts or []], model_now, -1 if trig == "model_prev" else 1)
+                target = self.model_ids.get(step([o["value"] for o in opts or []], model_now, -1 if trig == "model_prev" else 1))
             elif trig in ("open_req", "open_path"):
                 if trig == "open_req" and (not req or req.get("error")):
                     return say(req["error"]) if req else keep
@@ -593,6 +633,17 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 if not adding:                          # only Open folder sets a folder to rescan
                     picked["folder"] = None
                 target, said = self.open_target(trig, req or {}, typed, is_on(sub))
+                n_new = len(picked["models"] or []) if picked["models"] is not snap else 0
+                if n_new > ASK_ABOVE and not (trig == "open_req" and req.get("sure")):
+                    # a great many: ask first (OK comes back through open_sure as the same request, sure)
+                    picked.update(models=snap, folder=fold0, waiting=wait0, cleared=clear0)
+                    self.big_req = (req if trig == "open_req" else
+                                    {"paths": [asked], "folder": os.path.isdir(asked)})
+                    set_props("open_ask", {"displayed": True, "message":
+                              f"{n_new} patterns. With this many, reading and drawing them take longer.\n\n"
+                              f"About {MP_SOFT_CAP} at most will be ticked, spread evenly over the list. "
+                              "Surface is the quickest view of a large set.\n\nOpen them all?"})
+                    return say(f"{n_new} patterns: waiting for your answer")
                 if said and asked and os.path.isdir(asked):
                     # an empty folder (e.g. a refinement about to write there): the plot and list
                     # stay; Rescan folder / auto-rescan watch it, and its first files replace the
@@ -605,6 +656,19 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                     return say(*said)
                 if adding and picked["folder"] is None:  # several files added: keep watching the folder
                     picked["folder"] = fold0
+                norm = lambda p: os.path.normcase(os.path.abspath(p))                    # noqa: E731
+                if (adding and is_model_file(target) and norm(target) == norm(asked)
+                        and (trig == "open_path" or len(req["paths"]) == 1)):
+                    # one file picked: listed already, a copy of it joins the list; taken off before, it is back
+                    if norm(target) in map(norm, before):
+                        try:
+                            target = copy_to_list(target, set(map(norm, before)))
+                        except OSError as e:
+                            return say(f"{os.path.basename(target)} is listed already, and could not be copied: {e}")
+                        copied = f"{os.path.basename(asked)} was listed already: added again as {os.path.basename(target)}, a copy beside it"
+                    picked["gone"].discard(norm(target))
+                    for k in ("hidden", "off"):
+                        self.multi[k] -= {key for key in self.multi[k] if key.rsplit("|", 1)[0] == norm(target)}
                 if not adding:                          # a new list: what was deleted can come back
                     picked["gone"] = set()
                     self.mp_reset()
@@ -620,7 +684,8 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                     return say("Nothing to rescan: Open folder… first")
                 rr = {"new": self.rescan_folder(settle=0)}
                 if not rr["new"]:
-                    return say(f"No new files in {picked['folder'][0]}")
+                    left = left_text(self.models_now()[0])
+                    return say(f"No new files in {picked['folder'][0]}" + (f" ({left})" if left else ""))
                 target = self.take_new(rr["new"])
             elif trig == "reload_req" and isinstance(rr, dict) and rr.get("new"):     # auto-rescan
                 target = self.take_new(rr["new"])
@@ -638,7 +703,9 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                     except Exception as e:              # noqa: BLE001 - half written: the next tick tries again
                         return say(f"Could not open {os.path.basename(target)} yet: {e}")
                 self.fit_wait.remove(wait)
+                left = left_count(self.models_now()[0])
                 picked["models"] = model_entries(old + ([] if os.path.normcase(rr["fit"]) in have else [rr["fit"]]))
+                picked["models"].left += left
                 fit_note = f"{os.path.basename(rr['fit'])} written by the run in Claude" + ("" if target else ": added to Models")
             if target and target.lower().endswith(STICK_EXTS):      # a stick file joins the library list
                 return say(f"Added {os.path.basename(target)} to the Search match list", [os.path.abspath(target)])
@@ -651,6 +718,7 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 return say(f"Could not open {os.path.basename(target or ds.label)}: {e}")
             if adding and target:                       # the list there + what this open listed + the file shown
                 new = [m["path"] for m in picked["models"]] if picked["models"] is not snap and picked["models"] else []
+                left0 += left_count(picked["models"]) if new else 0
                 seen, paths = set(), []
                 for p in before + new + ([ds.model_file] if ds.model_file else []):
                     k = os.path.normcase(os.path.abspath(p))
@@ -658,16 +726,20 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                         seen.add(k)
                         paths.append(p)
                 merged = model_entries(paths)
+                merged.left += left0
                 if merged:
                     picked["models"] = merged           # the folder stays: Rescan folder goes on
             msgs = [w for p in ds.patterns for w in p.warnings] + ds.errors
             if trig in ("reload_req", "rescan_btn") and isinstance(rr, dict) and rr.get("new"):
                 n = len(rr["new"])
                 msgs.insert(0, f"{n} new file{'s' if n > 1 else ''} listed")
-            if fit_note:
-                msgs.insert(0, fit_note)
+            if fit_note or copied:
+                msgs.insert(0, fit_note or copied)
             if trig is None and self.start["note"]:     # the page's first call: what the command line opened
                 msgs.insert(0, self.start["note"])
+            left = left_text(self.models_now()[0])      # first: the line shows one, the rest on hover
+            if left and (trig in (None, "open_req", "open_path") or picked["models"] is not snap):
+                msgs.insert(0, left)
             return shown(load_status(msgs))
 
         @app.callback(Output("pattern", "value"), Input("pattern_prev", "n_clicks"),
@@ -676,6 +748,13 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         def step_pattern(_p, _n, opts, now):
             """◀ ▶ beside Pattern (and ←/→ when only one model is open): the previous / next pattern."""
             return step([o["value"] for o in opts or []], now, -1 if ctx.triggered_id == "pattern_prev" else 1)
+
+        @app.callback(Output("open_req", "data", allow_duplicate=True), Input("open_ask", "submit_n_clicks"),
+                      prevent_initial_call=True)
+        def open_sure(_n):
+            """OK to opening a great many patterns: the request that asked, again."""
+            req, self.big_req = self.big_req, None
+            return dict(req, sure=True, t=time.time()) if req else no_update
 
         @app.callback(Output("open_req", "data"), Input("open_btn", "n_clicks"), Input("open_dir", "n_clicks"),
                       prevent_initial_call=True, locked=False)
@@ -733,7 +812,8 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         that are not in the Model list yet and were not deleted from it, once TOPAS has finished
         writing them (auto-rescan: unchanged for settle s, as a half-written .riet would not read;
         the button: settle 0). [] when the list is not that folder's (a single file opened, or
-        New). An empty folder opened (waiting) is looked at too."""
+        New). An empty folder opened (waiting) is looked at too. Those a full list has no room for are
+        counted in it (FileList.left), not returned."""
         picked = self.picked
         models, mine = self.models_now()
         if not (picked["folder"] and (mine or picked["waiting"])):
@@ -749,7 +829,13 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                 continue
             if fs.st_size > 0 and now - fs.st_mtime >= settle:
                 new.append(os.path.abspath(f))
-        return new
+        if picked["waiting"]:                       # they become the list: model_entries counts
+            return new
+        room = max(MAX_MODELS - len(models), 0)
+        over = max(len(new) - room, 0)
+        if isinstance(models, FileList):            # with subfolders, theirs are not looked at here
+            models.left = max(models.left, over) if picked["folder"][1] else over
+        return new[:room]
 
     # ---- callbacks: phases, style, zoom and the figure -------------------------------------------
     def view_callbacks(self):
@@ -875,16 +961,16 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
                       Input("version", "data"), Input("zoom", "data"),
                       Input({"type": "lib_tick", "key": ALL}, "value"),
                       Input({"type": "lib_fac", "key": ALL}, "value"), Input("show_ph", "value"),
-                      Input({"type": "mp_tick", "key": ALL}, "value"),
-                      Input({"type": "mp_fac", "key": ALL}, "value"),
+                      Input("mp_rev", "data"),
                       Input("colour_range", "data"), Input("mp_selection", "data"), Input("plot_size", "data"),
-                      Input("mn_rev", "data"), Input("lb_rev", "data"), *[Input(c, "value") for c in CONTROLS], State("cursor_info", "data"))
-        def update(ver, zoom, _t, _f, show_ph, _mt, _mf, colour, selection, size, _mn, _lb, *vals):
+                      Input("mn_rev", "data"), Input("lb_rev", "data"), *([Input("sq_rev", "data")] if SQ_ON else []),      # semi-quant
+                      *[Input(c, "value") for c in CONTROLS], State("cursor_info", "data"))
+        def update(ver, zoom, _t, _f, show_ph, _mr, colour, selection, size, _mn, _lb, *vals):
             """The plot, and with it the rows' colours (row_colours: painted by rows.js). No Output here
             is one per row: the tick boxes are Inputs, one per row, and before a callback that can set
             them runs, Dash's page code follows every tick box through this callback to every Output
             of it without merging repeats: rows x rows x rows steps (12 s a click with 200 entries)."""
-            *vals, shown = vals
+            *vals, shown = vals[1:] if SQ_ON else vals      # semi-quant: sq_rev
             fired = set(ctx.triggered_prop_ids)
             if fired == {"plot_size.data"} and is_on(vals[CONTROLS.index("export_size")]):
                 raise PreventUpdate                 # drawn at the export size: the window does not matter
@@ -918,8 +1004,6 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
             trig = [i for i in ctx.triggered_prop_ids.values() if isinstance(i, dict)]
             changed = {i["key"] for i in trig if i.get("type") == "lib_tick"}
             s = self.gather(vals, zoom, ctx.inputs_list[2], ctx.inputs_list[3], changed, show_ph)
-            self.mp_sel(ctx.inputs_list[5], ctx.inputs_list[6], {i["key"] for i in trig if i.get("type") == "mp_tick"})
-            self.mp_seen(ctx.inputs_list[5], ctx.inputs_list[6])
             self.mn_geo = (s.get("mn_geom") or "bb", setting(s, "mn_radius"))
             self.view_s, self.view_ver = s, ver
             self.view_n += 1
@@ -959,6 +1043,18 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         app.clientside_callback(ClientsideFunction("tplot", "drag"), Output("drag_hook", "data"), Input("cursor_info", "data"))
         app.clientside_callback(ClientsideFunction("tplot", "click"), Output("mp_click", "data"), Input("graph", "clickData"),
                                 State("cursor_info", "data"))
+
+        app.clientside_callback(ClientsideFunction("tplot", "legend"), Output("leg_click", "data"),
+                                Input("graph", "restyleData"), prevent_initial_call=True)
+
+        @app.callback(Input("leg_click", "data"), prevent_initial_call=True)
+        def legend_click(r):
+            """A legend entry clicked on or off: kept for the drawings to come (the page shows this one so)."""
+            specs = {lp.name: lp.spec for lp in ds.library(self.view_s)} if self.view_s else {}
+            for g in (r or {}).get("on") or ():
+                self.leg_off.pop(g, None)
+            for g in (r or {}).get("off") or ():
+                self.leg_off[g] = specs.get(g)
 
         # grey out the controls that do nothing in the view drawn (they stay usable and keep their
         # values for the views where they apply). No hover text of their own: the controls' own
@@ -1021,11 +1117,12 @@ class RietApp(Page, Manipulate, MultiPatterns, SearchMatch, SaveExport, Session,
         s = {k: v for k, v in s.items() if (s.get("view") == "trends" or not k.startswith("tr_"))
              and not (step and k in ("pattern", "phases", "colors"))}
         m, view = self.multi, s.get("view")
+        files = [(f, os.path.getmtime(f)) for f in lib_specs(s) if is_tick_file(f) and os.path.isfile(f)]  # (Find peaks again)
         sel = self.mp_selected if not step and (view == "surface" or is_on(s.get("mp_focus"))) else ()
         what = (ver, sorted((k, repr(v)) for k, v in s.items()), sorted(m["off"]), sorted(m["hidden"]),
                 sorted(m["scale"].items()), sorted(m["color"].items()), sorted(sel), self.mn_geo,
                 sorted((k, sorted(v.items())) for k, v in self.manip.items()),
-                self.nmf.sig() if self.nmf else None, None if step else self.labels)
+                self.nmf.sig() if self.nmf else None, files, None if step else self.labels)
         return hashlib.md5(repr(what).encode("utf-8")).hexdigest()
 
     def cursor_info(self, s, sig=None):
@@ -1259,13 +1356,15 @@ def main():
         missing = [p for p in a.inp if not os.path.isfile(p)]
         if missing:
             ap.error("not found: " + ", ".join(missing))
-        files = [m["path"] for m in model_entries(a.inp)]
+        models = model_entries(a.inp)
+        files = FileList([m["path"] for m in models], models.left)
         if not files:
             ap.error(f"several files: give {FIT_EXT} or pattern files (.xy, .xye, .raw ...)")
-        skipped = len(a.inp) - len(files)
+        skipped = len(a.inp) - len(files) - files.left
         if skipped:
-            print(f"topasaid_plotter: {skipped} of the files given are not {FIT_EXT} or pattern files "
-                  f"(or more than the Model list holds); left out")
+            print(f"topasaid_plotter: {skipped} of the files given are not {FIT_EXT} or pattern files; left out")
+        if files.left:
+            print(f"topasaid_plotter: {left_text(files)}")
         a.inp = files[0]
     else:
         a.inp = a.inp[0] if a.inp else None

@@ -24,27 +24,28 @@ from plot_library import lib_specs, PEAKS_SUFFIX, STICK_EXTS, USER_DEFAULTS
 
 
 def nmf_on():
-    """Whether the Multivariate panel (clusters and NMF) is shown (in development, not released): only when its
-    module, topasaid_plotter_nmf.py, is beside this one AND "nmf": true is in the user defaults
-    file (~/.topas_rplot_defaults.json). TOPASAID_NMF=0 or 1 in the environment overrides the
-    file (tests). Without the module nothing of it exists in the app."""
+    """Whether the Multivariate panel (clusters and NMF) is shown: yes, unless "nmf": false is in the user
+    defaults file (~/.topas_rplot_defaults.json) or one of its four modules is missing (then nothing of it
+    exists in the app). TOPASAID_NMF=0 or 1 in the environment overrides the file (tests)."""
     import importlib.util
-    if importlib.util.find_spec("topasaid_plotter_nmf") is None:
+    if any(importlib.util.find_spec(m) is None for m in
+           ("topasaid_plotter_nmf", "topasaid_plotter_clusters", "nmf_patterns", "cluster_patterns")):
         return False
     env = os.environ.get("TOPASAID_NMF", "").strip()
     if env in ("0", "1"):
         return env == "1"
     try:
         with open(USER_DEFAULTS, encoding="utf-8") as fh:
-            return json.load(fh).get("nmf") is True
+            return json.load(fh).get("nmf") is not False
     except (OSError, ValueError, AttributeError):
-        return False
+        return True
 
 
 NMF_ON = nmf_on()
 
 
 PHASE_SHOW = ("ticks", "sticks")                   # 'show' values set in the Rietveld phases section
+ASK_ABOVE = 1000                                   # opening more patterns than this asks first (navigate)
 LIB_MAX_ROWS = 200                                 # entry rows shown (the page slows with thousands)
 IDLE_EXIT_MIN = 3          # the server stops this many minutes after its last browser tab closes
 IDLE_POLL_S = 10           # how often it checks
@@ -277,6 +278,9 @@ def _dim(key, *children):
     return html.Div(id={"type": "dim", "key": key}, children=list(children))
 
 
+NUMERIC_BY = ("rwp", "gof", "nmf_rp")      # the values of mp_colour_by that are numbers: a range and a colour bar
+
+
 def active_in(s, view):
     """{rule: whether those controls change the plot} for settings s and the view drawn (single
     when overlay / waterfall / surface / trends has fewer than two patterns)."""
@@ -286,6 +290,9 @@ def active_in(s, view):
     lab = s.get("mp_labels", "auto")
     calc = (O or W) and s.get("mp_show") == "calc"
     focus = (O or W) and is_on(s.get("mp_focus"))         # "grey all but shown and selected": sets the colours
+    by = s.get("mp_colour_by") or "auto"
+    shaded = s.get("mp_shade") == "on" and not is_on(s.get("mp_focus"))      # surface: the rows show Colour by
+    number = by in NUMERIC_BY and (O or W or F and shaded)
     from topasaid_plotter_trends import uses_phases     # here: that module imports this one
     phase_trend = T and uses_phases(s)
     return {
@@ -298,7 +305,8 @@ def active_in(s, view):
         "st_legend": S or T or (O and lab in ("auto", "legend")) or (W and lab == "legend"),
         "c_obs": S or focus, "c_calc": S or (calc and (focus or s.get("mp_calc", "red") == "red")), "c_diff": S,
         "c_bkg": S, "m_show": O or W, "m_calc": calc and not focus, "m_focus": O or W or F,
-        "m_pal": ((O or W) and not focus) or F, "m_ticks": O or W or F,
+        "m_by": O or W or F, "m_worst": number, "m_range": number and not is_on(s.get("mp_worst")),
+        "m_pal": ((O or W) and not focus and by == "auto") or number or (F and not (shaded and by != "auto")), "m_ticks": O or W or F,
         "mn": not T, "m_norm": O or W or F, "m_step": W, "m_names": O or W, "m_order": O or W or F, "m_varname": F or T,
         "m_shade": F, "tr": T,
     }
@@ -404,7 +412,7 @@ PANEL_TEXT = {
     "rietveld": "Create Rietveld INP files for refinement from search-match results",
     "settings": "Save settings and download databases",
 }
-if NMF_ON:                                          # in development: after Trends (topasaid_plotter_nmf.py)
+if NMF_ON:                                          # after Trends (topasaid_plotter_nmf.py)
     PANELS.insert(PANELS.index(next(p for p in PANELS if p[0] == "trends")) + 1,
                   ("nmf", "Multivariate analysis", "diagram-3", False))
     PANEL_TIPS["nmf"] = "Sort patterns into clusters of similar ones, or split them into components (NMF)."
@@ -494,7 +502,7 @@ def view_options(n):
 
 MANUAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "docs",
                       "topasaid_plotter_manual.md")
-MANUAL_NMF = os.path.join(os.path.dirname(MANUAL), "topasaid_plotter_multivariate.md")      # in development
+MANUAL_NMF = os.path.join(os.path.dirname(MANUAL), "topasaid_plotter_multivariate.md")
 
 
 def manual_text():

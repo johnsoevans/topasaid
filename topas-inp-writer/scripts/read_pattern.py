@@ -255,6 +255,25 @@ def _xdd_counts(lines):
     return start + step * np.arange(n), np.array(nums)
 
 
+def _plain_columns(lines):
+    """The numbers of a clean column file by np.loadtxt, some ten times faster than line by line: text lines
+    may come first, then every line must hold the same number (two or more) of plain numbers. None for
+    anything else, which read_text_columns then reads line by line (the values are the same either way)."""
+    for i, line in enumerate(lines):
+        try:
+            if len([float(p) for p in line.split()[:3]]) >= 2:
+                break
+        except ValueError:
+            continue
+    else:
+        return None
+    try:
+        a = np.loadtxt(lines[i:], comments=None, ndmin=2)
+    except ValueError:
+        return None
+    return a[:, :3] if a.shape[0] >= 2 and a.shape[1] >= 2 else None
+
+
 def read_text_columns(path) -> list[PatternRange]:
     """x y [esd] columns; lines that do not start with two numbers are skipped. TOPAS's XDD layout
     (start step end, then the counts) is read too (_xdd_counts)."""
@@ -263,19 +282,21 @@ def read_text_columns(path) -> list[PatternRange]:
     xdd = _xdd_counts(lines)
     if xdd is not None:
         return [PatternRange(x=xdd[0], y=xdd[1], esd=None, meta={"format": "xdd (start step end, counts)"})]
-    rows = []
-    for line in lines:
-        parts = line.replace(",", " ").split()
-        try:
-            vals = [float(p) for p in parts[:3]]
-        except ValueError:
-            continue
-        if len(vals) >= 2:
-            rows.append(vals if len(vals) == 3 else vals[:2] + [np.nan])
-    if len(rows) < 2:
-        raise UnsupportedFormat(f"{os.path.basename(path)}: no x y columns found")
-    a = np.array(rows)
-    esd = a[:, 2] if not np.isnan(a[:, 2]).any() else None
+    a = _plain_columns(lines)
+    if a is None:
+        rows = []
+        for line in lines:
+            parts = line.replace(",", " ").split()
+            try:
+                vals = [float(p) for p in parts[:3]]
+            except ValueError:
+                continue
+            if len(vals) >= 2:
+                rows.append(vals if len(vals) == 3 else vals[:2] + [np.nan])
+        if len(rows) < 2:
+            raise UnsupportedFormat(f"{os.path.basename(path)}: no x y columns found")
+        a = np.array(rows)
+    esd = a[:, 2] if a.shape[1] > 2 and not np.isnan(a[:, 2]).any() else None
     return [PatternRange(x=a[:, 0], y=a[:, 1], esd=esd, meta={"format": "text columns"})]
 
 

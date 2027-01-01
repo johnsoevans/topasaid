@@ -1680,11 +1680,13 @@ class Wizard(tk.Tk):
         intro.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
         wrap_to_width(intro)
 
-        req(tab, "PXRD library").grid(row=1, column=0, sticky="w")
+        ttk.Label(tab, text="PXRD library").grid(row=1, column=0, sticky="w")
         self.sm_lib = tk.StringVar()
         self.sm_lib.trace_add("write", lambda *_: self.validate())
-        ttk.Entry(tab, textvariable=self.sm_lib).grid(row=1, column=1, sticky="ew",
-                                                      padx=6)
+        ent = ttk.Entry(tab, textvariable=self.sm_lib)
+        ent.grid(row=1, column=1, sticky="ew", padx=6)
+        Tooltip(ent, "The library's .sqlite file.  No library yet: leave it blank, and "
+                     "TopasAId offers to download one.")
         ttk.Button(tab, text="Browse…", command=self._browse_sm_lib).grid(
             row=1, column=2)
 
@@ -1712,14 +1714,21 @@ class Wizard(tk.Tk):
             row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         # The library path is a SETTING, kept between sessions: last one used,
-        # else $TOPAS_SEARCH_LIB, else the default ~/topasaid/pxrd_library (as smcommon.DEFAULT_LIB).
-        lib = self.cfg.get("search_match", {}).get("library", "")
+        # else $TOPAS_SEARCH_LIB, else the plotter's default (Set as default, Download database), else
+        # ~/topasaid/pxrd_library (as smcommon.lib_dir). Left blank, /topasaid-build offers a download.
+        lib = self.cfg.get("search_match", {}).get("library") or ""
         if not lib:
             env = os.environ.get("TOPAS_SEARCH_LIB", "").strip()
-            folder = Path(env) if env else Path.home() / "topasaid" / "pxrd_library"
-            cand = folder / "pxrd_library.sqlite"
-            if cand.is_file():
-                lib = str(cand)
+            try:
+                from plot_library import default_lib_dir        # needs numpy
+                saved = "" if env else default_lib_dir()
+            except ImportError:
+                saved = ""
+            for p in (env, saved, "" if env else str(Path.home() / "topasaid" / "pxrd_library")):
+                cand = Path(p) if p.lower().endswith(".sqlite") else Path(p) / "pxrd_library.sqlite"
+                if p and cand.is_file():
+                    lib = str(cand)
+                    break
         self.sm_lib.set(lib)
 
     def _browse_sm_lib(self):
@@ -2642,9 +2651,7 @@ class Wizard(tk.Tk):
         if self.on("search_match"):
             sm = []
             lib = self.sm_lib.get().strip()
-            if not lib:
-                sm.append("choose the PXRD library database")
-            elif not Path(lib).is_file():
+            if lib and not Path(lib).is_file():         # blank: none yet, Claude offers a download
                 sm.append("that library database does not exist")
             if not self.sm_chem.get("1.0", "end").strip():
                 sm.append("describe the chemistry for Search/Match")

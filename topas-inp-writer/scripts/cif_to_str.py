@@ -21,7 +21,7 @@ external space-group table needed) and emits the correct TOPAS syntax:
 
 By default no parameter carries a refine flag: refinements start with
 everything fixed and free the cell, then coordinates, then ADPs, in stages
-(references/27, R15 and R18-R28). --refine flags the lattice parameters the
+(references/27, "ADP (temperature factor) strategy" and "Overall refinement sequencing"). --refine flags the lattice parameters the
 crystal system leaves free; --refine-atoms flags the free coordinates and
 ADPs (beq with wide limits, so a CIF value above TOPAS's default ceiling of
 20 is not clamped).
@@ -797,7 +797,7 @@ def convert(path, tol=0.0015, refine=False, refine_atoms=False):
     `refine_atoms`: whether to emit '@' on the free (and complex) atomic
     coordinates and on the ADPs (free anisotropic terms, or beq with
     beq_bounds limits). Off by default: refinements free coordinates and
-    ADPs in stages, after the cell (references/27, R15, R18-R28). Tied and
+    ADPs in stages, after the cell (references/27). Tied and
     symmetry-fixed values never get '@'.
 
     Order matters within this function and is not arbitrary: the space-group

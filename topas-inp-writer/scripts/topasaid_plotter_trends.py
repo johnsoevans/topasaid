@@ -564,16 +564,16 @@ def register_trends(rapp, ask_open_paths):
         return res
 
     @app.callback(Output("model", "value", allow_duplicate=True), Input("graph", "clickData"),
-                  State("view", "value"), State("model", "options"), prevent_initial_call=True)
-    def pick_model(click, view, opts):
+                  State("view", "value"), prevent_initial_call=True)
+    def pick_model(click, view):
         """Trends: a click on a point makes its file the Model shown (single view then shows it)."""
         pts = (click or {}).get("points") or []
         cd = pts[0].get("customdata") if pts else None
         if view != "trends" or not cd or len(cd) < 3 or not cd[2]:
             return no_update
         want = os.path.normcase(os.path.abspath(cd[2]))
-        return next((o["value"] for o in opts or [] if os.path.normcase(os.path.abspath(o["value"])) == want),
-                    no_update)
+        return next((rapp.model_id(m["path"]) for m in rapp.models_now()[0]
+                     if os.path.normcase(os.path.abspath(m["path"])) == want), no_update)
 
     @app.callback(Output("tr_file", "value"), Output("tr_file_on", "value"), Input("tr_browse", "n_clicks"),
                   State("tr_file", "value"), prevent_initial_call=True, locked=False)

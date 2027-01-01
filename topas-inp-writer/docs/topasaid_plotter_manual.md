@@ -189,17 +189,38 @@ explanation.
 
 ### The line above the plot
 
-On the left are the ruler (4), the move button (7) and the label button (9), then the position of the
-mouse. One of the three can be on at a time. On the right, five
-icons for the settings used most. Each does the same as its control in a panel, and is blue while on:
+On the left are the ruler (4), the move button (7) and the label button (9); one of the three can be on
+at a time. Beside them are icons for the settings used most, in four groups, and at the far right is the position of
+the mouse. Each icon does the same as its control in a panel. It is shaded grey while its setting is on, and faint in a view
+where it does nothing.
+
+What is drawn:
+
+- **observed**, **calculated** and **difference:** show or hide each curve (6). In overlay and waterfall, calculated
+  switches **Show** between Yobs and Yobs + Ycalc (8);
+- **show background:** draws the background, in the single view (6);
+- **subtract background:** takes it off every pattern (7).
+
+Rietveld fits:
+
+- **hkl:** each click steps through hkl ticks, sticks and none, in the single view (6);
+- **Rietveld phases** (the crystal): each click steps to the next way of drawing the phases: none,
+  lines, lines + shading, shading only, stacked, or stacked with shading only (6), in the single view;
+- **pie:** the wt% pie, in the single view;
+- **legend:** the legend, or in overlay and waterfall the pattern names.
+
+Many patterns (8):
+
+- **tick all** (the ticked box): ticks every pattern in the list, as **Tick all** does;
+- **grey all but shown and selected** (the highlighter);
+- **Colour by** (the palette): each click steps to the next choice in the Colour by menu, and round again.
+
+The view:
 
 - **Y max:** y follows the highest observed point in view each time you zoom (6);
-- **show background:** draws the background, in the single view (6);
-- **subtract background:** takes it off every pattern (7);
-- **Rietveld phases** (the crystal): each click steps to the next way of drawing the phases: none,
-  lines, lines + shading, shading only, stacked, or stacked with shading only (6). It works in the
-  single view of a fit; the name of each choice shows in the line above the plot;
 - **light / dark** (◐): the theme of the plot and the page (6).
+
+The line above the plot names each choice as the hkl, phases and Colour by icons step.
 
 ### The status area
 
@@ -252,7 +273,7 @@ exports keep every point (12).
 | Shift-click a pattern or a surface row | select the block from the last one clicked to this one, in the order drawn |
 | Ctrl-click a pattern or a surface row | add it to the selection, or take it out if it is selected (8) |
 | Right-click a pattern (overlay, waterfall, surface) | untick it (tick it again in Multiple patterns) |
-| Click a legend entry | hide or show that curve (for a phase: its curve, ticks and sticks) |
+| Click a legend entry | hide or show that curve (for a phase: its curve, ticks and sticks). In the single view it stays hidden, greyed in the legend, until you click it again, untick its entry or press New |
 | ← / → | previous / next model; with one model, the previous / next pattern; with one pattern too, the previous / next library entry |
 | Shift + ← / → | previous / next library entry |
 
@@ -276,7 +297,8 @@ there and unticks.
   **include subfolders** is ticked; off by default). A folder with no `.riet` files lists its
   `.xy`, `.xye` and `.raw` patterns instead; files written by Write patterns as shown
   (`*_manipulated.xye`) are left out unless there is nothing else. Files are sorted naturally
-  (`run2` before `run10`); at most 300 are listed.
+  (`run2` before `run10`); at most 2000 are listed, and
+  the status line says how many were left out. Above 1000, the plotter asks before it opens them.
 
 These dialogs, **Open session…**, and the Trends panel's Browse… when no results file is set, start in
 the folder you last opened from, also after New. The folder last picked in a dialog is remembered for the next
@@ -286,7 +308,9 @@ starts in that one instead.
 Each open replaces the Model list, unless **add to the Model list** is ticked (off by
 default). Then Open, Open folder and a pasted path add their files to the list already there,
 without duplicates, so fits from different folders (the search-match stage, the final
-refinement and its working stages, say) can be stepped through and overlaid together.
+refinement and its working stages, say) can be stepped through and overlaid together. To list one file
+twice (to compare it with a shifted or scaled version of itself, or a fit with a later one), pick it again
+on its own: a copy, `<name>_copy`, is written beside it and added.
 
 ### Keep up to date
 
@@ -462,7 +486,7 @@ several patterns (several `xdd`, or a multi-range `.raw`). They can be `.riet` f
 patterns, or a mix.
 
 The panel has three groups, closed when the plotter opens; click a heading to open it: **Select patterns** (the
-pattern list and its buttons), **Display choices** and **Series order**.
+pattern list and its buttons), **Display choices**, **Colours and shading** and **Series order**.
 
 ### The views
 
@@ -512,8 +536,9 @@ file is not changed). The entries list of Search match has rows of the same kind
   `bank5` or `*bank5*` finds every name with bank5 in it, `bank5*` those that start with it. `*`
   is any text, `?` any one character; separate several names with commas.
 
-When a list is opened, at most 100 patterns are ticked; you can tick more, but the plot may
-then be slow.
+When a list of more than 100 patterns is opened, they are ticked evenly, 1 in 2, 1 in 3 and so on, so that at
+most 100 are drawn. **Tick all** draws the rest. Hundreds of curves take several seconds to draw, and
+the page says **Drawing … patterns** until they are there. Surface is much the quickest view of many patterns.
 
 ### Selecting rows
 
@@ -548,28 +573,8 @@ colours are not kept by Save settings; Save session… keeps them (12).
 
 ### Display choices
 
-**grey all but shown and selected** greys every pattern except the one
-shown and the ones selected, so they stand out:
-
-- overlay and waterfall: the pattern shown and the selected patterns are drawn as in the
-  single view, Yobs in the Observed and Ycalc in the Calculated colour of Rietveld plot colours (blue and
-  red); none is drawn thicker, the colours mark them. Every other pattern is pale grey, its
-  Ycalc too. Ycalc colour and Colour palette have no effect while it is on.
-- surface: the shown row and the selected rows in the Colour palette (viridis unless a series
-  is picked), every other row on a dull grey scale, on the same intensity scale.
-
-Click another pattern (or step with ◀ ▶ and the arrow keys) and the highlight follows; Esc
-clears the selection. Colours picked in the list still apply. Exports draw what the plot shows.
-
 - **Show:** Yobs, or Yobs + Ycalc (a fit's calculated curve as a solid line; the default). A
   plain pattern has no Ycalc, so it shows Yobs either way.
-- **Ycalc colour:** red (the Calculated colour; red is then left out of the patterns'
-  colours), or the pattern's own colour.
-- **Colour palette:** **auto** (distinct colours up to 9 patterns, 10 when Ycalc is not red,
-  then a series), **distinct**, or a series that runs from one end of a scale to the other in
-  list order: viridis (purple-green), cividis (blue-yellow, colour-blind safe), plasma
-  (blue-orange), blues or greys. A series suits patterns in order, such as a temperature run.
-  Surface uses viridis unless a series is chosen.
 - **hkl ticks:**
   - **off** (the default: quicker and tidier with many patterns);
   - **auto:** each pattern's ticks in waterfall, none in overlay and surface;
@@ -581,9 +586,6 @@ clears the selection. Colours picked in the list still apply. Exports draw what 
   Rietveld phases' **Include and colour** apply to these ticks in every pattern: a phase
   unticked there is left out (a phase the shown pattern does not have stays in), and its
   colour is used for it in every pattern.
-- **Surface shading:** **picked colours** lays a see-through band in each row's picked colour
-  over the map, so groups of patterns (a phase region, a temperature range) stand out; rows on
-  auto colours are not shaded. **α** is the opacity, 0–1 (default 0.3).
 - **Waterfall step:** **y**, the gap between neighbours in % of the tallest pattern (default
   10); **x**, how far each pattern sits right of the one below, in % of the whole x range
   (default 0; negative: left), for a pseudo-3D look. The x range widens to keep every pattern
@@ -595,6 +597,49 @@ clears the selection. Colours picked in the list still apply. Exports draw what 
   still zooms.
 - **Names:** **auto** (a legend in overlay, at the right-hand end of each pattern in
   waterfall), legend, at right, or off.
+
+### Colours and shading
+
+**grey all but shown and selected** greys every pattern except the one
+shown and the ones selected, so they stand out:
+
+- overlay and waterfall: the pattern shown and the selected patterns are drawn as in the
+  single view, Yobs in the Observed and Ycalc in the Calculated colour of Rietveld plot colours (blue and
+  red); none is drawn thicker, the colours mark them. Every other pattern is pale grey, its
+  Ycalc too. Ycalc colour and Colour palette have no effect while it is on.
+  With Colour by set, the shown and selected patterns keep its colours.
+- surface: the shown row and the selected rows in the Colour palette (viridis unless a series
+  is picked), every other row on a dull grey scale, on the same intensity scale.
+
+Click another pattern (or step with ◀ ▶ and the arrow keys) and the highlight follows; Esc
+clears the selection. Colours picked in the list still apply. Exports draw what the plot shows.
+
+- **Colour by:** what sets each pattern's colour in overlay, waterfall and surface. The menu lists only what
+  the patterns have.
+  - **list order (palette):** the Colour palette, in list order;
+  - **Rietveld: mixed phases:** the phases' colours blended by wt%; **main phase:** the colour of the phase
+    with the most wt%;
+  - **Rietveld: Rwp** or **GoF:** a colour scale.
+
+  A pattern without the value is grey. A colour picked by hand is kept. Choosing anything but list order sets
+  **Show** to Yobs, because Ycalc would hide the colours, and turns Surface shading on.
+- **Colour palette:** **auto** (distinct colours up to 9 patterns, 10 when Ycalc is not red,
+  then a series), **distinct**, or a series that runs from one end of a scale to the other in
+  list order: viridis (purple-green), cividis (blue-yellow, colour-blind safe), plasma
+  (blue-orange), blues or greys. A series suits patterns in order, such as a temperature run.
+  Surface uses viridis unless a series is chosen.
+- **colour the worst**, for Rwp and GoF: colours the patterns with the highest values (5, or the number in the
+  box) over their own range, and draws the others grey. Min and Max are not used then. **untick others**, beside it,
+  takes the others out of the plot by unticking them in the list; clear it to tick them again.
+- **Colour range**, for Rwp and GoF: values below **Min** all get the first colour and values above **Max**
+  the last. With Rwp from 8 to 20, a Max of 10 keeps a few bad fits from using up the scale. The boxes start at
+  the smallest and largest value drawn; clear one to go back to that.
+- **show the colour bar:** the scale of Rwp or GoF at the right of the plot. Surface keeps its intensity bar too.
+- **Surface shading:** a see-through band over each row. With Colour by set, the map is grey and each row has its
+  colour. With list order, only rows with a colour picked by hand are shaded. **α** is the opacity, 0–1 (default 0.45).
+- **Ycalc colour:** red (the Calculated colour; red is then left out of the patterns'
+  colours), or the pattern's own colour.
+- **Auto colours** clears the colours picked by hand, as the button under Select patterns does.
 
 ### Series order
 
@@ -617,9 +662,19 @@ The panel has two groups, closed when the plotter opens: **Find Peaks** and **La
 
 - **Find peaks** runs a peak search on the pattern shown, with the **threshold** in σ beside it
   (default 5), and writes `<name>_peaks.txt` next to the data file (replacing an older one).
+- **Remove: Cu Kβ, W Lα** (off by default; copper data only) leaves out the weak extra peaks that these
+  lines of the X-ray tube give. They are drawn in colours of their own, labelled Cu Kβ or W Lα, and are not in
+  the peak list. Changing a tick finds the peaks again.
 - **Read file…** reads peak lists you already have; **Read folder…** reads every `*_peaks.txt` in a
-  folder (and its subfolders, with **include subfolders** ticked).
+  folder (and its subfolders, with **Read folder: include subfolders** ticked).
 - **Clear peaks** takes all the peak lists off the entries list (the files are kept).
+- **Peaks to labels** adds the peaks of the ticked peak lists to the Labels list below, where you can delete,
+  move or add some. Labels already there stay, and a peak that has one is not labelled twice.
+
+A peak counts as Cu Kβ or W Lα if it is at the angle expected from a stronger peak, is no more than 10% of that
+peak's height, and fits the other strong peaks: the tube gives all of them the same fraction. It is a likely
+assignment, not a proof: hover over the stick to see which peak it is thought to come from. An
+extra line hidden under a real peak, or from a peak beyond the end of the pattern, is not found.
 
 Either way the lists join the entries list of Search match (10), ticked, so they are drawn;
 untick them there to hide them. Peaks found in your own pattern are drawn at their measured
@@ -629,7 +684,7 @@ peak's is shown (zoom in for the others, or hover over a stick).
 
 Peak lists, like library entries, are drawn only: they are never part of the fit, the
 background or the wt%. The threshold here is also the one Score+add uses (10). To turn ticked peak
-lists into powder patterns, use Entry to powder (10).
+lists into powder patterns, use Entry to pattern (10).
 
 ### Labels
 
@@ -657,14 +712,17 @@ a row in the list under **Labels**, from left to right:
 them. A change to the tick, colour, text, justify or rotate of one of them, or its ✕, then applies to all
 the selected rows; x and y change only their own. A new label takes the colour, justify and rotation last set.
 
+**Above the list:**
+
+- **Clear labels** removes every label of every pattern.
+- **Convert to peaks entry** writes the ticked labels to `<name>_labels_peaks.txt` beside the data
+  file and adds it to the entries list of Search match (10), ticked. In overlay and waterfall each
+  pattern on the plot gets a file of its own. Text you typed is kept in the file as a remark.
+
 **Under the list:**
 
 - **text is x, y (not just x):** adds the counts to labels with no text of their own.
 - **draw a circle at each point**, with **Circle size** and **Circle colour**.
-- **Convert to peaks entry** writes the ticked labels to `<name>_labels_peaks.txt` beside the data
-  file and adds it to the entries list of Search match (10), ticked. In overlay and waterfall each
-  pattern on the plot gets a file of its own. Text you typed is kept in the file as a remark.
-- **Clear labels** removes every label of every pattern.
 
 The font and size are in Display and style → Text (6). A label belongs to its pattern and moves
 with it when you shift or scale it (7). When its pattern is not on the plot, its row is faint; it stays
@@ -682,27 +740,26 @@ Library entries, stick files and the peak lists of Find Peaks (9) share one entr
 here. A row is drawn while it is ticked or highlighted. **show the entries** (under Entry
 display options) hides or draws them all without changing the list.
 
-The panel has three groups, closed when the plotter opens; click a heading to open it: **Search match**,
-**Entry display options** and **Entry to powder**. Search match works in four numbered steps, from the top down.
+The panel has four groups, closed when the plotter opens; click a heading to open it: **Search match**,
+**Semi-quantitative**, **Entry display options** and **Entry to pattern**. Search match works in four numbered steps, from the top down.
 
 ### 1. Library
 
-The library is a file, `pxrd_library.sqlite`, built by the topas-search-match skill from COD
-and your own CIF files; or its compressed version (`pxrd_library_compressed.sqlite`: smaller
-and faster, with fewer lines an entry and close duplicates folded together). Rietveld set up (13)
-looks for the library's CIFs in `cif.zip` beside it.
+The library is a file, `pxrd_library.sqlite`, that can be built by the topas-search-match skill from COD
+and your own CIF files.  For rapid searching a compressed version can be installed via settings for inorganic-only (10 Mb) or inorganic+organic COD examples (>500,000 entries, 50 Mb).  The compressed library (fewer lines, close duplicates combined) can be searched much more quickly, especially when chemistry information is not supplied. Rietveld set up (13)
+looks for the library's CIFs in `cif.zip` beside it, in the folder above, or in `topasaid_database` in your home folder or a folder in it.
 
-- Type the file's path in the box, or press **Select database** to pick it. A folder also
-  works: its full library, else its compressed one. `--lib-dir` fills the box at start.
+- The line under the heading is the full path of the library in use. Press **Select database** to pick
+  another. `--lib-dir` picks one at the start: a file, or a folder (its full library, else its
+  compressed one).
 - **Set as default** remembers the library for every plot (in `.topas_rplot_defaults.json` in
   your home folder).
-- A blank box uses that default, else the `TOPAS_SEARCH_LIB` environment variable, else
+- Until you select one, the plotter uses that default, else the `TOPAS_SEARCH_LIB` environment variable, else
   `topasaid\pxrd_library` in your home folder.
 
 The first time the panel is shown, the plotter starts reading the library's catalogue in the
 background, so the first search, which would otherwise wait for it (about 15 s for a large
-library), is quick by the time the chemistry is typed. Nothing is read at start, so a session
-that never searches pays nothing.
+library), is quick by the time the chemistry is typed. 
 
 ### 2. Set search chemistry
 
@@ -766,6 +823,29 @@ shown; ◀ ▶ still step through the rest.
 - **Auto colours** puts every entry back on the default sequence, which continues the refined
   phases' colours in list order, so an entry keeps its colour whichever others are ticked.
 
+### Semi-quantitative
+
+**Estimate composition** estimates the wt% of the ticked library entries in the pattern shown, in about a second and
+without TOPAS. It is a quick guide: for quantitative analysis use TOPAS (Rietveld set up, 13). Preferred orientation,
+microabsorption, solid solution, missing phases and amorphous content will lead to significant errors.
+
+- **Tick every phase that is present, and no others.** The amounts are made to add up to 100%, so the share of a
+  missing phase goes to the others.
+- The wt% appears beside each ticked entry, and as a pie titled "Estimate" in a corner of the plot. Untick **show the
+  pie** to hide it. If the fit has its own wt% pie on show, that is drawn instead.
+- Two entries of the same phase are added together and share one figure.
+- Set the **Instrument** and **Slits** under Rietveld set up (13) first: they change the intensities.
+- A line under the results gives the peak area that is not explained. A large value can mean a missing phase, but it is
+  often 7-16% even when every phase is right.
+- If you change the ticks, the pattern, its shift or the instrument, the estimate is greyed and marked out of date. Press the
+  button again.
+- Stick files and peak lists are left out, as they have no absolute intensities.
+- The button is greyed, with the reason, when the library has no absolute intensities. A full library has them; a
+  compressed one has them only if it was made with them.
+
+In tests on simulated mixtures with the right phases ticked, about nine main phases in ten (above 10 wt%) were within
+5 wt% of the true amount.
+
 ### Entry display options
 
 - **show the entries:** draw them all, or hide them without changing the list.
@@ -778,7 +858,7 @@ shown; ◀ ▶ still step through the rest.
 Stick files (`h k l m d 2Th I` columns, as written by TOPAS's `Create_hklm_d_Th2_Ip_file`) can
 be opened like library entries.
 
-### Entry to powder
+### Entry to pattern
 
 **Entries to pattern** calculates a powder pattern for each ticked entry or peak list and adds it to the
 pattern list (8), where it is handled like any other pattern. The pattern shown stays on screen.
@@ -830,14 +910,17 @@ your peaks, with no TOPAS run.
   best match is highlighted. With **exclude organics** ticked (the default), entries whose
   formula has carbon and hydrogen are left out; the status area says how many. With no chemistry
   typed, the whole library is scored (as `*`); Stop ends it.
-- **apply the best phase's offset to the data** (off by default): when scoring ends, the sample
-  height found for the first phase picked is taken out of the data. The value is given in the
-  status line and put in Manipulate pattern (7), where it can be changed or reset. Scoring
-  allows for an offset whether this is ticked or not.
+- **apply the best phase's offset to the data** (off by default): while ticked, the data are shifted
+  by the sample displacement found for the first phase picked; unticked, they are put back. Tick or
+  untick it before or after scoring. The value is given in the status line and put in Manipulate
+  pattern (7); changing or resetting it there unticks the box. Scoring allows for an offset whether
+  this is ticked or not.
 - **More rounds** (step 3), after a scoring run, carries on from it without starting again:
   the ticked entries count as found (their peaks are explained first, in list order), then
   **Rounds** more rounds look for further phases among the same matches. Untick a doubtful
-  pick, or tick a phase you know is there, before pressing it.
+  pick, or tick a phase you know is there, before pressing it. The rounds are numbered on from those
+  done (after three, the next is round 4); a new Score+add or Score entries, or Clear entries,
+  starts again at round 1.
 - **Score entries** (step 4) scores just the entries in the list.
 
 **Reading the result.** Afterwards the list is ordered best first, and the entries that
@@ -1009,7 +1092,7 @@ ticked pattern) as `<name>_manipulated.xye` next to its data file, one file per 
 ## 13. Rietveld set up
 
 Turns the entries you picked into a TOPAS refinement, built and run by Claude. **Instrument** and **Slits**
-are greyed out until a pattern is open; scoring and Entry to powder (10) use them too. The rest is greyed
+are greyed out until a pattern is open; scoring and Entry to pattern (10) use them too. The rest is greyed
 out until a library entry is also ticked: stick files and peak lists cannot be refined.
 
 1. Tick the library entries to refine in Search match (10).
@@ -1054,8 +1137,7 @@ one. The entries come from the Crystallography Open Database (COD).
    database gets a folder of its own there, and libraries you already have are left alone.
 3. Press **Download**. **Stop** ends it and leaves nothing behind.
 
-The file is checked, then becomes the default library, used whenever the Library box in Search
-match is blank. To go back to another one, pick it there and press **Set as default**.
+The file is checked, then becomes the default library, and the one Search match uses. To go back to another one, pick it there and press **Set as default**.
 
 It is a compressed library: the strongest 20 lines of each entry, to d = 1.34 Å. It has no CIFs,
 so **Write Rietveld job** (13) cannot use its entries.
@@ -1071,7 +1153,7 @@ If you use it in published work, please cite the COD and the original authors of
 | The plot does not update | Check **auto-reload on change**, or press **Refresh**. Sequential refinements (`num_runs`) overwrite the file, so only the last run is shown, unless each run writes its own `.riet`: then Open folder… and **Rescan folder** / **auto-rescan on change** (5, 11) |
 | The browser shows an older plot | Another plotter is still running: each one takes the next free port, so use the address printed in the terminal, or stop the old one with Ctrl+C in its terminal (or close its tab: it stops 3 minutes later) |
 | Overlay, Waterfall and Surface are grey | They need two or more patterns: open several files or a folder, or a file with several patterns (8) |
-| Overlay or waterfall is slow | Untick patterns: more than about 100 slow the browser |
+| Overlay or waterfall is slow | Untick patterns (**Tick 1 in** *n*), or use Surface: more than a few hundred curves slow the browser |
 | A long pattern looks coarse for a moment after zooming | The plot redraws the zoomed range in full detail a moment later (3) |
 | The subtracted background rides into the peaks or misses a rising edge | Change **smooth** under Manipulate pattern → Bkg model (AsLS): larger is stiffer (7) |
 | No library / search finds nothing | Pick the library file: Search match, step 1 (10), or download one (14) |

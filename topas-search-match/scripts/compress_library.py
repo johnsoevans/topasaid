@@ -17,8 +17,10 @@ keeps (choices recorded in the file's meta table):
     (C and H) with --no-organic;
   * close duplicates folded into one entry (--dedup TOL, 0 = keep all): same element
     proportions (to 1 %) and space group, cell lengths within TOL (relative) and angles within
-    TOL x 100 degrees; the one kept is measured nearest 293 K, then the lowest id (n_dup counts
-    the entries it stands for);
+    TOL x 100 degrees. The one kept is, in this order: one whose CIF has thermal parameters above
+    zero (an entry without them is often old, with atoms that are not refined, so its intensities
+    can be wrong); one measured within 30 K of 293 K, the nearest first, then one with no temperature
+    given, then the nearest to 293 K; the lowest id (n_dup counts the entries it stands for);
   * per entry the --k strongest merged peaks (for the master's instrument) with d >= --dmin,
     1/d to 2e-5 1/A and intensity (no LP) as a 1-byte log code; --hkl: hkl of each line (3 bytes
     a line, sticks labelled in the plotter), l only for tetragonal/hexagonal/trigonal entries (the
@@ -64,9 +66,10 @@ import pxrd_compressed as PC          # topas-inp-writer (smcommon put its scrip
 
 PRESETS = dict(small=dict(k=12, hkl="none"), accurate=dict(k=20, hkl="l"))
 DEFAULTS = dict(k=20, dmin=1.34, hkl="l", dedup=0.005, max_pressure=152.0, organic=True)
+NEAR_T = 30.0         # K: no temperature given ranks after an entry measured this near 293 K, before one farther off
 LINE_DT = np.dtype([("d", "<f4"), ("I", "<f4"), ("I0", "<f4"), ("h", "<i2"), ("k", "<i2"), ("l", "<i2")])
 META_COLS = ("entry_id, formula, stem, sg, a, b, c, al, be, ga, temperature, pressure, label, organic, source, cif_path, "
-             "revision, update_revision, source_sha256")
+             "revision, update_revision, source_sha256, cell_mass")
 
 
 # --------------------------------------------------------------------------
@@ -151,15 +154,47 @@ def _sg_key(sg):
     return re.sub(r"\s+", "", (sg or "").split(":")[0]).lower()
 
 
-def dedup_groups(rows, tol) -> list[list[int]]:
+def thermal_of(folder, zips=(PC.CIF_ZIP, PC.ADDED_CIF_ZIP)):
+    """A function giving, for a row, whether its CIF has thermal parameters above zero (smcommon.thermal_in_cif,
+    as in the screen). The CIFs are those of the full library in folder, read straight from its zip and not
+    unpacked; False for one that is not there."""
+    def thermal(r):
+        rel = r["cif_path"] or ""
+        data = None
+        try:
+            data = (Path(folder) / rel).read_bytes()
+        except OSError:
+            for z in zips:
+                path = os.path.abspath(Path(folder) / z)
+                if os.path.exists(path):
+                    try:
+                        data = PC._open_zip(path).read(os.path.basename(rel))
+                        break
+                    except KeyError:
+                        pass
+        return data is not None and sm.thermal_in_cif(data.decode("utf-8", errors="replace"))
+    return thermal
+
+
+def dedup_groups(rows, tol, thermal=None) -> list[list[int]]:
     """Groups (lists of row indices, the kept one first) of close duplicates among rows (dicts):
     same composition key and space group, cell lengths within tol (relative), angles within
-    100 * tol degrees. Kept: measured nearest 293 K (unknown counts as 293), then lowest id."""
+    100 * tol degrees. Kept, in this order: one whose CIF has thermal parameters above zero (thermal, a
+    function of a row; asked only of rows with a close duplicate); one measured within NEAR_T of 293 K,
+    the nearest first, then one with no temperature given, then the others, the nearest first; the lowest id."""
+    has = {}
+
     def rank(i):
         r = rows[i]
         t = r["temperature"]
         num = re.sub(r"\D", "", r["entry_id"]) or "0"
-        return (abs((t if t is not None else 293.0) - 293.0), int(num), r["entry_id"])
+        return (not has.get(i, False), NEAR_T if t is None else abs(t - 293.0), int(num), r["entry_id"])
+
+    def alike(idx):
+        """idx x idx: whether two rows' cells agree within tol."""
+        c = np.array([[rows[i][x] for x in ("a", "b", "c")] for i in idx], float)
+        g = np.array([[rows[i][x] or 90 for x in ("al", "be", "ga")] for i in idx], float)
+        return lambda k: (np.abs(c - c[k]) <= tol * c[k]).all(1) & (np.abs(g - g[k]) <= 100 * tol).all(1)
 
     by = {}
     for i, r in enumerate(rows):
@@ -173,19 +208,18 @@ def dedup_groups(rows, tol) -> list[list[int]]:
         if len(idx) == 1 or tol <= 0:
             groups += [[i] for i in idx]
             continue
+        if thermal:
+            near = alike(idx)
+            for k, i in enumerate(idx):
+                if near(k).sum() > 1:
+                    has[i] = thermal(rows[i])
         idx = sorted(idx, key=rank)
-        left = list(idx)
-        while left:
-            lead = left.pop(0)
-            r0 = rows[lead]
-            g, rest = [lead], []
-            for j in left:
-                r = rows[j]
-                same = all(abs(r[x] - r0[x]) <= tol * r0[x] for x in ("a", "b", "c")) and \
-                    all(abs((r[x] or 90) - (r0[x] or 90)) <= 100 * tol for x in ("al", "be", "ga"))
-                (g if same else rest).append(j)
-            groups.append(g)
-            left = rest
+        near, left = alike(idx), np.ones(len(idx), bool)
+        for k in range(len(idx)):
+            if left[k]:
+                g = np.flatnonzero(near(k) & left)          # k first: those before it have left
+                left[g] = False
+                groups.append([idx[m] for m in g])
     return groups
 
 
@@ -195,19 +229,8 @@ def fingerprint(r) -> int:
     return int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "little") & ((1 << 63) - 1)
 
 
-def read_exclude(path) -> set:
-    """The entry ids of an exclude file: the first word of each line, # starting a comment."""
-    out = set()
-    if path:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            s = line.split("#")[0].strip()
-            if s:
-                out.add(s.split()[0].split(",")[0])
-    return out
-
-
-def choose_entries(rows, opts, exclude=frozenset()):
-    """(kept rows, n_dup of each, {reason: dropped ids}) from the master's ok rows."""
+def choose_entries(rows, opts, exclude=frozenset(), thermal=None):
+    """(kept rows, n_dup of each, {reason: dropped ids}) from the master's ok rows; thermal: see dedup_groups."""
     dropped = dict(pressure=[], excluded=[], organic=[], duplicate=[])
     keep = []
     for r in rows:
@@ -219,7 +242,7 @@ def choose_entries(rows, opts, exclude=frozenset()):
             dropped["organic"].append(r["entry_id"])
         else:
             keep.append(r)
-    groups = dedup_groups(keep, opts["dedup"])
+    groups = dedup_groups(keep, opts["dedup"], thermal)
     groups.sort(key=lambda g: keep[g[0]]["entry_id"])
     dropped["duplicate"] = [keep[i]["entry_id"] for g in groups for i in g[1:]]
     return [keep[g[0]] for g in groups], [len(g) - 1 for g in groups], dropped
@@ -239,6 +262,12 @@ def encode_lines(lines: np.ndarray):
         code = np.rint(-np.log10(np.maximum(i0 / top, 1e-12)) * 255.0 / PC.LOG_DECADES)
     dq = np.diff(np.concatenate([[0], q]))
     return dq.astype(np.uint16), np.clip(code, 0, 255).astype(np.uint8)
+
+
+def log_rir(row, top) -> float:
+    """log10 of pxrd_compressed's rir for an entry (its row; top: the I0 of its strongest line kept); NaN without one."""
+    v = (row.get("cell_mass") or 0) * PC.cell_volume(*[row[x] for x in ("a", "b", "c", "al", "be", "ga")])
+    return float(np.log10(top / v)) if v > 0 and top > 0 else float("nan")
 
 
 def write_file(path, meta: dict, arrays: dict):
@@ -262,7 +291,8 @@ def write_file(path, meta: dict, arrays: dict):
 
 
 def build_arrays(kept, n_dup, lines_of, opts):
-    """The file's arrays from the kept rows, their n_dup and {entry_id: (dq, icode, hkl)}."""
+    """The file's arrays from the kept rows, their n_dup and {entry_id: (dq, icode, hkl, log_rir)}.
+    No rir array when no entry has one (another master)."""
     N = len(kept)
     sgs = sorted({r["sg"] or "" for r in kept})
     sgi = {s: i for i, s in enumerate(sgs)}
@@ -282,6 +312,7 @@ def build_arrays(kept, n_dup, lines_of, opts):
     n_lines = np.array([len(p[0]) for p in parts], np.uint16)
     dq = np.concatenate([p[0] for p in parts]) if parts else np.zeros(0, np.uint16)
     icode = np.concatenate([p[1] for p in parts]) if parts else np.zeros(0, np.uint8)
+    rir = np.array([p[3] for p in parts], np.float16)
     hkl = l_uni = None
     if opts["hkl"] == "hkl":
         hkl = np.concatenate([p[2] for p in parts] or [np.zeros((0, 3))]).astype(np.int8).reshape(-1, 3)
@@ -295,22 +326,25 @@ def build_arrays(kept, n_dup, lines_of, opts):
                 P=np.array([np.nan if r["pressure"] is None else r["pressure"] for r in kept], np.float32),
                 flags=flags, emask=PC.masks_of([r["formula"] for r in kept]),
                 n_dup=np.minimum(np.array(n_dup, np.int64), 65535).astype(np.uint16),
-                n_lines=n_lines, dq=dq, icode=icode, hkl=hkl, l_uni=l_uni)
+                n_lines=n_lines, dq=dq, icode=icode, hkl=hkl, l_uni=l_uni, rir=rir if np.isfinite(rir).any() else None)
 
 
-def encoded(lines, opts):
-    """An entry's lines as stored: (d steps, intensity codes, hkl), after opts' limits on lines and d."""
+def encoded(lines, opts, row):
+    """An entry (row) as stored: (d steps, intensity codes, hkl, log_rir), after opts' limits on lines and d."""
     red = reduce_lines(lines, opts["k"], opts["dmin"])
     dq, code = encode_lines(red)
     hkl = np.clip(np.stack([red["h"], red["k"], red["l"]], 1), -127, 127).astype(np.int8) if len(red) else \
         np.zeros((0, 3), np.int8)
-    return dq, code, hkl
+    return dq, code, hkl, log_rir(row, float(red["I0"].max()) if len(red) else 0.0)
 
 
 def old_encoded(path, opts) -> dict:
-    """{entry_id: (dq, icode, hkl)} from an existing compressed file (hkl: what it stores; zeros
-    where it stores less, which build_arrays then does not use)."""
+    """{entry_id: (dq, icode, hkl, log_rir)} from an existing compressed file (hkl: what it stores; zeros
+    where it stores less, which build_arrays then does not use). None of a file without rir: all is read again."""
     lib = PC.CompressedLib(path)
+    if lib.rir is None:
+        return {}
+    rir = np.log10(lib.rir)
     out = {}
     uni = lib.uniaxial()
     for i, e in enumerate(lib.ids):
@@ -323,7 +357,7 @@ def old_encoded(path, opts) -> dict:
         elif lib.l_uni is not None and uni[i]:
             s = lib.l_off[i]
             hkl[:, 2] = lib.l_uni[s:s + (b - a)]
-        out[e] = (dq, lib.icode[a:b].copy(), hkl)
+        out[e] = (dq, lib.icode[a:b].copy(), hkl, rir[i])
     return out
 
 
@@ -395,7 +429,7 @@ def compress_araucaria(cod_path, out, opts=None, exclude_file=None, rebuild=Fals
     cache_path = out.with_name(out.name + ".araucaria.pkl")
     inst = sm.load_instrument()
     settings = dict(k=opts["k"], dmin=opts["dmin"], inst_hash=inst["hash"], qstep=PC.QSTEP,
-                    log_decades=PC.LOG_DECADES, version=PC.VERSION)
+                    log_decades=PC.LOG_DECADES, version=PC.VERSION, rir=True)
     cache = {}
     if not rebuild and cache_path.is_file():
         with open(cache_path, "rb") as fh:
@@ -420,7 +454,7 @@ def compress_araucaria(cod_path, out, opts=None, exclude_file=None, rebuild=Fals
             failed[cid] = lines
             new[cid] = (fps[cid], None, None)
         else:
-            new[cid] = (fps[cid], row, encoded(lines, opts))
+            new[cid] = (fps[cid], row, encoded(lines, opts, row))
         if echo and (k + 1) % 20000 == 0:
             print(f"  {k + 1}/{len(need)} read ({time.time() - t0:.0f} s)", flush=True)
     cod.close()
@@ -433,7 +467,7 @@ def compress_araucaria(cod_path, out, opts=None, exclude_file=None, rebuild=Fals
         if row is not None:
             rows.append(row)
             lines_of[row["entry_id"]] = enc
-    kept, n_dup, dropped = choose_entries(rows, opts, read_exclude(exclude_file))
+    kept, n_dup, dropped = choose_entries(rows, opts, sm.read_ids(exclude_file))
     dropped = {k: len(v) for k, v in dropped.items()}
     arrays = build_arrays(kept, n_dup, lines_of, opts)
     meta = dict(format=PC.FORMAT, version=PC.VERSION, k=opts["k"], dmin=opts["dmin"], hkl=opts["hkl"],
@@ -492,6 +526,8 @@ def merge_arrays(old: dict, keep: np.ndarray, new: dict) -> dict:
     out = dict(old)                                   # sg_list, left_out and anything else as it is
     for name, a in old.items():
         b = new.get(name)
+        if name == "rir" and b is None:               # none of the new entries has one
+            b = np.full(len(new["n_lines"]), np.nan, a.dtype)
         if name in TEXTS:
             texts = np.array(PC._texts(a) or [""] * len(keep), dtype=object)[keep].tolist()
             out[name] = PC.text_array(texts + (PC._texts(b) or [""] * len(new["n_lines"])))
@@ -509,7 +545,7 @@ def merge_arrays(old: dict, keep: np.ndarray, new: dict) -> dict:
     return out
 
 
-def fold_fetched(rows, lib, keep, tol):
+def fold_fetched(rows, lib, keep, tol, thermal=None):
     """rows (dicts, of a side folder) without the COD-fetched ones that are close duplicates
     (dedup_groups) of an entry lib keeps, of an own CIF, or of a better fetched one. Own CIFs all
     stay: import_cifs.py has already compared them with the library."""
@@ -518,7 +554,7 @@ def fold_fetched(rows, lib, keep, tol):
     sets = {frozenset(PC.formula_elements(r["formula"])) for r in fetched}
     there = own + [r for s in sets for r in lib.rows_with(s) if keep[r.i]]
     both, out = there + fetched, list(own)
-    for g in dedup_groups(both, tol):
+    for g in dedup_groups(both, tol, thermal):
         if min(g) >= len(there):                      # no entry already there in this group
             out.append(both[g[0]])
     return sorted(out, key=lambda r: r["entry_id"])
@@ -549,14 +585,14 @@ def add(path, inst=None, cif_zip=None, echo=True) -> int:
     ids = {r["entry_id"] for r in rows}
     keep = np.array([e not in lib.added and e not in ids for e in lib.ids], bool)
     # (--dedup 0 keeps a chosen list whole; what is fetched into it later is still folded)
-    n_ok, rows = len(rows), fold_fetched(rows, lib, keep, meta["dedup"] or DEFAULTS["dedup"])
+    n_ok, rows = len(rows), fold_fetched(rows, lib, keep, meta["dedup"] or DEFAULTS["dedup"], thermal_of(side))
     added = {r["entry_id"]: fingerprint(r) for r in rows}
     if echo and n_ok > len(rows):
         print(f"{n_ok - len(rows)} fetched entries are close duplicates of others: not added")
     if added != lib.added:
         lines = master_lines(con, sorted(added), inst, echo)
         _, old = PC.read_file(path)
-        new = build_arrays(rows, [0] * len(rows), {e: encoded(li, meta) for e, li in lines.items()}, meta)
+        new = build_arrays(rows, [0] * len(rows), {r["entry_id"]: encoded(lines[r["entry_id"]], meta, r) for r in rows if r["entry_id"] in lines}, meta)
         meta.update(added=added, n_entries=int(keep.sum()) + len(rows))
         write_file(path, meta, merge_arrays(old, keep, new))
     elif cif_zip:
@@ -586,7 +622,7 @@ def compress(master_dir, out=None, opts=None, exclude_file=None, rebuild=False, 
         cif_zip = (PC.read_file(out)[0].get("cif_zip") if out.is_file() else None) or PC.CIF_ZIP
     if pack and out.with_name(cif_zip).resolve() == (master_dir / PC.CIF_ZIP).resolve():
         raise SystemExit(f"--pack-cifs would overwrite the master's {PC.CIF_ZIP}: give --cif-zip NAME")
-    exclude = read_exclude(exclude_file)
+    exclude = sm.read_ids(exclude_file)
     inst = sm.load_instrument()
     con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
@@ -597,11 +633,11 @@ def compress(master_dir, out=None, opts=None, exclude_file=None, rebuild=False, 
     rows = [dict(r) for r in con.execute(f"SELECT {META_COLS} FROM entries WHERE status = 'ok'")]
     n_master = len(rows)
     if include_file:
-        include = read_exclude(include_file)
+        include = sm.read_ids(include_file)
         rows = [r for r in rows if r["entry_id"] in include]
         if missing := include - {r["entry_id"] for r in rows}:
             raise SystemExit(f"--include: not usable entries of the master: {', '.join(sorted(missing))}")
-    kept, n_dup, dropped = choose_entries(rows, opts, exclude)
+    kept, n_dup, dropped = choose_entries(rows, opts, exclude, thermal_of(master_dir))
     # What a fetch into this file should not download again. Not the entries dropped by a choice
     # its user can reverse (--include-high-pressure, --include-organics), nor with --include.
     left_out = [] if include_file else sorted(dropped["excluded"] + dropped["duplicate"] + [
@@ -624,9 +660,9 @@ def compress(master_dir, out=None, opts=None, exclude_file=None, rebuild=False, 
     if echo:
         print(f"{n_master} usable master entries; kept {len(kept)} (dropped {dropped}); "
               f"{len(reuse)} unchanged, {len(need)} to read from the master", flush=True)
-    lines_of = dict(reuse)
+    lines_of, row_of = dict(reuse), {r["entry_id"]: r for r in kept}
     for e, li in master_lines(con, need, inst, echo).items():
-        lines_of[e] = encoded(li, opts)
+        lines_of[e] = encoded(li, opts, row_of[e])
     con.close()
     if pack:
         pack_own_cifs(master_dir, kept, out.with_name(cif_zip))

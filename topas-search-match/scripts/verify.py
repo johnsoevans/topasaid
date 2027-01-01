@@ -11,6 +11,11 @@ verify.py -- TOPAS ranking and verification of the screen's shortlist.
 Slots are the screen's shortlist slot numbers; --alt N=ENTRY swaps a slot's
 representative for one of its alternatives.
 
+A screen made with a compressed library has no structures: the first command puts those on
+the shortlist in a small full library, library/ in the run folder (structures.py), from the
+library's cif.zip. If some are not on this computer it stops and says how many; --download
+gets them from COD (ask the user first).
+
 Run in the screen JSON's folder, one step folder per command (rank/, combos/,
 po/, accept/; the report's files in final/). Models are built by models.py from
 the verification template; each run writes one .riet, read by results.py. Runs
@@ -20,11 +25,11 @@ timeout: a variant of base X is v_X_<variant>.inp/.out/.riet beside it.
     rank    one all-phase refinement of the shortlist at the reduced range
             (stage A scales only, stage B cells and bounded size), plus an
             NNLS share for comparison; prints "Start accept from:" (the top
-            phase that SM21 would not eliminate, SM18)
+            phase that the elimination rule would keep)
     combos  one variant per combination; the base is their union
     po      March-Dollase directions and order-4 spherical harmonics for one phase
     accept  the add-a-phase test from the start phases until no candidate
-            qualifies; every phase needs a line of its own (SM19a) and start
+            qualifies; every phase needs a line of its own and start
             phases must survive removal; eliminations re-tested
     report  <stem>_report.md, final/<stem>_best.inp, .riet and a job.json for
             /topasaid-build
@@ -62,6 +67,9 @@ CELL_DRIFT = sm.threshold("CELL_DRIFT")
 SCREEN_FINISH = sm.threshold("SCREEN_FINISH")
 TRIAL_CELL_RANGE = sm.threshold("TRIAL_CELL_RANGE")
 RANK_RWP_ALARM = sm.threshold("RANK_RWP_ALARM")
+SWAP_GOF = sm.threshold("SWAP_GOF")
+SWAP_GAIN = sm.threshold("SWAP_GAIN")
+SWAP_MAX = sm.threshold("SWAP_MAX")
 TIMEOUT = 900           # seconds for one tc.exe run of a verification model
 RUN_NAMES_LEN = 60      # characters a run adds to its folder: accept\v_t01_rm_usr_180ebbaf8d.riet
 
@@ -89,14 +97,17 @@ def template_mismatch(text, inst):
 class Session:
     """One pattern's verification: its screen, instrument, template and library, and the state saved between
     commands (state)."""
-    def __init__(self, screen_path, template=None):
+    keep_library = False        # True: the sweep's candidates stay in memory for the next pattern (large_set.py)
+
+    def __init__(self, screen_path, template=None, download=False):
         import library as L
         self.screen_path = Path(screen_path).resolve()
+        self.download = download
+        if json.loads(self.screen_path.read_text()).get("library_kind") == "compressed":
+            import structures
+            structures.prepare([self.screen_path], self.screen_path.parent / "library", download, "the same command with --download")
         self.screen = json.loads(self.screen_path.read_text())
         self.lib = Path(self.screen["library"])
-        if self.screen.get("library_kind") == "compressed":
-            raise SystemExit(f"{self.screen_path.name} was screened with a compressed library ({self.lib}): "
-                             f"{sm.COMPRESSED_ONLY}. Screen again with --lib on the full library.")
         # the pattern's instrument, as the screen used it (older screens: instrument.toml's)
         sc = self.screen
         own = sc.get("instrument_file")
@@ -228,7 +239,7 @@ def cmd_rank(S: Session, top: int):
     if b["rwp"] is not None and b["rwp"] > RANK_RWP_ALARM:
         alarm = (f"the all-phase run reaches only Rwp {b['rwp']:.1f} (> {RANK_RWP_ALARM:g}): a main phase is "
                  "probably not in the library; its ranking is not meaningful. Stop and ask.")
-    # SM18: accept starts from the top phase that the elimination rule (SM21) would keep
+    # accept starts from the top phase that the elimination rule would keep
     dec = eliminations(pr)
     first = next((i for i, (k, _) in enumerate(ranking) if k not in dec), 0)
     start = ranking[first][1]["entry_id"] if ranking else None
@@ -466,7 +477,7 @@ def composition(S: Session, e):
 
 
 def polymorphs_in(S: Session, e, model):
-    """Entry ids of the model phases (other than e) with e's composition (SM19a)."""
+    """Entry ids of the model phases (other than e) with e's composition."""
     k = composition(S, e)
     return [o["entry_id"] for o in model if o["entry_id"] != e["entry_id"] and k is not None
             and composition(S, o) == k]
@@ -474,12 +485,12 @@ def polymorphs_in(S: Session, e, model):
 
 def no_own_line(lines):
     """Whether a phase's line evidence (significance.line_support) shows no supporting line of
-    its own (SM19a). False when own lines were not worked out (a failed .riet)."""
+    its own. False when own lines were not worked out (a failed .riet)."""
     return "own" in lines and not lines["own"]
 
 
 def own_line_reason(poly):
-    """Why SM19a turned a phase down; poly: the model phases sharing its composition."""
+    """Why the own-line rule turned a phase down; poly: the model phases sharing its composition."""
     return "no supporting line of its own" + (f" (polymorph of {', '.join(poly)})" if poly else "")
 
 
@@ -496,13 +507,74 @@ def full_run(S: Session, entries, name, base_text=None):
     return res, phase_results(out_text(res), S.conn, S.tmpl), r
 
 
-def sweep_candidates(S: Session, exclude):
+def slot_of_entry(S: Session, eid):
+    """The shortlist slot that holds an entry, as its representative or an alternative; None if none does."""
+    return next((s for s in S.screen["shortlist"]
+                 if any(m["entry_id"] == eid for m in [s["representative"]] + s["alternatives"])), None)
+
+
+def other_compounds(S: Session, e):
+    """Of e's look-alike slot, one entry of each other compound (elements and space group), the best-scoring
+    compounds first, at most SWAP_MAX: the compound's best-scoring entry, or of those within 20% of it the
+    first whose CIF has thermal parameters, as the screen chooses."""
+    import scoring
+    slot = slot_of_entry(S, e["entry_id"])
+    if slot is None:
+        return []
+    by, members = {}, [slot["representative"]] + slot["alternatives"]
+    for m in sorted(members, key=lambda m: -m["score"]):
+        if m["score"] > 0:
+            by.setdefault(scoring._compound(m), []).append(m)
+    by.pop(scoring._compound(next(m for m in members if m["entry_id"] == e["entry_id"])), None)
+
+    def thermal(m):
+        try:
+            return sm.thermal_in_cif(Path(m["cif_path"]).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return False
+    return [next((m for m in ms if m["score"] >= 0.8 * ms[0]["score"] and thermal(m)), ms[0])
+            for ms in list(by.values())[:SWAP_MAX]]
+
+
+def swap_look_alikes(S: Session, model, res, pr, fixed, tried, rnd):
+    """A poor fit (GoF above SWAP_GOF) may come from a look-alike of the right phase. Each phase of the
+    model in turn, the largest first, is replaced by each of other_compounds and the model refined; the best
+    replaces it if GoF falls by SWAP_GAIN or more (a fraction) and the elimination rule would keep it.
+    fixed: ids never replaced (--keep, --alt); tried: ids already compared, added to here.
+    Returns (model, [(old id, new id, GoF before, GoF after)])."""
+    gof, swaps = res["gof"], []
+    for e in sorted(model, key=lambda e: -((pr.get(e["stem"]) or {}).get("wt") or 0)):
+        if e["entry_id"] in fixed or e["entry_id"] in tried:
+            continue
+        tried.add(e["entry_id"])
+        got = []
+        for a in other_compounds(S, e):
+            if a["entry_id"] in {m["entry_id"] for m in model}:
+                continue
+            try:
+                r, p, _ = full_run(S, [a if m is e else m for m in model], f"s{rnd:02d}_{len(tried)}{len(got)}")
+            except SystemExit as err:                    # an entry TOPAS cannot refine
+                print(f"  {a['entry_id']}: {err}")
+                continue
+            print(f"  {a['entry_id']} {a.get('formula')} in place of {e['entry_id']}: GoF {gof:.2f} -> {r['gof']:.2f}")
+            if a["stem"] not in eliminations(p):
+                got.append((r["gof"], a))
+        best = min(got, key=lambda g: g[0], default=None)
+        if best and best[0] <= (1 - SWAP_GAIN) * gof:
+            swaps.append((e["entry_id"], best[1]["entry_id"], gof, best[0]))
+            model = [best[1] if m is e else m for m in model]
+            tried.add(best[1]["entry_id"])
+            gof = best[0]
+    return model, swaps
+
+
+def sweep_candidates(S: Session, exclude, run=None):
     """The weak-phase sweep: every library entry in the screen's chemistry that is not in the
     shortlist (nor a look-alike of a slot) is scored by matched filter on the rank model's
     residual; those at Z_SWEEP or more (best per formula and space group, at most SWEEP_MAX)
-    join the accept candidates. No TOPAS run."""
+    join the accept candidates. No TOPAS run. run: another run (inp, npar) whose residual to use."""
     import scoring
-    rank = S.state.get("rank") or {}
+    rank = run or S.state.get("rank") or {}
     if "elements" not in S.screen:
         S.state["sweep"] = dict(note="skipped: the screen JSON predates the sweep (re-run the screen)")
         print("Weak-phase sweep skipped: the screen JSON has no element list (re-run the screen).")
@@ -516,18 +588,41 @@ def sweep_candidates(S: Session, exclude):
     for s in S.screen["shortlist"]:
         seen |= {e["entry_id"] for e in [s["representative"]] + s["alternatives"]}
     seen |= {e["entry_id"] for e in S.screen.get("excluded") or []}
+    seen |= set(S.screen.get("no_structure") or [])
+    lo = S.screen.get("left_out") or {}
+    # a screen made with a compressed library: all of that is swept, not the small library of its shortlist
+    clib = scoring.compressed_lib(S.screen["screened_with"]) if S.screen.get("screened_with") else None
+    if S.screen.get("screened_with") and clib is None:
+        print(f"WARNING: the library screened with has gone ({S.screen['screened_with']}): only the shortlists' entries are swept.")
+    if clib is not None:
+        cands = [c for c in scoring.compressed_candidates(clib, S.inst, S.screen["elements"], S.screen.get("require"), None,
+                                                          S.screen.get("include_molecular", False), chemistry=S.screen.get("chemistry"))
+                 if not scoring.left_out(c["row"], set(lo.get("entries", ())), lo.get("organic", False))]
+    else:
+        cands = scoring.load_candidates(S.conn, S.inst, S.screen["elements"], S.screen.get("require"),
+                                        None, S.screen.get("include_molecular", False),
+                                        chemistry=S.screen.get("chemistry"), leave_out=lo.get("entries", ()),
+                                        no_organic=lo.get("organic", False), keep=S.keep_library)
     pool = [dict(entry_id=c["row"]["entry_id"], formula=c["row"]["formula"], sg=c["row"]["sg"])
-            for c in scoring.load_candidates(S.conn, S.inst, S.screen["elements"], S.screen.get("require"),
-                                             None, S.screen.get("include_molecular", False),
-                                             chemistry=S.screen.get("chemistry"))
+            for c in cands
             if c["row"]["entry_id"] not in seen and not scoring.high_pressure(c["row"])]
     pf = Prefilter(fit, S.inst, rank.get("npar"))
-    hits = pf.best_entries(S.conn, pool, Z_SWEEP, SWEEP_MAX, key=lambda e: (e["formula"], e["sg"]))
+    hits = pf.best_entries(S.conn, pool, Z_SWEEP, SWEEP_MAX, key=lambda e: (e["formula"], e["sg"]),
+                           peaks={c["row"]["entry_id"]: (c["d"], c["I"]) for c in cands} if clib is not None else None)
     S.state["sweep"] = dict(n_scored=len(pool), hits=[dict(entry_id=eid, z=z, cell_scale=cs) for z, cs, eid in hits])
     print(f"Weak-phase sweep: {len(pool)} library entries outside the shortlist scored on the rank residual; "
           f"{len(hits)} at z >= {Z_SWEEP:g}" + (": " + ", ".join(f"{eid} {z:.1f}" for z, cs, eid in hits) if hits else ""))
+    no = {}
+    if clib is not None and hits:                        # their structures, into the small library
+        import structures
+        no = structures.add(S.conn, S.lib, clib, [eid for _, _, eid in hits], download=S.download)
+        for eid, why in no.items():
+            print(f"  {eid} is not tried: {why}")
+        S.state["sweep"]["no_structure"] = no
     out = []
     for z, cs, eid in hits:
+        if eid in no:
+            continue
         e = dict(S.entry(eid), cell_scale=cs, cell_seed=dict(a=cs, c=cs), sweep_z=z)
         out.append(e)
     return out
@@ -544,7 +639,7 @@ def cmd_accept(S: Session, start, alts, keep, eliminate):
     cand = [S.slots[k]["representative"] for k in sorted(S.slots)
             if S.slots[k]["representative"]["entry_id"] not in {e["entry_id"] for e in model}]
     cand += sweep_candidates(S, {e["entry_id"] for e in model})
-    log, eliminated, rnd = [], [], 0
+    log, eliminated, rnd, tried, again = [], [], 0, set(), set()
     keep, eliminate = set(keep or []), set(eliminate or [])
     while True:
         rnd += 1
@@ -572,7 +667,22 @@ def cmd_accept(S: Session, start, alts, keep, eliminate):
         log += [dict(round=rnd, action="test", **t) for t in trial]
         ok = [t for t in trial if t["qualifies"]]
         if not ok:
-            break
+            swaps = []
+            if (res.get("gof") or 0) > SWAP_GOF:
+                model, swaps = swap_look_alikes(S, model, res, pr, keep | set(alts.values()), tried, rnd)
+            if not swaps:
+                break
+            for a, b, g0, g1 in swaps:
+                print(f"Replace {a} by its look-alike {b}: GoF {g0:.2f} -> {g1:.2f}")
+                log.append(dict(round=rnd, action="replace", entry_id=a, by=b,
+                                reason=f"look-alike {b} fits better, GoF {g0:.2f} -> {g1:.2f}"))
+            # a poor fit hides weak phases and lets false ones in: look for them again, and
+            # every phase must now earn its place (below)
+            again = {e["entry_id"] for e in model}
+            res, pr, r = full_run(S, model, f"w{rnd:02d}")
+            known = {c["entry_id"] for c in cand} | again
+            cand += [c for c in sweep_candidates(S, again, res) if c["entry_id"] not in known]
+            continue
         best = max(ok, key=lambda t: t["z"])
         add = next(c for c in cand if c["entry_id"] == best["entry_id"])
         print(f"Add {add['entry_id']} (z {best['z']:.1f}, dRwp {best['drwp']:+.3f}, {best['wt']:.2f} wt%"
@@ -582,9 +692,9 @@ def cmd_accept(S: Session, start, alts, keep, eliminate):
         cand = [c for c in cand if c["entry_id"] != add["entry_id"]]
     # Start phases were never put through the add-a-phase test: they must earn their place the
     # same way, here as the significance of each when removed from the converged model.
-    # SM19a: every phase of the final model needs a supporting line of its own (start phases never
+    # Every phase of the final model needs a supporting line of its own (start phases never
     # took the add test; later additions can cover a line).
-    started = {e["entry_id"] for e in S.resolve(start, alts)} - keep
+    started = ({e["entry_id"] for e in S.resolve(start, alts)} | again) - keep
     while True:
         removal = removal_test(S, model, res)
         weak = [e for e in model if e["entry_id"] in started and removal.get(e["entry_id"])
@@ -630,7 +740,7 @@ def test_candidates(S, model, cands, base_text, base_res, label, prefilter=True)
     candidates whose matched-filter z on the current residual reaches Z_TRIAL are
     run; the rest are logged as skipped. A trial qualifies at z >= Z_ADD (corrected
     significance against the model without it), WT_FLOOR wt% or more, line evidence
-    acceptable (significance.lines_ok) and a supporting line of its own (SM19a)."""
+    acceptable (significance.lines_ok) and a supporting line of its own."""
     if not cands:
         return []
     skipped, pz = [], {}
@@ -678,7 +788,7 @@ def test_candidates(S, model, cands, base_text, base_res, label, prefilter=True)
               else dict(z=0.0, lines=dict(n_expected=0, supported=[], contradicted=[]), lod3=None, single_line=False))
         lines = ev["lines"]
         poly = polymorphs_in(S, c, model)
-        q = ev["z"] >= Z_ADD and wt >= WT_FLOOR and lines_ok(lines) and not no_own_line(lines)   # SM19a
+        q = ev["z"] >= Z_ADD and wt >= WT_FLOOR and lines_ok(lines) and not no_own_line(lines)
         row = dict(entry_id=c["entry_id"], drwp=round(drwp, 4), wt=round(wt, 3), z=ev["z"], lines=lines,
                    single_line=ev["single_line"], lod3=ev["lod3"], line=vis, qualifies=q)
         if poly:
@@ -832,8 +942,9 @@ def write_report(S: Session):
         phases.append(dict(source="cif", path=topas_path(e["cif_path"], check=False), name=stem,
                            confidence="definite" if conf == "High" else "maybe"))
         p = best["final"]["phases"].get(stem, {})
-        slot = next((s for s in S.screen["shortlist"] if s["representative"]["entry_id"] == eid), None)
-        alts = ", ".join(a["entry_id"] for a in (slot or {}).get("alternatives", [])[:6]) or "-"
+        slot = slot_of_entry(S, eid)
+        alts = ", ".join([m["entry_id"] for m in ([slot["representative"]] + slot["alternatives"] if slot else [])
+                          if m["entry_id"] != eid][:6]) or "-"
         rm = best["removal"].get(eid)
         if isinstance(rm, dict):
             ev = f"z {rm['z']:.1f} (dRwp {rm['drwp']:+.2f})"
@@ -870,7 +981,7 @@ def write_report(S: Session):
            f"range at z {best.get('reference_z', 0):.1f} (Rwp {best['reference_rwp'] - best_rwp:.3f} lower)"
            if best["source"] == "combos" else "the accept model")
     lines = [f"# Search-match report: {S.data.name}", "",
-             f"Library {S.lib}; instrument {S.inst['name']} (peak shape: {S.inst['peak_shape_source']}).",
+             f"Library {S.screen.get('screened_with') or S.lib}; instrument {S.inst['name']} (peak shape: {S.inst['peak_shape_source']}).",
              ("**Verification template is PROVISIONAL** (not yet made with /topasaid-build)." if S.tmpl.provisional else ""),
              ""]
     warn = list(S.screen.get("warnings") or []) + ([S.state["rank"]["alarm"]] if (S.state.get("rank") or {}).get("alarm") else [])
@@ -899,7 +1010,7 @@ def write_report(S: Session):
         + (f", {len(l['lines']['supported'])} supporting line(s)" if l.get("lines") else "")
         + (f", {len(l['lines']['contradicted'])} contradicted" if l.get("lines") and l["lines"]["contradicted"] else "")
         + (f" ({l['reason']})" if l.get("reason") else "")
-        for l in acc["log"] if l["action"] in ("add", "eliminate", "retest")
+        for l in acc["log"] if l["action"] in ("add", "eliminate", "retest", "replace")
         or l.get("qualifies") is False and l.get("drwp") is not None]
     lines += [""] + weak_phase_lines(S, acc)
     lines += ["", "## Unexplained and unmodelled", ""]
@@ -916,7 +1027,7 @@ def write_report(S: Session):
                  + (": " + ", ".join(f"{u['pos']:.2f}" for u in un) + " °2θ" if un else ""))
     if S.screen.get("wide_pass"):
         lines.append(f"- Screen: {S.screen['wide_pass']}")
-    if S.screen.get("quick"):                       # SM12a
+    if S.screen.get("quick"):
         lines.append("- Screen: quick screen: only the entries an approximate score ranked "
                      "highest were scored (the same picks as the full screen in tests)")
     ci = S.screen.get("cubic_index")
@@ -949,6 +1060,8 @@ def main(argv=None):
         p.add_argument("screen")
         p.add_argument("--alt", action="append", default=[], help="SLOT=ENTRY_ID")
         p.add_argument("--template", help="verification template (default templates/verify_template.inp)")
+        p.add_argument("--download", action="store_true", help="a screen made with a compressed library: get from COD the "
+                       "structures that are not on this computer (ask the user first)")
     sub.choices["rank"].add_argument("--top", type=int, default=20)
     sub.choices["combos"].add_argument("--combo", action="append", required=True)
     sub.choices["combos"].add_argument("--full-range", action="store_true")
@@ -960,7 +1073,7 @@ def main(argv=None):
     sub.choices["accept"].add_argument("--keep", nargs="*")
     sub.choices["accept"].add_argument("--eliminate", nargs="*")
     a = ap.parse_args(argv)
-    S = Session(a.screen, a.template)
+    S = Session(a.screen, a.template, a.download)
     alts = {int(k): v for k, v in (x.split("=", 1) for x in a.alt)}
     if a.cmd == "rank":
         cmd_rank(S, a.top)

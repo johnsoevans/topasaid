@@ -6,19 +6,24 @@ Uses RietApp's state: self.multi (ticks, factors, colours), self.mp_keys, self.m
 self.mp_selected, self.picked (the Model list), self.ds, self.app.
 """
 
+import math
 import os
 import re
 import threading
 import time
 
 import dash_bootstrap_components as dbc
-from dash import ALL, ctx, html, Input, no_update, Output, set_props, State
+from dash import ClientsideFunction, ctx, html, Input, no_update, Output, set_props, State
+from dash.exceptions import PreventUpdate
 
-from topasaid_plotter_figure import MP_PALETTES, MP_SOFT_CAP
-from topasaid_plotter_data import Dataset, file_kind
+from topasaid_plotter_figure import MP_SOFT_CAP
+from topasaid_plotter_data import Dataset, file_kind, FileList, left_count
 from read_riet import fnum
-from topasaid_plotter_ui import (_bar, _btn, _dim, _dropdown, _fold, _note, _num, _radio, _row, _section, _text, _tick, _tip,
-                                 list_row, LIST_BOX, read_row_boxes, _row_style, short_key, ends_style, view_options)
+from topasaid_plotter_ui import (_bar, _btn, _dim, _fold, _num, _radio, _row, _section, _text, _tick, _tip,
+                                 LIST_BOX, short_key, ends_style, view_options)
+
+# the Outputs of a callback that changes the pattern list's ticks or scales: it returns mp_changed()
+MP_OUT = [Output("mp_state", "data", allow_duplicate=True), Output("mp_rev", "data", allow_duplicate=True)]
 
 
 class MultiPatterns:
@@ -59,6 +64,11 @@ class MultiPatterns:
             return
 
         def work():
+            if len(todo) > 50:                          # its filter makes each file's background ~10x faster
+                try:                                    # (peak_search uses it once it is loaded)
+                    import scipy.ndimage  # noqa: F401
+                except ImportError:
+                    pass
             for path in todo:
                 time.sleep(0.005)                       # the page's own calls go first
                 try:
@@ -81,6 +91,7 @@ class MultiPatterns:
         ds, out, errs = self.ds, [], []
         files = self.mp_files()
         norm = lambda p: os.path.normcase(os.path.abspath(p))      # noqa: E731
+        shown = norm(ds.source) if ds.source and ds.kind != "inp" else None
         if not files:
             if ds.source:
                 for k, p in enumerate(ds.patterns):
@@ -89,8 +100,10 @@ class MultiPatterns:
             for path in files:
                 stem = os.path.splitext(os.path.basename(path))[0]
                 one = file_kind(path) == "fit" or os.path.splitext(path)[1].lower() in (".xy", ".xye")
-                if one and not load and norm(path) not in self.mp_cache:
-                    out.append({"key": f"{norm(path)}|0", "path": path, "label": stem, "pat": None})
+                if one and not load and norm(path) != shown:       # as read last: no look at the file (100 ms for 1000)
+                    d = self.mp_cache.get(norm(path))
+                    pats = d.patterns if d is not None else [None]
+                    out.append({"key": f"{norm(path)}|0", "path": path, "label": stem, "pat": pats[0] if pats else None})
                     continue
                 try:
                     pats = self.mp_load(path)
@@ -105,12 +118,14 @@ class MultiPatterns:
         out = [it for it in out if it["key"] not in hidden]
         for it in out:
             self.mn_apply(it["pat"], it["key"])           # Manipulate's shift
-        mem, cap = self.multi, MP_SOFT_CAP                # new items ticked up to the soft cap
+        # new items ticked up to the soft cap: a new list evenly (1 in n), files added later in order
+        mem, cap = self.multi, MP_SOFT_CAP
+        every = 1 if mem["seen"] else max(math.ceil(len(out) / cap), 1)
         ticked = sum(1 for it in out if it["key"] in mem["seen"] and it["key"] not in mem["off"])
-        for it in out:
+        for i, it in enumerate(out):
             if it["key"] not in mem["seen"]:
                 mem["seen"].add(it["key"])
-                if ticked >= cap:
+                if ticked >= cap or i % every:
                     mem["off"].add(it["key"])
                 else:
                     ticked += 1
@@ -134,6 +149,7 @@ class MultiPatterns:
             mem["scale"].pop(it["key"], None)
             mem["color"].pop(it["key"], None)
             self.manip.pop(it["key"], None)
+            self.lib_offs.pop(it["key"], None)
         self.labels[:] = [lb for lb in self.labels if lb["key"] not in mem["hidden"]]
         files = self.mp_files()
         if not files:
@@ -141,7 +157,7 @@ class MultiPatterns:
         norm = lambda p: os.path.normcase(os.path.abspath(p))      # noqa: E731
         left = {norm(it["path"]) for it in items if it["key"] not in gone_keys}
         models, _ = self.models_now()
-        kept = [m for m in models if norm(m["path"]) in left]
+        kept = FileList([m for m in models if norm(m["path"]) in left], left_count(models))
         self.picked["gone"] |= {norm(m["path"]) for m in models if norm(m["path"]) not in left}
         self.picked["models"] = kept                # the folder is kept: Rescan folder goes on
         own = norm(self.ds.model_file or "")
@@ -162,8 +178,10 @@ class MultiPatterns:
         m["scale"].clear()
         m["color"].clear()
         self.manip.clear()
+        self.lib_offs.clear()
         self.labels.clear()
         self.mp_sent = None
+        self.colours.unticked, self.colours.new_list = set(), True
         self.mp_selected = set()
         self.surface["before"] = None
 
@@ -189,32 +207,42 @@ class MultiPatterns:
         return self.pattern_key(ds.patterns.index(p) if p in ds.patterns else 0)
 
     def mp_key(self, key):
-        """The component key of a pattern-list row (mp_tick, mp_fac, mp_sw)."""
+        """The page's key of a pattern-list row (its data-key)."""
         return short_key(key, self.mp_keys)
 
-    def mp_sel(self, ticks, facs, changed=()):
-        """The rows' tick and scale boxes -> self.multi (read_row_boxes; 'off' holds the unticked)."""
-        mem = self.multi
-        read_row_boxes(ticks, facs, changed, self.mp_keys, mem["scale"], mem["off"].discard, mem["off"].add)
+    def mp_state(self):
+        """The rows' state for the page (patterns.js): the keys ticked, the scales, the pattern shown, and
+        the last edit counted from each open page (mp_edited). n: the later of two is the one that holds."""
+        mem, key = self.multi, self.mp_key
+        return {"n": time.time(), "on": [key(it["key"]) for it in self.mp_items() if it["key"] not in mem["off"]],
+                "scale": {key(k): f for k, f in mem["scale"].items()}, "cur": self.mp_cur and key(self.mp_cur),
+                "ack": dict(self.mp_ack)}
 
-    def mp_seen(self, ticks, facs):
-        """The page's tick and scale boxes as they are now, into what mp_list knows the page to have:
-        ticking 100 rows is no reason to build them all again at the next change."""
-        if not self.mp_sent:
-            return
-        on = {self.mp_keys.get(d["id"]["key"]): bool(d.get("value")) for d in ticks or []}
-        fac = {self.mp_keys.get(d["id"]["key"]): fnum(d.get("value")) for d in facs or []}
-        rows, cur = self.mp_sent
-        if len(on) == len(rows):
-            self.mp_sent = ([(k, lab, on.get(k, o), fac.get(k) or 1.0) for k, lab, o, _ in rows], cur)
+    def mp_changed(self):
+        """After a callback changed ticks or scales: (mp_state, mp_rev), for its Outputs MP_OUT. mp_rev
+        makes what depends on them (the plot, NMF's notes, Manipulate's boxes) run again."""
+        return self.mp_state(), time.time()
 
-    def mp_rows(self, items, cur):
-        """One row per pattern: tick box, colour swatch (set by the figure callback), name, scale."""
-        rows = [list_row("mp", self.mp_key(it["key"]), it["label"], it["key"] not in self.multi["off"],
-                         it["key"] == cur, scale=self.multi["scale"].get(it["key"], 1.0), title=it["path"], row_id=True)
-                for it in items]
-        return rows or _note("Open several files (Open… with Ctrl/Shift, or Open folder…), or a file "
-                             "with several patterns (xdd or ranges).")
+    def mp_edit(self, page, edits):
+        """The page's edits ([{'seq', 'keys', 'on' or 'scale'}]; those counted already are skipped) into
+        self.multi: 'off' holds the unticked, 'scale' the factors other than 1."""
+        mem, done = self.multi, self.mp_ack.get(page, 0)
+        for e in edits:
+            if e["seq"] <= done:
+                continue
+            done = e["seq"]
+            keys = [self.mp_keys[h] for h in e["keys"] if h in self.mp_keys]
+            if "on" in e:
+                (mem["off"].difference_update if e["on"] else mem["off"].update)(keys)
+                if len(keys) > 1:
+                    self.surface["before"] = None       # a surface zoom's picks are no longer undone
+            f = fnum(e.get("scale"))
+            for k in keys if "scale" in e else ():
+                if f is None or f <= 0 or f == 1:
+                    mem["scale"].pop(k, None)
+                else:
+                    mem["scale"][k] = f
+        self.mp_ack[page] = done
 
     def multi_section(self):
         """Multiple patterns: the pattern list and how overlay / waterfall / surface draw it."""
@@ -246,9 +274,9 @@ class MultiPatterns:
             _tip("mp_del", "Remove the unticked patterns from this list and from the Model list. The files are "
                  "not changed."),
             _tip("mp_colour_sel", "Give every selected row one colour (click a name, then Shift-click or "
-                 "Ctrl-click for more). Used by overlay and waterfall, and by surface shading."),
-            _tip("mp_colour_auto", "Go back to the Colour palette's colours for the selected rows (every row when "
-                                   "none is selected)."),
+                 "Ctrl-click for more). Used by overlay and waterfall, and by Surface shading."),
+            _tip("mp_colour_auto", "Clear the colours picked by hand, for the selected rows (every row when none is "
+                                   "selected). They go back to those set under Colours and shading."),
             html.Div(id="mp_note", className="rp-note"),
             html.Div(id="mp_rows", style=LIST_BOX,
                      title="Click a name to show that pattern. Shift-click selects a block, Ctrl-click adds one "
@@ -256,29 +284,9 @@ class MultiPatterns:
                            "Ticking a selected row's box, or picking a selected row's colour, applies to every "
                            "selected row.")]),
             _fold("mp_display", "Display choices", children=[
-            _dim("m_focus", html.Div(_tick("mp_focus", "grey all but shown and selected", st["mp_focus"]),
-                                     id="mp_focus_box")),
-            _tip("mp_focus_box", "Draw every pattern in a pale colour except the one shown and the selected rows "
-                                 "(select with Shift-click or Ctrl-click, in the list or on the plot).\n"
-                                 "Overlay and waterfall draw those in the Observed and Calculated colours "
-                                 "of Display and style. "
-                                 "Surface draws them in the Colour palette and the rest on a grey scale. Colours "
-                                 "set in the list still apply."),
             _dim("m_show", tip("mp_show", "What is shown in overlay and waterfall for fits: Yobs only, or Yobs with"
                                           " its Ycalc as a solid line.",
                 _row("Show", _radio("mp_show", [("obs", "Yobs"), ("calc", "Yobs + Ycalc")], st["mp_show"])))),
-            _dim("m_calc", tip("mp_calc", "The colour of the Ycalc lines in overlay and waterfall.\n"
-                                          "red: all of them red.\n"
-                                          "pattern's colour: each in its own pattern's colour.",
-                _row("Ycalc colour", _radio("mp_calc", [("red", "red"), ("same", "pattern's colour")],
-                                            st["mp_calc"])))),
-            _dim("m_pal", tip("mp_palette", "auto: distinct colours, viridis for more. Surface uses viridis unless "
-                                            "one of the 'series' palettes is picked.\n"
-                                            "With 'grey all but shown and selected' ticked, the palette is not used"
-                                            " in overlay and waterfall; in surface it colours only the shown and "
-                                            "selected rows.",
-                _row("Colour palette", _dropdown("mp_palette", st["mp_palette"] if st["mp_palette"] in dict(MP_PALETTES)
-                                                 else "viridis", [{"label": l, "value": v} for v, l in MP_PALETTES])))),
             _dim("m_ticks", tip("mp_ticks", "off: no hkl ticks (quicker).\n"
                                             "auto: each pattern's ticks in waterfall; none in overlay and surface.\n"
                                             "shown pattern: the phases of the pattern shown, in lanes under the "
@@ -287,12 +295,6 @@ class MultiPatterns:
                                             "(height: hkl tick height in Display and style).",
                 _row("hkl ticks", _radio("mp_ticks", [("auto", "auto"), ("off", "off"), ("current", "shown pattern"),
                                                       ("each", "each (waterfall)")], st["mp_ticks"]), stack=True))),
-            _dim("m_shade", tip("mp_shade", "Surface only: a see-through band over each row that has a picked "
-                "colour (from Colour selected… or the row's colour box). Rows on auto colours are not shaded. "
-                "α: the opacity, 0 to 1.",
-                _row("Surface shading", _bar(_radio("mp_shade", [("off", "off"), ("on", "picked colours")], st["mp_shade"]),
-                                     _num("mp_shade_alpha", st["mp_shade_alpha"], 0.05, "84px", before="α")),
-                     stack=True))),
             _dim("m_step", tip("mp_offset", "The waterfall's spacing.\n"
                 "y: the gap between neighbours, as % of the tallest pattern.\n"
                 "x: how far each pattern sits to the right of the one below, as % of the x range (negative: to "
@@ -305,6 +307,7 @@ class MultiPatterns:
                                 "right-hand end of each pattern in waterfall.",
                 _row("Names", _radio("mp_labels", [("auto", "auto"), ("legend", "legend"), ("end", "at right"),
                                                    ("off", "off")], st["mp_labels"]))))]),
+            self.colours.section(),
             _fold("mp_order", "Series order", children=[
             _dim("m_order", tip("mp_var", "list order: as in the pattern list box.\n"
                                           "first / last number: a number in each file name (e.g. run_300K_0012: 300"
@@ -322,43 +325,48 @@ class MultiPatterns:
         ticks and scales reach the figure in update.)"""
         app = self.app
 
-        @app.callback(Output("mp_rows", "children"), Output("view", "options"),
+        @app.callback(Output("mp_data", "data"), Output("mp_state", "data"), Output("view", "options"),
                       Input("version", "data"), Input("pattern", "value"))
         def mp_list(_v, pidx):
-            """The rows. When only the pattern shown has changed (stepping through a list), just the two
-            rows' styles are sent: building 80 rows again keeps the page busy for seconds."""
-            items, cur = self.mp_items(), self.mp_current(pidx)
-            sig = [(it["key"], it["label"], it["key"] not in self.multi["off"],
-                    self.multi["scale"].get(it["key"], 1.0)) for it in items]
-            was, self.mp_sent = self.mp_sent, (sig, cur)
-            if was == (sig, cur):               # the page has these very rows (mp_seen)
-                return no_update, no_update
-            if was and was[0] == sig and was[1] != cur and {was[1], cur} <= {x[0] for x in sig}:
-                for key in (was[1], cur):
-                    set_props({"type": "mp_row", "key": self.mp_key(key)}, {"style": _row_style(key == cur)})
-                return no_update, no_update
-            return self.mp_rows(items, cur), view_options(len(items))
+            """The rows' names, sent when the list has changed, and their state. The page draws them
+            (patterns.js): nothing here is a Dash component per row, which costs the page seconds."""
+            items, self.mp_cur = self.mp_items(), self.mp_current(pidx)
+            sig = [(it["key"], it["label"]) for it in items]
+            if sig == self.mp_sent:             # the page has these very rows
+                return no_update, self.mp_state(), no_update
+            self.mp_sent = sig
+            return {"rev": time.time(), "rows": [[self.mp_key(it["key"]), it["label"], it["path"]] for it in items],
+                    "empty": "Open several files (Open… with Ctrl/Shift, or Open folder…), or a file "
+                             "with several patterns (xdd or ranges)."}, self.mp_state(), view_options(len(items))
 
-        @app.callback(Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
-                      Input("graph", "relayoutData"), State("view", "value"), prevent_initial_call=True)
+        app.clientside_callback(ClientsideFunction("tplot", "pattern_list"), Output("mp_done", "data"),
+                                Input("mp_data", "data"), Input("mp_state", "data"))
+
+        @app.callback(*MP_OUT, Input("mp_edit", "data"), prevent_initial_call=True)
+        def mp_edited(e):
+            """Tick and scale boxes changed on the page (patterns.js)."""
+            if not e:
+                raise PreventUpdate
+            self.mp_edit(e["page"], e["edits"])
+            return self.mp_changed()
+
+        @app.callback(*MP_OUT, Input("graph", "relayoutData"), State("view", "value"), prevent_initial_call=True)
         def mp_surface_zoom(rd, view):
             """Surface view: a box zoom over rows ticks just those patterns; double-click restores."""
             off = self.surface_pick(rd, view)
             if off is None:
-                return [no_update] * len(ctx.outputs_list)
+                raise PreventUpdate
             self.multi["off"] = off
-            return [[] if self.mp_keys.get(o["id"]["key"]) in off else ["on"] for o in ctx.outputs_list]
+            return self.mp_changed()
 
         @app.callback(Output("model", "value", allow_duplicate=True),
                       Output("pattern", "value", allow_duplicate=True),
-                      Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
-                      Input("mp_click", "data"), State("view", "value"), prevent_initial_call=True)
+                      *MP_OUT, Input("mp_click", "data"), State("view", "value"), prevent_initial_call=True)
         def mp_click(c, view):
             """A right-click on the plot (rows.js; ctrl: true) unticks the pattern under the mouse
             (surface: the row). Other clicks select in the list (callbacks.js's click calls rows.js's
             _rpPick; a plain click shows through row_pick) and do not come here; a message without
             ctrl still shows the pattern."""
-            ticks = ctx.outputs_list[2]
             key = self.mp_trace_keys.get(c.get("curve")) if c else None
             sf = self.surface
             if c and view == "surface" and self.eff_view == "surface" \
@@ -366,18 +374,17 @@ class MultiPatterns:
                     and sf["rows"] and isinstance(c.get("y"), (int, float)):   # the map (its traces first): nearest row
                 key = sf["rows"][min(range(len(sf["y"])), key=lambda i: abs(sf["y"][i] - c["y"]))]
             if not key:
-                return no_update, no_update, [no_update] * len(ticks)
+                raise PreventUpdate
             if c.get("ctrl"):
                 self.multi["off"].add(key)
                 self.surface["before"] = None
-                return no_update, no_update, [[] if self.mp_keys.get(o["id"]["key"]) == key else no_update
-                                              for o in ticks]
+                return no_update, no_update, *self.mp_changed()
             it = next((i for i in self.mp_items() if i["key"] == key), None)
             if it is None:
-                return no_update, no_update, [no_update] * len(ticks)
+                raise PreventUpdate
             k = int(key.rsplit("|", 1)[1])
-            model = it["path"] if self.mp_files() else no_update
-            return model, k, [no_update] * len(ticks)
+            model = self.model_id(it["path"]) if self.mp_files() else no_update
+            return model, k, no_update, no_update
 
         @app.callback(Output("model", "value", allow_duplicate=True),
                       Output("pattern", "value", allow_duplicate=True),
@@ -388,7 +395,7 @@ class MultiPatterns:
             it = next((i for i in self.mp_items() if i["key"] == key), None) if key else None
             if it is None:
                 return no_update, no_update
-            return (it["path"] if self.mp_files() else no_update), int(key.rsplit("|", 1)[1])
+            return (self.model_id(it["path"]) if self.mp_files() else no_update), int(key.rsplit("|", 1)[1])
 
         @app.callback(Output("model", "value", allow_duplicate=True),
                       Output("pattern", "value", allow_duplicate=True),
@@ -399,35 +406,19 @@ class MultiPatterns:
             if not items:
                 return no_update, no_update
             it = items[0] if ctx.triggered_id == "show_first" else items[-1]
-            return (it["path"] if self.mp_files() else no_update), int(it["key"].rsplit("|", 1)[1])
+            return (self.model_id(it["path"]) if self.mp_files() else no_update), int(it["key"].rsplit("|", 1)[1])
 
         @app.callback(Output("show_first_box", "style"), Output("show_last_box", "style"), Input("version", "data"))
         def mp_show_box(_v):
             style = ends_style(len(self.mp_items()))
             return style, style
 
-        @app.callback(Output({"type": "mp_tick", "key": ALL}, "value", allow_duplicate=True),
-                      Input("tick_range", "data"), prevent_initial_call=True)
-        def mp_tick_range(r):
-            """Ticking a box of a selected row in the pattern list: every selected row (rows.js)."""
-            outs = ctx.outputs_list
-            if not r or r.get("list") != "mp":
-                return [no_update] * len(outs)
-            sel, on = set(r.get("keys") or ()), bool(r.get("on"))
-            self.surface["before"] = None
-            for h in sel:
-                key = self.mp_keys.get(h)
-                if key:
-                    (self.multi["off"].discard if on else self.multi["off"].add)(key)
-            return [(["on"] if on else []) if o["id"]["key"] in sel else no_update for o in outs]
-
-        @app.callback(Output({"type": "mp_tick", "key": ALL}, "value"),
-                      Input("mp_tick_all", "n_clicks"), Input("mp_untick_all", "n_clicks"),
+        @app.callback(*MP_OUT, Input("mp_tick_all", "n_clicks"), Input("mp_untick_all", "n_clicks"),
                       Input("mp_tick_nth", "n_clicks"), Input("mp_tick_names", "n_clicks"),
-                      Input("mp_names", "n_submit"), State("mp_nth", "value"), State("mp_names", "value"),
+                      Input("mp_names", "n_submit"), Input("tool_tick_all", "n_clicks"), State("mp_nth", "value"), State("mp_names", "value"),
                       prevent_initial_call=True)
-        def mp_tick_all(_a, _u, _n, _b, _e, nth, names):
-            """Tick all, Untick all, Tick 1 in n (mp_nth_ticks) and Tick names (mp_name_ticks)."""
+        def mp_tick_all(_a, _u, _n, _b, _e, _t, nth, names):
+            """Tick all (the button, or the icon above the plot), Untick all, Tick 1 in n (mp_nth_ticks) and Tick names (mp_name_ticks)."""
             trig = ctx.triggered_id
             if trig in ("mp_tick_names", "mp_names"):
                 items = self.mp_items()
@@ -436,7 +427,7 @@ class MultiPatterns:
                                         if on else f"No pattern's name matches {names.strip()}: ticks not changed"
                                         if (names or "").strip(" ,") else "Type part of a name in the box first"})
                 if not on:
-                    return [no_update] * len(ctx.outputs_list)
+                    raise PreventUpdate
             self.surface["before"] = None           # a surface zoom's picks are no longer undone
             keys = [it["key"] for it in self.mp_items()]
             if trig in ("mp_tick_names", "mp_names"):
@@ -444,13 +435,9 @@ class MultiPatterns:
             elif trig == "mp_tick_nth":
                 on, off = self.mp_nth_ticks(keys, nth)
             else:
-                on, off = (set(keys), set()) if trig == "mp_tick_all" else (set(), set(keys))
+                on, off = (set(keys), set()) if trig in ("mp_tick_all", "tool_tick_all") else (set(), set(keys))
             self.multi["off"] = (self.multi["off"] - on) | off
-            out = []
-            for o in ctx.outputs_list:
-                k = self.mp_keys.get(o["id"]["key"])
-                out.append(["on"] if k in on else [] if k in off else no_update)
-            return out
+            return self.mp_changed()
 
     @staticmethod
     def mp_name_ticks(items, names):

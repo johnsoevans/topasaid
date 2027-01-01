@@ -21,11 +21,12 @@ the page through dash.set_props (mn_rev, the rows' scale boxes), so no callback 
 
 import time
 
-from dash import ALL, ctx, html, Input, no_update, Output, set_props, State
+from dash import ctx, html, Input, no_update, Output, set_props, State
 from dash.exceptions import PreventUpdate
 
 from pattern_ops import align_shift, apply_shift, height_of_offset, set_bkg_estimate
 from read_riet import fnum
+from topasaid_plotter_figure import is_on
 from topasaid_plotter_ui import _bar, _btn, _dim, _fold, _note, _num, _radio, _row, _section, _tip
 
 EMPTY = {"kind": "zero", "zero": 0.0, "height": 0.0, "sub": 0.0}
@@ -108,43 +109,71 @@ class Manipulate:
         set_props("mn_rev", {"data": self.mn_count})
 
     def mn_set_scale(self, keys, f):
-        """The scale of these patterns, through their rows' scale boxes (which redraw the plot)."""
-        f = f if f and f > 0 else 1.0
+        """The scale of these patterns: their rows' scale boxes, and the plot redrawn."""
+        f, before = f if f and f > 0 else 1.0, dict(self.multi["scale"])
         for k in keys:
-            if self.multi["scale"].get(k, 1.0) == f:      # each box sent costs the page time (82 rows: ~1.5 s)
-                continue
             if f == 1:
                 self.multi["scale"].pop(k, None)
             else:
                 self.multi["scale"][k] = f
-            set_props({"type": "mp_fac", "key": self.mp_key(k)}, {"value": f})
+        if self.multi["scale"] != before:
+            state, rev = self.mp_changed()
+            set_props("mp_state", {"data": state})
+            set_props("mp_rev", {"data": rev})
 
-    def mn_offset_from_score(self, job):
-        """'Apply the best phase's offset to the data' (Search match): the first pick's displacement
-        (the screen's model: lines at calculated + disp·cosθ) taken out of the pattern as a
-        Bragg-Brentano height. Returns the status text."""
-        key, best = getattr(job, "mn_key", None), next(iter(job.result[1]), None)
-        fit = job.fits.get(best)
-        if key is None or fit is None:
-            return " No offset applied: no phase was picked."
-        at = getattr(job, "at", None)
-        if at is not None and at != (key, self.mn_sig(key)):
-            return " Offset not applied: the pattern's shift was changed while it was scored."
-        m, (geom, radius) = self.mn_get(key), self.mn_geo
-        disp = fit[1]
-        if abs(disp) < 1e-6:
-            return f" No offset applied: {best} fits with none."
-        if geom == "cap" or (m["kind"] == "zero" and m["zero"]):
-            return (f" Offset not applied ({disp:+.3f}°·cosθ from {best}): the data have "
-                    + ("the capillary geometry" if geom == "cap" else "a zero shift")
+    def mn_offset_from_score(self, job, apply=True):
+        """The displacement scoring found for the first pick (the screen's model: lines at calculated +
+        disp·cosθ), kept as a Bragg-Brentano height for the tick box 'apply the best phase's offset to the
+        data' (Search match) and, with apply (the box is ticked), taken out of the pattern now. Returns the
+        status text ('' without apply)."""
+        say = lambda text: text if apply else ""                 # noqa: E731
+        (key, sig), was, best = job.at, job.mn_was, next(iter(job.result[1]), None)
+        fit, on = job.fits.get(best), self.mn_offset_on(key)
+        if fit is None:
+            return say(" No offset applied: no phase was picked.")
+        geom, radius = self.mn_geo
+        h0 = was["height"] if was["kind"] == "height" else 0.0
+        h = round(h0 + height_of_offset(-fit[1], radius), 4)
+        wrong = geom == "cap" or (was["kind"] == "zero" and was["zero"])
+        if h == h0 or wrong:
+            if not on:                                           # an earlier run's: it no longer holds
+                self.lib_offs.pop(key, None)
+            if not wrong:
+                return say(f" No {'further ' if on else ''}offset applied: {best} fits with none.")
+            return say(f" Offset not applied ({fit[1]:+.3f}°·cosθ from {best}): the data have "
+                       + ("the capillary geometry" if geom == "cap" else "a zero shift")
+                       + " under Manipulate; it is a Bragg-Brentano displacement.")
+        rec = self.lib_offs.get(key)                             # scored with the last one on: unticking takes both off
+        more = rec and was["kind"] == "height" and abs(h0 - rec["h"]) < 1e-9
+        self.lib_offs[key] = {"h": h, "best": best,
+                              "base": rec["base"] if more else {"kind": was["kind"], "height": h0}}
+        if sig != self.mn_sig(key):
+            return say(" Offset not applied: the pattern's shift was changed while it was scored (tick the box to apply it).")
+        return self.mn_offset_put(key, True) if apply else ""
+
+    def mn_offset_on(self, key):
+        """Whether the offset scoring found for pattern key is what it is shifted by now; None: none known."""
+        rec, m = self.lib_offs.get(key), self.mn_get(key)
+        return None if rec is None else m["kind"] == "height" and abs(m["height"] - rec["h"]) < 1e-9
+
+    def mn_offset_put(self, key, on):
+        """Shift pattern key by scoring's offset (on), or back to what it was before. Returns the status text."""
+        rec, m, sig = self.lib_offs[key], self.mn_get(key), self.mn_sig(key)
+        if on and (self.mn_geo[0] == "cap" or (m["kind"] == "zero" and m["zero"])):
+            self.mn_changed()                                    # the box goes back to unticked
+            return (" Offset not applied: the data have " + ("the capillary geometry" if self.mn_geo[0] == "cap" else "a zero shift")
                     + " under Manipulate; it is a Bragg-Brentano displacement.")
-        h = round(m["height"] + height_of_offset(-disp, radius), 4)
-        self.mn_set(key, kind="height", height=h)
-        for k, (cell, d) in list(self.lib_fits.items()):     # the data have moved towards every entry
-            self.lib_fits[k] = (cell, d - disp)
-        self.lib_fits_for = (key, self.mn_sig(key))
+        new = {"kind": "height", "height": rec["h"]} if on else rec["base"]
+        self.mn_set(key, **new)
+        if self.lib_fits_for == (key, sig):                      # the data have moved, the entries' lines have not
+            by = ((new["height"] if new["kind"] == "height" else 0.0)
+                  - (m["height"] if m["kind"] == "height" else 0.0)) / height_of_offset(1.0, self.mn_geo[1])
+            self.lib_fits = {k: (cell, d + by) for k, (cell, d) in self.lib_fits.items()}
+            self.lib_fits_for = (key, self.mn_sig(key))
         self.mn_changed()
-        return f" Offset of {best} taken out of the data: displacement {h:+g} mm (Manipulate, Reset puts it back)."
+        if on:
+            return f" Offset of {rec['best']} taken out of the data: displacement {rec['h']:+g} mm (untick to put it back)."
+        return f" Offset of {rec['best']} no longer applied: the data are as before it."
 
     # ---- the panel ------------------------------------------------------------------------------
     def manipulate_section(self):
@@ -232,21 +261,22 @@ class Manipulate:
         @app.callback(Output("mn_kind", "value"), Output("mn_kind", "options"), Output("mn_shift", "value"),
                       Output("mn_unit", "children"), Output("mn_geo_box", "style"), Output("mn_sub", "value"),
                       Output("mn_scale", "value"), Output("mn_note", "children"), Output("mn_applied", "children"),
-                      Output("mn_key", "data"),
+                      Output("mn_key", "data"), Output("lib_use_off", "value"),
                       Input("version", "data"), Input("pattern", "value"), Input("mn_rev", "data"),
-                      Input({"type": "mp_fac", "key": ALL}, "value"), Input("mn_geom", "value"),
+                      Input("mp_rev", "data"), Input("mn_geom", "value"),
                       Input("mn_radius", "value"), Input("mp_selection", "data"), Input("mn_who", "value"),
                       State("mn_kind", "value"), State("mn_shift", "value"), State("mn_sub", "value"),
-                      State("mn_scale", "value"))
-        def mn_load(_v, pidx, _r, facs, geom, radius, _sel, who, *shown):
+                      State("mn_scale", "value"), State("lib_use_off", "value"))
+        def mn_load(_v, pidx, _r, _m, geom, radius, _sel, who, *shown):
             """The boxes show the pattern shown; the line by the plot says what is applied to it. Only
-            boxes whose value changes are sent (each one sent makes the page call mn_edit)."""
+            boxes whose value changes are sent (each one sent makes the page call mn_edit). Search match's
+            offset box says whether scoring's offset is on this pattern (left alone when none is known)."""
+            *shown, off_box = shown
             pat, key = self.pattern_at(pidx), self.mp_current(pidx)
             axis = getattr(pat, "axis", "2theta")
-            m, sel = self.mn_get(key), self.mp_key(key)
+            m = self.mn_get(key)
             self.mn_geo = (geom or "bb", fnum(radius) or 217.5)
-            f = next((fnum(v) for i, v in zip(ctx.inputs_list[3], facs) if i["id"]["key"] == sel), None)
-            f = f if f and f > 0 else self.multi["scale"].get(key, 1.0)
+            f = self.multi["scale"].get(key, 1.0)
             kind = m["kind"] if axis == "2theta" else "zero"
             opts = [{"label": l, "value": v, "disabled": v == "height" and axis != "2theta"} for v, l in KINDS]
             unit = "mm" if kind == "height" else {"2theta": "°", "tof": "µs"}.get(axis, "")
@@ -259,9 +289,11 @@ class Manipulate:
                     f"{n} pattern{'s' if n != 1 else ''} {who}; the boxes show {name}")
             applied = "; ".join(([f"shown with {text}"] if text else [])
                                 + ([f"{others} other pattern{'s' if others > 1 else ''} changed"] if others else []))
+            off_on = self.mn_offset_on(key)
             send = [no_update if v == was else v for v, was in zip((kind, m[kind], m["sub"], f), shown)]
             return (send[0], opts, send[1], unit, {} if kind == "height" else {"display": "none"}, send[2], send[3],
-                    note, applied, {"key": key, "kind": kind, "shift": m[kind], "sub": m["sub"], "scale": f})
+                    note, applied, {"key": key, "kind": kind, "shift": m[kind], "sub": m["sub"], "scale": f},
+                    no_update if off_on in (None, is_on(off_box)) else off_on)
 
         @app.callback(Output("mn_edited", "data"), Output("mn_max", "value"),
                       Input("mn_kind", "value"), Input("mn_shift", "value"), Input("mn_sub", "value"),

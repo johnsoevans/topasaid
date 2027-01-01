@@ -21,7 +21,7 @@ plotter. When a control changes, update both.
   `topasaid_plotter_save.py` and `topasaid_plotter_session.py` (session zips),
   `topasaid_plotter_trends.py`, `topasaid_plotter_figure.py` (everything drawn; no Dash),
   `pattern_ops.py` (shift, background, scale; no Dash, no Plotly), `entries_to_powder.py` (Search
-  match's Entry to powder: ticked entries and peak lists as calculated `.xy` patterns), `topasaid_plotter_export.py`, and
+  match's Entry to pattern: ticked entries and peak lists as calculated `.xy` patterns), `topasaid_plotter_export.py`, and
   `topasaid_plotter_assets/` (the page's JavaScript and CSS, Bootstrap 5.3 and Bootstrap
   Icons, all served by Dash so the page works offline; the clientside callbacks are
   `dash_clientside.tplot.*` in `callbacks.js`). The widgets are dash-bootstrap-components
@@ -183,6 +183,9 @@ an unknown key stops with the list of keys):
 | `mp_offset`, `mp_xoffset` | waterfall step, % of the tallest pattern (10) / % of the x range (0) |
 | `mp_ticks` | `off`, `auto`, `current`, `each` |
 | `mp_norm` | `none`, `max`, `area` |
+| `mp_colour_by` | `auto` (palette, list order), `wt_mixed`, `wt_main`, `rwp`, `gof`; after a run also `nmf_mixed`, `nmf_main`, `nmf_rp`, `clusters` |
+| `mp_cmin`, `mp_cmax`, `mp_cbar` | for `rwp`, `gof`, `nmf_rp`: the ends of the colour range (blank: the data's), `true` for a colour bar |
+| `mp_worst`, `mp_worst_n` | for the same three: `true` colours only the n (5) highest, the rest grey |
 | `mp_shade` | `off`, `on` (surface) |
 | `tr_n`, `tr_cols` | trends: plots (4, up to 24), per row (2) |
 | `tr_file`, `tr_file_on` | trends from a file (`--trends FILE` sets both) |
@@ -220,9 +223,9 @@ or to the top from Open / import or with no panel open.
   in a session.
   A view change opens Multiple patterns (Overlay, Waterfall, Surface) or Trends, if a panel is
   showing.
-- **Above the plot,** at the right of the readout line: icons for Y max (`auto_y`), show background (`bkg` in
+- **Above the plot,** at the left: the ruler, the move button and the label button (4b), one on at a time; then icons for tick all, Y max (`auto_y`), show background (`bkg` in
   `show`), subtract background (`bkg_mode`), Phases as (`phase_mode`: each click the next choice) and light / dark (`Page.plot_tools`), in step with the panels'
-  controls. At its left: the ruler, the move button and the label button (4b), one on at a time.
+  controls. The cursor readout is at the far right.
 - **Status area:** the newest message of any source (`STATUS_SOURCES`), a click lists them
   with times; the scoring job's progress, Stop and Stop after this round (`.rp-job`, a blue
   outline while shown). With the panel
@@ -260,7 +263,8 @@ axis tick marks.
 | Legend line | symbol length and thickness in pt (Display and style; thickness max 7.5 pt) |
 
 - Hovering an hkl tick or a stick (anywhere along it: an invisible bar under each stick, `_refl_marks`, `STICK_HOVER_PX`) shows hkl, M, d, x and I. The layout's `hoverdistance` is `HOVER_PX` (5): at Plotly's default 20 a matched peak's curve won the hover along the whole stick.
-- Clicking a legend entry hides/shows that item (for a phase: its curve, ticks and sticks).
+- Clicking a legend entry hides/shows that item (for a phase: its curve, ticks and sticks). In the single view it
+  stays hidden (greyed in the legend, also in exports) as other entries or patterns are shown, until clicked again.
 - Formula subscripts: `CuSO4.5H2O` → CuSO₄·5H₂O and `Ca3(PO4)2` → Ca₃(PO₄)₂. Names that are not
   formulas are left as they are.
 
@@ -280,8 +284,13 @@ It is a viewer for checking entries by eye, not a search-match program.
   below).
 - Sticks rise from the refinement background, from `peak_search`'s rolling background on plain
   data, or from zero.
-- The Search Match and Entries panel has three pull-down groups, closed when the page opens: Search match, Entry
-  display options, Entry to powder. Search match, in four numbered steps: 1 Library (the library-file box, Select database,
+- Semi-quantitative (`topasaid_plotter_semiquant.py`, calculation in `semiquant.py`): wt% of the ticked library entries from
+  the library's absolute intensities, without TOPAS; in the rows and as a pie titled "Estimate". A full library has the
+  intensities; a compressed one needs the `rir` array, else the group is greyed with the reason. Marked out of date when the
+  ticks, pattern, shift or instrument change; not kept in sessions. Off with `"semiquant": false` in
+  `~/.topas_rplot_defaults.json` or `TOPASAID_SEMIQUANT=0`. Never report it as a quantitative analysis: refine with TOPAS.
+- The Search Match and Entries panel has four pull-down groups, closed when the page opens: Search match, Semi-quantitative,
+  Entry display options, Entry to pattern. Search match, in four numbered steps: 1 Library (the path of the library in use, Select database,
   Set as default; below; the panel's first showing starts `plot_library.warm_library` in a
   thread, once per folder, `lib_warm`: catalogue, compositions and organic ids cached so the
   first search is quick, ~15 s cold otherwise; nothing is loaded at start-up), 2 Set search chemistry (the search box, whose hover lists the forms
@@ -290,7 +299,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   Untick all, Delete unticked, Clear entries, Invert selection, Auto colours, Score entries, Clear scores, Delete
   look-alikes, the rows), then Entry display options (show the entries, Highlighted, Min rel. I, Draw
   entries as, Stick lines).
-- **Entry to powder** ("Entries to pattern"): each ticked entry, stick file or peak list becomes a calculated `.xy` in
+- **Entry to pattern** ("Entries to pattern"): each ticked entry, stick file or peak list becomes a calculated `.xy` in
   `entries_to_powder` beside the open file and joins the pattern list. size L (`CS_L`, nm), strain G (`Strain_G`),
   x min / x max (°2θ; blank: the entry's known range, files 1° either side; wider for broad peaks). Highest point 10000, no
   background. Entries: the library's d and I × LP, with Kα2. Peak lists: one peak at each listed position and relative height,
@@ -373,7 +382,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   scored; a pattern at another wavelength than the library's is refused. The status line ends
   with the screen's first warning (`plot_search_match`: `rep["warnings"][0]`), e.g. more than
   `MAIN_MISSING_FRACTION` (40%) of the peak area unexplained: "a main phase is probably not
-  among the entries scored" (SM14; a screen of given entries gets no analogue search or cubic
+  among the entries scored" (a screen of given entries gets no analogue search or cubic
   index; not after Stop after this round).
 - **Score+add** (step 3, under "Add selected" / "Add all", same condition; all greyed out until
   there is a search): Find peaks with the threshold under "Find Peaks" (Peak search and labels), then score the ticked
@@ -390,7 +399,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   starting again. The ticked entries count as found (their peaks explained first, in list
   order), then **Rounds** more rounds look for further phases among the same matches (all of
   the search's, not only those listed). The user can untick a doubtful pick or tick a phase
-  they know is there first.
+  they know is there first. Rounds are numbered on from those done, until a new Score+add, Score entries or Clear entries.
 - **Rounds** (beside "List best", default 3): the screen's rounds for Score+add and Score
   entries (and the extra rounds of More rounds); each round picks (ticks) the entry that best
   explains the peaks still unexplained, so more rounds can find weaker phases but also pick
@@ -406,7 +415,7 @@ It is a viewer for checking entries by eye, not a search-match program.
   more than `QUICK_MIN` library entries (peak lists and tick files not counted); More rounds
   reuses the last run's choice (`last_run`). Why the size: quick and exact give the same picks
   at 2,000–80,000 entries; exact is as fast below about 5,000, and quick is 1.3–1.9× faster at
-  20,000 and 2.5–4× at 80,000 (26 Dec 2026; the same as `QUICK_AUTO` on the command line, SM12a).
+  20,000 and 2.5–4× at 80,000 (26 Dec 2026; the same as `QUICK_AUTO` on the command line).
   The status line ends "(quick search)".
 - The list shows at most 200 rows (a note gives the number not shown); ◀ ▶ still step through
   every entry, and Delete unticked works on all of them.
@@ -418,10 +427,10 @@ It is a viewer for checking entries by eye, not a search-match program.
   (anomalous dispersion makes the intensities approximate).
 - Settings `lib_ids`, `lib_min_rel`, `lib_dir`, `lib_show`, `lib_mode`, `lib_dash`,
   `lib_on`, `lib_scale`, `lib_color`, `lib_pos` are saved per file, never in the user
-  defaults. **Select database** (step 1, under the library box) picks the library file, full
-  (`pxrd_library.sqlite`) or compressed, and puts its path in the box (a folder also works);
+  defaults. **Select database** (step 1, under the path of the library in use) picks the library file, full
+  (`pxrd_library.sqlite`) or compressed (`lib_dir`);
   **Set as default** stores it as `lib_dir_default` in
-  `~/.topas_rplot_defaults.json` (kept by Save as my defaults). A blank box means: that default,
+  `~/.topas_rplot_defaults.json` (kept by Save as my defaults). With none selected (`lib_dir` blank): that default,
   else `$TOPAS_SEARCH_LIB`, else `~/topasaid/pxrd_library` (`plot_library.lib_dir_of`). With no .inp, settings go next to the data file, or to `library_sticks_rplot.json` in
   the current folder for sticks only.
 
@@ -444,6 +453,13 @@ Find peaks (pull-down Find Peaks) add them ticked (`lib_add` with `tick`); Score
   (`.riet`, `.xy` …; an older one is overwritten) and adds it ticked, as the highlighted entry.
   Found on a shifted pattern (Manipulate), the file's positions are the shifted ones and a
   `# shift` header line says so; the sticks follow later changes of that shift.
+- "Remove: Cu Kβ, W Lα" (`pk_kb`, `pk_wl`; off, not saved): `peak_search.tube_lines` finds the candidates that are extra tube lines of
+  a stronger Cu Kα peak (Bragg position, at most 10% of its height, and at most 2.5 × the fraction that the data at the strongest
+  peaks' expected places allow). They are not rows of the file but `# removed Cu_Kb pos2th height localbkg pos2th_of_Ka` lines, drawn beside
+  the list in their own colours with a label. Cu Kα wavelengths only (else the status says so). A tick changed after Find peaks
+  finds them again. Score+add's list follows the ticks; the scoring flags such lines itself, ticked or not.
+- "Peaks to labels" (`lb_from_peaks`): the ticked lists' peaks as labels of the pattern shown, added to those there (rotated; no
+  second label at the same point). Lists found in this pattern, or if there is none, every ticked list.
 - "label peak positions" (`pk_labels`, default on; a saved setting): each peak list's positions,
   in the x axis's units, written vertically at the top of its sticks (above the highest of the
   stick, Yobs and Ycalc near it) in the list's colour, single view only. Strongest first, a label
@@ -520,7 +536,8 @@ colour box, name, scale factor, ✕ = remove it, or every selected row, from thi
 Model list), Tick all / "Tick 1 in" n (`mp_nth`, default 2: the first row and every nth after
 it ticked and those between unticked, over the whole list, or only within the selection when
 two or more rows are selected; list order as shown) / Untick all / Delete unticked
-(also from the Model list), at most 100 (`MP_SOFT_CAP`) ticked when a list is opened. Settings: `mp_show` obs | calc,
+(also from the Model list). A new list is ticked evenly, 1 in n, at most 100 (`MP_SOFT_CAP`); opening more than 1000 files
+(`ASK_ABOVE`) asks first, and at most 2000 are listed. Settings: `mp_show` obs | calc,
 `mp_calc` red | same, `mp_palette` (auto, categorical, viridis, cividis, plasma, blues, greys),
 `mp_focus` ("grey all but shown and selected", beside Auto colours; overlay and waterfall: the
 shown pattern and the list's selection (item `picked`, two or more rows; one is just the row
@@ -530,7 +547,7 @@ a dull grey map, then a second map of only the shown and selected rows in the pa
 edges, a NaN row per gap; `map_n` = 2 map traces, both before the lanes), same zmin / zmax; picked
 colours still win; exports draw the selection's colours too),
 `mp_ticks` off (default) | auto | current | each, `mp_shade` off | on with `mp_shade_alpha` (surface: a
-band in each row's picked colour), `mp_norm` none | max | area, `mp_offset` / `mp_xoffset`
+band in each row's colour, from `mp_colour_by` or picked), `mp_norm` none | max | area, `mp_offset` / `mp_xoffset`
 (waterfall step, % of the tallest pattern / of the x range), `mp_labels` auto | legend | end | off, `mp_var` order | first
 | last (order and spacing by the first or last number in the file name) with `mp_var_label`.
 The pattern list itself (files, ticks, scales, picked colours) is not saved by Save settings;

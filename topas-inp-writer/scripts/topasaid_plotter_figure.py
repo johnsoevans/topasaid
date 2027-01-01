@@ -12,6 +12,7 @@
 
 The maths on a pattern (background, shift, scale) is in pattern_ops.py.
 Import from here, not from topasaid_plotter.py, to avoid loading Dash."""
+import functools
 import math
 import os
 import re
@@ -36,6 +37,7 @@ BKG_COLOR = "#444444"
 INK = "#191919"
 PHASE_COLORS = ["#008a17", "#a23bb8", "#f2a600", "#00b894",
                 "#ee7fac", "#8c564b", "#f47230", "#6a4ce2"]
+TUBE_COLORS = {"Cu Kβ": "#d1006c", "W Lα": "#0093b8"}   # lines Find peaks leaves out (pink, teal: in no palette above)
 DARK_TEXT_ON = {"#f2a600", "#ee7fac", "#00b894"}   # pie labels in black on these
 
 # Dark theme (theme = dark; the light theme above is untouched): background and text, and the
@@ -170,6 +172,11 @@ DEFAULTS = dict(
                              # distinct colours) | same (the pattern's colour)
     mp_palette="auto",       # auto (distinct while they last, then viridis) | categorical | a series
                              # palette of MP_SERIES: viridis | cividis | plasma | blues | greys
+    mp_colour_by="auto",     # what colours the patterns (topasaid_plotter_colours.COLOUR_BY): auto (the palette in
+                             # list order) | wt_mixed | wt_main | rwp | gof | nmf_mixed | nmf_main | nmf_rp | clusters
+    mp_cmin=None, mp_cmax=None,   # rwp, gof, nmf_rp: the values of the palette's two ends (None: the data's own)
+    mp_worst=False, mp_worst_n=5,   # ... only the n patterns with the highest values coloured, over their own range
+    mp_cbar=False,           # ... and a colour bar at the right of the plot
     mp_focus=False,          # "grey all but shown and selected": overlay / waterfall: the shown pattern and
                              # the rows selected in the list (2+) in the Observed and Calculated
                              # colours, none thicker, the rest pale grey (MP_FOCUS); surface: the shown
@@ -177,9 +184,9 @@ DEFAULTS = dict(
     mp_ticks="off",          # hkl ticks: off | auto (each in waterfall, off in overlay / surface) |
                              # current (the shown pattern's phases, lanes under the plot) |
                              # each (waterfall: every pattern's, under its own baseline)
-    mp_shade="off",          # surface: off | on (a see-through band over each row given a colour in
-                             # the pattern list; overlay and waterfall draw those colours as lines)
-    mp_shade_alpha=0.3,      # its opacity, 0-1
+    mp_shade="off",          # surface: off | on (a see-through band over each row coloured by mp_colour_by or
+                             # in the pattern list; overlay and waterfall draw those colours as lines)
+    mp_shade_alpha=0.45,      # its opacity, 0-1
     mp_norm="none",          # none | max (same maximum) | area (same mean intensity)
     mp_offset=10,            # waterfall: % of the tallest pattern between neighbours
     mp_xoffset=0,            # waterfall: % of the x range each pattern sits right of the one below
@@ -257,6 +264,7 @@ def _formula_html(tok):
     return "".join(out) if (n_el and changed) else None
 
 
+@functools.lru_cache(maxsize=4096)
 def format_formula(name):
     """Subscript the digits of chemical formulas inside a phase name, leaving other words alone."""
     parts = re.split(r"(\s+|-|,)", name)
@@ -434,11 +442,11 @@ def stack_order(phases):
 
 
 def segments(x, y0, y1):
-    """Vertical segments x[i]: y0[i] -> y1[i] as one None-separated line trace."""
-    lx, ly = [], []
-    for a, b, c in zip(x, y0, y1):
-        lx += [a, a, None]
-        ly += [b, c, None]
+    """Vertical segments x[i]: y0[i] -> y1[i] as one line trace with gaps (NaN) between them. Arrays, which
+    Plotly takes as they are: with hundreds of entries, checking lists value by value took most of a draw."""
+    lx, ly = np.full((2, 3 * len(x)), np.nan)
+    lx[0::3] = lx[1::3] = x
+    ly[0::3], ly[1::3] = y0, y1
     return lx, ly
 
 
@@ -705,6 +713,7 @@ class FigureBuilder(PlotBase):
     drawn or not, and legend symbols have their own size."""
 
     def __init__(self, ds, st, thin=True):
+        self.ds = ds
         self.pat = pat = ds.pattern(st)
         # Manipulate's subtract and scale (Manipulate.mn_view); the shift is in the pattern already
         self.y_sub, self.y_fac = st.get("_sub", 0.0), st.get("_fac", 1.0)
@@ -804,7 +813,7 @@ class FigureBuilder(PlotBase):
         strongest = 100. A ticked entry's scale is then multiplied by its lib_scale factor.
         (The unticked current entry is drawn by _browse_sticks, scaled to the view.)"""
         pat = self.pat
-        factors = self.st.get("lib_scale") or {}
+        factors, tube = self.st.get("lib_scale") or {}, []
         for lp in self.lib:
             lp.linked = link_phase(lp, pat.phases) if pat.has_calc else None
             lp.scale = None
@@ -818,6 +827,7 @@ class FigureBuilder(PlotBase):
                 mx = lp.I.max() if lp.I.size else 0.0
                 lp.rel = 100 * lp.I / mx if mx > 0 else np.zeros_like(lp.I)
                 lp.scale = 1.0 if mx > 0 else None
+                tube += [(lp, q) for q in lp.tube_lists()] if lp.scale else []
             elif pm is not None and lp.I.max() > 0:
                 lp.scale = pm / lp.I.max()
             elif pat.has_obs and lp.I.max() > 0:
@@ -829,6 +839,14 @@ class FigureBuilder(PlotBase):
             f = fnum(factors.get(lp.spec)) if isinstance(factors, dict) else None
             if lp.scale is not None and lp.ticked and f is not None and f > 0:
                 lp.scale *= f
+        for lp, q in tube:                          # the Cu Kβ / W Lα lines left out of a list found here
+            q = q.placed(pat)
+            q.own, q.browse, q.ticked, q.linked, q.scale = True, False, lp.ticked, None, lp.scale
+            height = (q.height - self.y_sub) * self.y_fac
+            q.I = np.where(q.I > 0, np.clip(height - np.interp(q.xo, pat.x, pat.bkg), 0.0, None), 0.0)
+            q.rel = np.where(q.I > 0, 100.0, 0.0)   # each is drawn, however weak
+            self.cmap[q.name] = self.tc(TUBE_COLORS.get(q.tube, INK))
+            self.lib.append(q)
 
     def conv(self, x):
         """Native x -> the x units shown."""
@@ -920,6 +938,9 @@ class FigureBuilder(PlotBase):
         self._axes()
         self._pie()
         self._layout("legend" in self.show)
+        off = set(self.st.get("_leg_off") or ())    # clicked off in the legend: still listed there, greyed
+        if off:
+            self.fig.for_each_trace(lambda t: t.update(visible="legendonly") if t.legendgroup in off else None)
         return self.fig
 
     def _rows(self):
@@ -979,17 +1000,20 @@ class FigureBuilder(PlotBase):
 
     def refl_text(self, ph, idx):
         """The hover texts of reflections idx of ph (a refined phase, a library entry or a peak list)."""
-        xname = "2θ" if self.pat.axis == "2theta" else "TOF"
+        xname, name = "2θ" if self.pat.axis == "2theta" else "TOF", self.pname(ph)
+        if getattr(ph, "tube", ""):
+            return [f"{ph.tube} of the peak at {ph.ka[j]:.4f}: not in the peak list<br>{xname} = {ph.xo[j]:.4f}"
+                    f"<br>height = {ph.height[j]:.4g}" for j in idx]
         if getattr(ph, "peaks", False):
             src = "peak search of this pattern" if ph.own else "peak list"
-            return [f"{self.pname(ph)} ({src})<br>{xname} = {ph.xo[j]:.4f}"
+            return [f"{name} ({src})<br>{xname} = {ph.xo[j]:.4f}"
                     + (f"<br>d = {ph.d[j]:.4f} Å" if np.isfinite(ph.d[j]) else "")
                     + (f"<br>height = {ph.height[j]:.4g}" if ph.height is not None else
                        f"<br>I = {ph.i0[j]:.4g}") + f" ({ph.rel[j]:.1f}%)" for j in idx]
         if getattr(ph, "lib", False):
-            return [f"{self.pname(ph)} (PXRD library)<br>({') ('.join(ph.hkl[j].split(';'))})  M={ph.m[j]}"
+            return [f"{name} (PXRD library)<br>({') ('.join(ph.hkl[j].split(';'))})  M={ph.m[j]}"
                     f"<br>d = {ph.d[j]:.4f} Å<br>{xname} = {ph.xo[j]:.4f}<br>I = {ph.rel[j]:.1f}%" for j in idx]
-        return [f"{self.pname(ph)}<br>({ph.h[j]} {ph.k[j]} {ph.l[j]})  m={ph.m[j]}<br>d = {ph.d[j]:.4f} Å"
+        return [f"{name}<br>({ph.h[j]} {ph.k[j]} {ph.l[j]})  m={ph.m[j]}<br>d = {ph.d[j]:.4f} Å"
                 f"<br>{xname} = {ph.xo[j]:.4f}<br>I = {ph.I[j]:.4g}" for j in idx]
 
     def _refl_marks(self, ph, idx, x, y0, y1, width, row, hover_y, dash=None):
@@ -1093,9 +1117,12 @@ class FigureBuilder(PlotBase):
             self._label_cand(lp, xs[idx], y1)
 
     def _label_cand(self, lp, x, y1):
-        """Keep a peak list's drawn sticks (x, top) for _peak_labels, when pk_labels is on."""
-        if getattr(lp, "peaks", False) and is_on(self.st.get("pk_labels", ["on"])) and len(x):
-            self.pk_cands.append((np.asarray(x, float), np.asarray(y1, float), self.cmap[lp.name]))
+        """Keep a peak list's drawn sticks (x, top) for _peak_labels, when pk_labels is on; Cu Kβ and W Lα
+        always, labelled with their names."""
+        tube = getattr(lp, "tube", "")
+        if (getattr(lp, "peaks", False) and (tube or is_on(self.st.get("pk_labels", ["on"]))) and len(x)
+                and lp.name not in (self.st.get("_leg_off") or ())):
+            self.pk_cands.append((np.asarray(x, float), np.asarray(y1, float), self.cmap[lp.name], tube))
 
     def _peak_labels(self, yr):
         """Each peak list's positions, written vertically at the top of its sticks in the stick's
@@ -1107,6 +1134,7 @@ class FigureBuilder(PlotBase):
         x = np.concatenate([c[0] for c in self.pk_cands])
         y = np.concatenate([c[1] for c in self.pk_cands])
         col = np.concatenate([[c[2]] * len(c[0]) for c in self.pk_cands])
+        tube = np.concatenate([[c[3]] * len(c[0]) for c in self.pk_cands])
         if self.ysc == "log":
             with np.errstate(divide="ignore", invalid="ignore"):
                 y = np.log10(y)
@@ -1114,8 +1142,8 @@ class FigureBuilder(PlotBase):
         fpx = self.font["size"] * 0.85
         plot_w = max(self.W * 0.85, 200.0)
         for _, lx, *_ in self.lb_drawn:                           # a label put there by hand comes first
-            ok &= np.abs(x - lx) >= (self.xr[1] - self.xr[0]) * 1.3 * fpx / plot_w
-        x, y, col = x[ok], y[ok], col[ok]
+            ok &= (tube != "") | (np.abs(x - lx) >= (self.xr[1] - self.xr[0]) * 1.3 * fpx / plot_w)
+        x, y, col, tube = x[ok], y[ok], col[ok], tube[ok]
         if not len(x):
             return
         plot_h = max(self.H * 0.8 * getattr(self, "main_frac", 1.0), 100.0)
@@ -1134,14 +1162,14 @@ class FigureBuilder(PlotBase):
                         top = np.log10(top) if top > 0 else np.nan
                     if np.isfinite(top) and top > y[i]:
                         y[i] = top
-        kept = []                                                   # strongest first
-        for i in np.argsort(-y, kind="stable"):
+        kept = []                                                   # Cu Kβ and W Lα, then strongest first
+        for i in np.lexsort((-y, tube == "")):
             if all(abs(x[i] - x[j]) >= dx_min for j in kept):
                 kept.append(i)
                 if len(kept) >= 200:
                     break
         for i in kept:
-            text = f"{x[i]:.3f}" if abs(x[i]) < 10 else f"{x[i]:.2f}"
+            text = str(tube[i]) or (f"{x[i]:.3f}" if abs(x[i]) < 10 else f"{x[i]:.2f}")
             h = (len(text) * 0.6 * fpx + 4) / plot_h * span        # the label's height, in y units
             hang = y[i] + h > yr[1]
             self.annotations.append(dict(
@@ -1250,7 +1278,7 @@ class FigureBuilder(PlotBase):
 
     def _legend(self):
         """Phase entries (all phases of the pattern), then one legend-only trace per entry."""
-        phases = self.pat.phases
+        phases = self.phases if self.st.get("_kept_only") else self.pat.phases     # (NMF: only components above ..)
         if self.st.get("phase_mode") in ("stacked", "stacked_fill"):
             phases = stack_order(phases)[::-1]         # top of the stack listed first
         for i, ph in enumerate(phases):
@@ -1360,8 +1388,21 @@ class FigureBuilder(PlotBase):
     def _pie(self):
         """wt% pie of every phase of the pattern (independent of the phase selection)."""
         wt_ph = [p for p in self.pat.phases if p.wt is not None]
-        if "pie" not in self.show or not wt_ph:
-            return
+        if "pie" in self.show and wt_ph:
+            cols = [self.cmap[p.name] for p in wt_ph]
+            self._draw_pie([p.wt for p in wt_ph], [self.pname(p) for p in wt_ph], cols, [f"{p.wt:.1f}%" for p in wt_ph],
+                           [fmt_esd(p.wt, p.wt_esd) for p in wt_ph])
+        elif self.st.get("_sq"):                    # semi-quant: the estimate of topasaid_plotter_semiquant
+            from semiquant import wt_text
+            (rows, old), libc = self.st["_sq"], lib_colors(self.ds, self.st, self.ds.library(self.st))
+            rows = [r for r in rows if r[1] >= 0.05]
+            self._draw_pie([w for _, w, _ in rows], [n for n, _, _ in rows], [self.tc(libc.get(e, "#888888")) for _, _, e in rows],
+                           [wt_text(w) + "%" for _, w, _ in rows], [wt_text(w) for _, w, _ in rows],
+                           "Estimate (out of date)" if old else "Estimate", 0.4 if old else 1.0)
+
+    def _draw_pie(self, wts, names, cols, texts, hover, title="", opacity=1.0):
+        """A pie in its corner (pie_pos, pie_size): the weights, names, colours, the texts on slices of 8% or more,
+        the hover texts; title: a word above it."""
         st, W, H = self.st, self.W, self.H
         main_dom = self.fig.layout.yaxis.domain
         s = setting(st, "pie_size")
@@ -1382,25 +1423,29 @@ class FigureBuilder(PlotBase):
             top = main_dom[1] - 0.02
         else:                                             # mid-
             top = main_dom[0] + (main_dom[1] - main_dom[0]) * 0.40 + s * W / H / 2
+        head = self.lfont["size"] * 1.6 / H if title else 0.0           # the title's line
+        top -= head
         sh = min(s * W / H, top - main_dom[0] - 0.03)
         if pos.startswith("below") and sh < 0.6 * s * W / H:   # no room under the legend: other corner
             side = "left" if side == "right" else "right"
-            top = main_dom[1] - 0.02 - (0.06 if ("stats" in self.show and side == "left") else 0.0)
+            top = main_dom[1] - 0.02 - (0.06 if ("stats" in self.show and side == "left") else 0.0) - head
             sh = min(s * W / H, top - main_dom[0] - 0.03)
         sh = max(sh, 0.05)
         sw = sh * H / W
         x0 = 0.98 - sw if side == "right" else 0.02
-        tot = sum(p.wt for p in wt_ph)
-        cols = [self.cmap[p.name] for p in wt_ph]
+        tot = sum(wts)
+        if title:
+            self.annotations.append(dict(x=x0 + sw / 2, y=top, xref="paper", yref="paper", xanchor="center",
+                                         yanchor="bottom", showarrow=False, text=title, font=self.lfont))
         self.fig.add_trace(go.Pie(
-            values=[p.wt for p in wt_ph], labels=[self.pname(p) for p in wt_ph], sort=False,
+            values=wts, labels=names, sort=False, opacity=opacity,
             direction="clockwise", marker=dict(colors=cols, line=dict(color=self.bg, width=1.5)),
-            text=[f"{p.wt:.1f}%" if p.wt / tot >= 0.08 else "" for p in wt_ph],
+            text=[t if w / tot >= 0.08 else "" for w, t in zip(wts, texts)],
             textinfo="text", textposition="inside", insidetextorientation="horizontal",
             insidetextfont=dict(family=st["font_family"], size=self.lfont["size"],
                                 color=["#0b0b0b" if c in DARK_TEXT_ON or (self.dark and c in DARK_SWAP.values())
                                        else "#ffffff" for c in cols]),
-            customdata=[fmt_esd(p.wt, p.wt_esd) for p in wt_ph],
+            customdata=hover,
             hovertemplate="%{label}<br>%{customdata} wt%<extra></extra>",
             showlegend=False, domain=dict(x=[x0, x0 + sw], y=[max(top - sh, 0), top])))
 
@@ -1491,7 +1536,15 @@ def name_number(name, which):
     return float(nums[0] if which == "first" else nums[-1])
 
 
-TINT = 0.45                 # surface: opacity of the rows' colours from NMF
+def multi_phase_colors(pats, st):
+    """Phase name -> colour over the patterns pats: the Colours box's own, else the phase palette in order
+    of first appearance (the same name keeps its colour in every file)."""
+    user, out = parse_colors(st.get("colors", "")), {}
+    for p in pats:
+        for ph in p.phases:
+            if ph.name not in out:
+                out[ph.name] = theme_color(user.get(ph.name, PHASE_COLORS[len(out) % len(PHASE_COLORS)]), is_dark(st))
+    return out
 
 
 class MultiFigureBuilder(PlotBase):
@@ -1539,6 +1592,7 @@ class MultiFigureBuilder(PlotBase):
         self.order_keys = []                    # item keys in the order their traces were added
         self.raised = [[], []]                  # traces to lie on top: the highlighted, the current's
         self.lie = []                           # every pattern's traces, the lowest first
+        self.cbar = None                        # the colour bar: {title, lo, hi, scale} (Colours.apply)
         self.map_n = 1                          # surface: map traces (2: grey, then the coloured rows)
 
     def curves(self):
@@ -1578,14 +1632,22 @@ class MultiFigureBuilder(PlotBase):
                             if xs else [0.0, 1.0])
 
     def phase_colors(self):
-        """Phase name -> colour over every pattern drawn: the Colours box's own, else the phase
-        palette in order of first appearance (the same name keeps its colour in every file)."""
-        user, out = parse_colors(self.st.get("colors", "")), {}
-        for it in self.items:
-            for ph in it["pat"].phases:
-                if ph.name not in out:
-                    out[ph.name] = self.tc(user.get(ph.name, PHASE_COLORS[len(out) % len(PHASE_COLORS)]))
-        return out
+        """Phase name -> colour over every pattern drawn (multi_phase_colors)."""
+        return multi_phase_colors([it["pat"] for it in self.items], self.st)
+
+    def _colour_bar(self, row=1, beside=0.0):
+        """The bar of what the patterns are coloured by (self.cbar), at the figure's right edge. Returns the right
+        margin it needs, px; beside: that of a bar between it and the plot."""
+        if not self.cbar:
+            return 0.0
+        b, fs = self.cbar, self.lfont["size"]
+        self.fig.add_trace(go.Scatter(
+            x=[None], y=[None], mode="markers", showlegend=False, hoverinfo="skip",
+            marker=dict(color=[b["lo"]], cmin=b["lo"], cmax=b["hi"], colorscale=b["scale"], showscale=True,
+                        colorbar=dict(title=dict(text=b["title"], font=self.lfont, side="right"), tickfont=self.font,
+                                      thickness=max(fs, 10), outlinewidth=0, xref="container", x=1, xanchor="right",
+                                      xpad=6, len=1.0, y=0.5))), row=row, col=1)
+        return max(fs, 10) + 3.4 * self.font["size"] + 1.8 * fs + 14 + beside
 
     def _tick_trace(self, ph, label, y0, y1, row, xs, idx, width, shift=0.0):
         """Reflection marks of ph (indices idx, x in units shown xs) from y0 to y1, with hkl hover;
@@ -1638,7 +1700,7 @@ class MultiFigureBuilder(PlotBase):
             colors = mp_colors(n, st.get("mp_palette", "auto"), no_red=calc_red and shows_calc, dark=self.dark)
         self.colors = colors
         for i, c in enumerate(curves):              # a colour picked in the pattern list wins
-            if c.get("color"):
+            if c.get("color") and not (focus and c.get("by") and i not in hi):     # (Colour by: the greyed stay grey)
                 colors[i] = c["color"]
         # hkl ticks: 'current' = lanes under the plot for the current pattern; 'each' = waterfall only
         tick_mode = st.get("mp_ticks", "auto")
@@ -1694,7 +1756,7 @@ class MultiFigureBuilder(PlotBase):
         om, ms = st.get("obs_mode", "line"), self.ms
         self.view_y, legend = [], []
         # drawn last, on top: the highlighted patterns (mp_focus), then the current one
-        rank = lambda i: (2 if curves[i]["current"] else 1 if i in hi else 0)          # noqa: E731
+        rank = lambda i: (2 if curves[i]["current"] else 1 if i in hi or curves[i].get("front") else 0)          # noqa: E731
         order = sorted(range(n), key=rank)
         keys = [c.get("key") for c in curves]
         if self.order_like and sorted(self.order_like) == sorted(map(str, keys)):   # a step: as in the drawing it changes
@@ -1753,6 +1815,7 @@ class MultiFigureBuilder(PlotBase):
                 if rank(i):
                     self.raised[rank(i) - 1].append(t)
         self.lie = [t for i in sorted(range(n), key=rank) for t in spans.get(i, [])]
+        bar_px = self._colour_bar()
         if self.wf_info is not None:
             # per trace (by index; None = stays put): the browser slides each trace by its level times
             # the change of step while the middle button drags (callbacks.js), then asks for a redraw
@@ -1788,7 +1851,7 @@ class MultiFigureBuilder(PlotBase):
                     font=dict(self.lfont, color=col), xshift=4))
                 self.label_px = max(self.label_px, len(c["label"]) * self.lfont["size"] * 0.58 + 8)
         self._axes(curves)
-        self._layout(self.labels == "legend", self.label_px)
+        self._layout(self.labels == "legend", self.label_px + bar_px)
         return fig
 
     def _ticks_under(self, c, i, step, width, shift=0.0):
@@ -1977,7 +2040,9 @@ class MultiFigureBuilder(PlotBase):
         # The second map holds only those rows (bounds given as edges, one blank row per gap), so it
         # costs their size, not the map's
         hi = []
-        tints = any(c.get("tint") for c in curves)
+        shade = st.get("mp_shade", "off") == "on"
+        alpha = min(max(fnum(st.get("mp_shade_alpha")) or 0.0, 0.0), 1.0)
+        tints = shade and any(c.get("tint") for c in curves)
         if is_on(st.get("mp_focus")) and n > 1:
             picked = [i for i, c in enumerate(curves) if c.get("picked")]
             hi = sorted(set((picked if len(picked) > 1 else []) + ([cur_i] if cur_i is not None else [])))
@@ -2005,16 +2070,15 @@ class MultiFigureBuilder(PlotBase):
                                      zsmooth=False, hoverongaps=False, customdata=None, hovertemplate=hov),
                           row=mrow, col=1)
         if tints and not hi:
-            # NMF's colours: one see-through map of a flat colour per row (cheaper than a shape a row)
+            # the colours of Colour by: one see-through map of a flat colour per row (cheaper than a shape a row)
             cs = [[(i + e) / n, to_hex(c["color"], "#888888") if c.get("tint") and c.get("color") else "rgba(0,0,0,0)"]
                   for i, c in enumerate(curves) for e in (0, 1)]
             fig.add_trace(go.Heatmap(x=[float(grid[0]), float(grid[-1])], y=np.r_[lo_e, hi_e[-1]],
                                      z=[[i + 0.5] * 2 for i in range(n)], zmin=0, zmax=n, colorscale=cs,
-                                     showscale=False, opacity=TINT, zsmooth=False, hoverinfo="skip"), row=mrow, col=1)
+                                     showscale=False, opacity=alpha, zsmooth=False, hoverinfo="skip"), row=mrow, col=1)
             self.map_n += 1
         yref = "y2" if n_lanes else "y"
-        if st.get("mp_shade", "off") == "on":       # rows with a picked colour: a see-through band
-            alpha = min(max(fnum(st.get("mp_shade_alpha")) or 0.0, 0.0), 1.0)
+        if shade:                                   # rows with a picked colour: a see-through band
             for i, c in enumerate(curves):
                 if c.get("color") and not c.get("tint"):
                     h = to_hex(c["color"], "#888888").lstrip("#")
@@ -2063,9 +2127,12 @@ class MultiFigureBuilder(PlotBase):
         if self.mag_on and curves:
             self.mag_marker(float(conv_x(curves[0]["pat"], np.array([self.mag_x]), self.unit)[0]), 0.97)
         self.n_lanes = n_lanes
-        self.colors = [c.get("color") for c in curves]   # the list's swatches: picked colours only
+        self.colors = [c.get("color") for c in curves]   # the list's swatches: no colour for a row without one
         self.add_title()
-        self._layout(False)
+        if not (tints and not hi):                  # the rows are not shaded: nothing for the bar to explain
+            self.cbar = None
+        self._layout(False, self._colour_bar(mrow, max(self.lfont["size"], 10) + 4.5 * self.font["size"]
+                                             + 1.8 * self.lfont["size"] + 24))
         return fig
 
 

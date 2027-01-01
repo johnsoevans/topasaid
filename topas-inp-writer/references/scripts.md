@@ -128,8 +128,8 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   `topasaid_plotter_ui.py` (panel widgets, the panel list, file dialogs, the manual), and the
   app's mixins `topasaid_plotter_page.py` (the layout: top bar, icon rail, panels, status area;
   the Open / import and Display and style panels), `topasaid_plotter_multi.py`
-  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Find Peaks, Entry to powder, Rietveld
-  set up), `topasaid_plotter_labels.py` (labels put on the plot), `topasaid_plotter_manipulate.py` (Manipulate pattern: shifts, scale, Align), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
+  (Multiple patterns), `topasaid_plotter_searchmatch.py` (Search match, Find Peaks, Entry to pattern, Rietveld
+  set up), `topasaid_plotter_colours.py` (Colours and shading: what the multi views' patterns are coloured by), `topasaid_plotter_labels.py` (labels put on the plot), `topasaid_plotter_manipulate.py` (Manipulate pattern: shifts, scale, Align), `topasaid_plotter_save.py` (Save / Export) and `topasaid_plotter_session.py`
   (session zips). `scripts/topasaid_plotter_assets/` holds the page's JavaScript and CSS,
   Bootstrap and Bootstrap Icons, which Dash serves (the page needs no internet): copy it with
   the scripts. Needs `dash-bootstrap-components` 2.x besides plotly and dash.
@@ -142,6 +142,19 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   `set_bkg_estimate`), subtract and scale (`scaled`), Write patterns as shown (`write_shown`).
   Needs numpy, and scipy for AsLS; no Plotly or Dash. Used by the plotter and
   `plot_library.py`; not run on its own.
+- `scripts/cluster_patterns.py`: sorts powder patterns (`.xy`, `.xye`, `.raw`, `.riet`) into clusters of similar
+  ones, without their phases. `python scripts/cluster_patterns.py FOLDER` (or files, or `--list FILE`: a file
+  name and an optional value a line). `--cut C` (default: suggested), `--compare sqrt|linear|ranks`,
+  `--linkage average|complete|single`. Prints the clusters with the typical and least typical pattern of
+  each; writes `cluster_results.txt`, `cluster_run.json` and `.npz` to `clusters\` beside the first file
+  (`--out DIR`). Needs scipy. Rules for using it: `references/35-multivariate-conventions.md`.
+- `scripts/nmf_patterns.py`: splits a series of patterns into k components by non-negative matrix
+  factorisation. `python scripts/nmf_patterns.py FOLDER --k 4`; `--elbow --k-max N` tries k = 1 to N and
+  suggests one. Writes `nmf_results.txt`, `nmf_components.xy`, `nmf_elbow.txt` and the run to `nmf\`
+  (`--out DIR`); `--write-fits` also each pattern's fit. Fractions are of net intensity, not wt%.
+  Both scripts take `--shifts height|zero|none` (default height), `--geometry bb|cap`, `--radius`,
+  `--x MIN MAX`, `--background asls|topas|none`, `--width`, `--p` and `--wavelength`. In the plotter:
+  `topasaid_plotter_clusters.py` and `topasaid_plotter_nmf.py` (the Multivariate panel).
 - `scripts/topasaid_plotter_trends.py`: the plotter's trends view (the Trends panel,
   its callbacks, the grid figure and the results-file reader). Imported by `topasaid_plotter.py`;
   not run on its own.
@@ -154,9 +167,14 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   `ScoreJob` runs the screen in a thread with progress and Stop) and to topasaid (the Run
   Rietveld job). Imported by `topasaid_plotter.py`; not run on its own.
 - `scripts/get_database.py`, `scripts/topasaid_plotter_database.py`: the plotter's Settings → Download
-  database: the list of databases, the checked download (no Dash), and the panel and pop-up. Not run on their own.
+  database: the list of databases, the checked download (no Dash), and the panel and pop-up. The first also runs on its
+  own: `python scripts/get_database.py` lists the databases, `… get_database.py inorganic [--to FOLDER] [--default]` downloads one
+  (topas-search-match's SKILL.md, "First search-match"). The second is not run on its own.
+- `scripts/get_cif.py`: finds structures in the PXRD library on this computer and copies out their CIFs, for a Rietveld start:
+  `python scripts/get_cif.py "ZnO"` lists the entries (a formula, a system such as `Zn-Al-O`, or text);
+  `python scripts/get_cif.py cod_1011259 --to FOLDER` copies CIFs. Nothing is downloaded; a compressed library needs its `cif.zip`.
 - `scripts/entries_to_powder.py`: PXRD library entries, stick files and peak lists as calculated `.xy` patterns (the plotter's
-  Entry to powder), from the stored d and I with a TCHZ + simple axial shape, `CS_L` size and
+  Entry to pattern), from the stored d and I with a TCHZ + simple axial shape, `CS_L` size and
   `Strain_G` strain (a peak list: one peak at each listed position and height); no TOPAS run. Needs numpy, scipy and topas-search-match (its peak shape). Not run on its own.
 - `scripts/read_riet.py`: reads a `.riet` (`Pattern.from_riet`: x, Yobs, Ycalc, weights, R values,
   per-phase curve, reflections, wt%, cell) and finds the `.riet` files an `.inp` writes
@@ -168,6 +186,10 @@ Usage, options, behaviour and limitations of every script in `scripts/`. `SKILL.
   a format it cannot read raises `UnsupportedFormat` and callers convert the file through TOPAS.
   Refinements never use it: an `.inp` keeps `xdd "file.raw"` and TOPAS reads the file.
   `python scripts/read_pattern.py FILE [-o OUT_DIR]` lists the ranges (and writes each as `.xy`).
+- `scripts/semiquant.py`: estimates wt% from a pattern and chosen PXRD library entries in about a second, without TOPAS
+  (RIR type, whole pattern). A guide only, not a quantitative analysis. Used by the plotter
+  (`topasaid_plotter_semiquant.py`) and on its own:
+  `python scripts/semiquant.py PATTERN --lib LIBRARY --ids cod_1000017,cod_1000043 [--instrument NAME] [--json]`
 - `scripts/pxrd_compressed.py`: reads a compressed PXRD library
   (`pxrd_library_compressed.sqlite`, made from the full library by topas-search-match's
   `compress_library.py`) into numpy (`CompressedLib.load`); `resolve(lib)` says whether a file or

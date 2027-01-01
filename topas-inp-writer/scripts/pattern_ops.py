@@ -118,7 +118,7 @@ def asls_background(x, y, width_deg, p=0.01, niter=10):
     P *= lam
     yy = np.nan_to_num(y)
     w = np.ones(n)
-    z = yy
+    z, above = yy, None
     for _ in range(niter):
         A = P.copy()
         A[2] += w
@@ -129,7 +129,10 @@ def asls_background(x, y, width_deg, p=0.01, niter=10):
             from scipy.sparse.linalg import spsolve
             D = sparse.diags([1.0, -2.0, 1.0], [0, -1, -2], shape=(n, n - 2), format="csc")
             z = spsolve((sparse.diags(w, 0, format="csc") + lam * (D @ D.T)).tocsc(), w * yy)
-        w = np.where(yy > z, p, 1.0 - p)
+        was, above = above, yy > z
+        if was is not None and np.array_equal(was, above):
+            break                           # the same weights again: every later round gives this z
+        w = np.where(above, p, 1.0 - p)
     return z
 
 
