@@ -10,7 +10,8 @@
       "bytes": 6356992,
       "file": "pxrd_inorganic_2027.sqlite",
       "url": "https://github.com/johnsoevans/topasaid/releases/download/database-2027/pxrd_inorganic_2027.sqlite",
-      "sha256": "44266ae81fc4d5eb7fdecbf2083550575af8608bd21c5b0cd563240a9ebfa2ba"
+      "sha256": "44266ae81fc4d5eb7fdecbf2083550575af8608bd21c5b0cd563240a9ebfa2ba",
+      "created": "2027-01-01 12:52"
     },
     {
       "id": "all",
@@ -21,7 +22,8 @@
       "bytes": 48365568,
       "file": "pxrd_all_2027.sqlite",
       "url": "https://github.com/johnsoevans/topasaid/releases/download/database-2027/pxrd_all_2027.sqlite",
-      "sha256": "2d69717714ff01f6ac8bd372c9b6a4aa497477bb7f951112d6e7d42c964d4f90"
+      "sha256": "2d69717714ff01f6ac8bd372c9b6a4aa497477bb7f951112d6e7d42c964d4f90",
+      "created": "2027-01-01 13:05"
     },
     {
       "id": "cifs",

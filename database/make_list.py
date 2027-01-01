@@ -3,7 +3,7 @@
     python make_list.py VERSION FOLDER
 
 VERSION: the release's year, e.g. 2027 (release tag database-2027). FOLDER: holds the files to attach
-to that release, named pxrd_<id>_<VERSION>.sqlite. Sizes, checksums and entry counts are read from them.
+to that release, named pxrd_<id>_<VERSION>.sqlite. Sizes, checksums, entry counts and build dates are read from them.
 A database whose file is not in FOLDER, or that is not in OFFER, is listed greyed out.
 """
 import hashlib
@@ -33,7 +33,7 @@ def main(version, folder):
             con.close()
             d.update(available=id_ in OFFER, entries=meta["n_entries"], bytes=path.stat().st_size, file=file,
                      url=f"{REPO}/releases/download/database-{version}/{file}",
-                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+                     sha256=hashlib.sha256(path.read_bytes()).hexdigest(), created=meta["created"])
         rows.append(d)
         print(f"{name}: {'offered' if d['available'] else 'greyed out'}, {d['entries']:,} entries, {d['bytes'] / 1e6:.1f} MB")
     if not any(d["available"] for d in rows):
