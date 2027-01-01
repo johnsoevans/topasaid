@@ -41,8 +41,10 @@ default library. It never overwrites a file.
 database release becomes the latest, nobody can install TopasAId. GitHub never picks a pre-release.
 If it happens, edit the database release and tick the box.
 
-Do not replace a file in a published release: its checksum would no longer match and downloads would
-fail. Use a new tag, e.g. `database-2027b`, with version `2027b`.
+Replacing a file in a published release is fine while few people have it: push the new
+`databases.json` straight after, because downloads are refused until the two match. Once a database is
+widely used, give a corrected one a new tag and version instead, e.g. `2027b`, so that people can tell
+which one they have.
 
 An old database release can be deleted once `databases.json` no longer points to it.
 

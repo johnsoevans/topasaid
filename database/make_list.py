@@ -15,9 +15,9 @@ from pathlib import Path
 REPO = "https://github.com/johnsoevans/topasaid"
 OFFER = ("inorganic", "all")            # the ones users can pick now
 DATABASES = [                           # id, name, size and entries shown while there is no file
-    ("inorganic", "Inorganic", 6_160_384, 59_314),
-    ("all", "Inorganic and organic", 47_513_600, 479_974),
-    ("cifs", "Inorganic and organic, with CIFs", 1_826_600_000, 479_974),
+    ("inorganic", "Inorganic", 6_291_456, 59_295),
+    ("all", "Inorganic and organic", 48_300_032, 479_953),
+    ("cifs", "Inorganic and organic, with CIFs", 1_826_600_000, 479_953),
 ]
 
 
